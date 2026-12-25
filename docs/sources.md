@@ -1,0 +1,108 @@
+# Sources
+
+Each source has a token of its own, sent as `Authorization: Bearer ...`. They
+all post to `/api/v1/events`: the token says which source it is, and `kind`
+says how to read what it sends.
+
+| Answer | Meaning |
+|---|---|
+| 202 | Kept. It will reach its destinations |
+| 401 | No source has that token |
+| 403 | The source may not send that nature |
+| 422 | It cannot be read; the body says why |
+
+## Your own events (`kind = "events"`)
+
+One event, or a list of them, which is taken whole or not at all.
+
+| Field | |
+|---|---|
+| `status` | `firing`, `resolved`, or `notice` for what happens once and has no end |
+| `key` | What identifies the problem. The same key is the same problem |
+| `nature` | `outage`, `degradation`, `security`, `vulnerability`, `update`, `task` |
+| `severity` | `info`, `warning`, `critical` |
+| `title` | |
+| `summary`, `service` | Optional |
+| `labels` | Optional, an object of texts |
+| `links` | Optional, a list of `{"title", "url"}` |
+
+`resolved` only needs the `key`. A `notice` is told once per key: give each
+occurrence its own, such as `deploy/1.4.2`.
+
+## Alertmanager (`kind = "alertmanager"`)
+
+```yaml
+receivers:
+  - name: alertfold
+    webhook_configs:
+      - url: https://alerts.example.com/api/v1/events
+        send_resolved: true
+        # The message changes by itself, so there is no need to group.
+        http_config:
+          authorization:
+            credentials_file: /run/secrets/alertfold_token
+```
+
+Say what an alert is with a label in its rule:
+
+```yaml
+- alert: DiskSpaceLow
+  labels:
+    severity: warning
+    nature: degradation
+```
+
+Without a `nature` label it is the `nature` of the source, if it has one, and
+otherwise an outage if it is critical and degradation if not.
+
+## Gatus (`kind = "gatus"`)
+
+```yaml
+alerting:
+  custom:
+    url: https://alerts.example.com/api/v1/events
+    method: POST
+    headers:
+      Authorization: Bearer ${ALERTFOLD_TOKEN}
+    body: |
+      status=[ALERT_TRIGGERED_OR_RESOLVED]
+      probe=eu
+      group=[ENDPOINT_GROUP]
+      name=[ENDPOINT_NAME]
+      url=[ENDPOINT_URL]
+      description=[ALERT_DESCRIPTION]
+      errors=[RESULT_ERRORS]
+    default-alert:
+      failure-threshold: 3
+      success-threshold: 2
+      send-on-resolved: true
+```
+
+These are lines and not JSON because Gatus does not escape what it fills in.
+`errors` goes last. `probe` is optional, and tells apart several Gatus that
+watch the same things.
+
+## Diun (`kind = "diun"`)
+
+```yaml
+notif:
+  webhook:
+    endpoint: https://alerts.example.com/api/v1/events
+    method: POST
+    headers:
+      authorization: Bearer the-token
+```
+
+Each version of an image is told once, however many Diun report it.
+
+# Receiving Alertfold's webhook
+
+A `webhook` destination gets the incident as JSON when it starts, when its
+severity changes and when it ends. With a `secret`, each request has:
+
+- `X-Alertfold-Timestamp`: seconds since 1970.
+- `X-Alertfold-Signature`: `sha256=` and the HMAC-SHA256, in hexadecimal, of the
+  timestamp, a dot and the body.
+
+Compare the signature in constant time, and refuse a timestamp that is a few
+minutes old. The same incident may arrive twice.

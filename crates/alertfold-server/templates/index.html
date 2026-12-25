@@ -1,0 +1,81 @@
+{%- macro card(row) -%}
+<li class="card {{ row.tone }}">
+  <div class="head">
+    <strong>{{ row.incident.title }}</strong>
+    <time title="{{ row.exact }}">{{ row.when }}</time>
+  </div>
+  {% if !row.incident.summary.is_empty() %}<p>{{ row.incident.summary }}</p>{% endif %}
+  <div class="meta">
+    <span class="tag">{{ row.nature }}</span>
+    <span class="tag tone">{{ row.incident.severity }}</span>
+    {% if let Some(service) = row.incident.service %}<span>{{ service }}</span>{% endif %}
+    <span>{{ row.incident.source }}</span>
+    {% if row.incident.count > 1 %}<span>{{ row.incident.count }} reports</span>{% endif %}
+    {% if let Some(lasted) = row.lasted %}<span>resolved after {{ lasted }}</span>{% endif %}
+    {% for link in row.incident.links %}<a href="{{ link.url }}" rel="noopener noreferrer">{{ link.title }}</a>{% endfor %}
+  </div>
+</li>
+{%- endmacro -%}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="refresh" content="30">
+  <title>{% if open_total > 0 %}({{ open_total }}) {% endif %}Alertfold</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a class="name" href="/">alertfold</a>
+  <span class="state {{ worst }}">{% if open_total == 0 %}All quiet{% else %}{{ open_total }} open{% endif %}</span>
+</header>
+<main>
+  <nav aria-label="Filter by nature">
+    {% for tile in natures %}
+    <a class="tile {{ tile.worst }}" {% if tile.selected %}aria-current="true" href="/"{% else %}href="/?nature={{ tile.name }}"{% endif %}>
+      <b>{{ tile.count }}</b>{{ tile.title }}
+    </a>
+    {% endfor %}
+  </nav>
+
+  <h2>Open</h2>
+  {% if open.is_empty() %}
+  <p class="empty">Nothing is open{% if filtered %} here{% endif %}.</p>
+  {% else %}
+  <ul>{% for row in open %}{% call card(row) %}{% endcall %}{% endfor %}</ul>
+  {% endif %}
+
+  <h2>Recent</h2>
+  {% if recent.is_empty() %}
+  <p class="empty">Nothing has happened yet.</p>
+  {% else %}
+  <ul>{% for row in recent %}{% call card(row) %}{% endcall %}{% endfor %}</ul>
+  {% endif %}
+
+  <div class="wiring">
+    <section>
+      <h2>Sources</h2>
+      <dl>
+        {% for source in sources %}
+        <div><dt>{{ source.name }}</dt><dd>{% if let Some(last) = source.last %}{{ last }}{% else %}nothing yet{% endif %}</dd></div>
+        {% endfor %}
+      </dl>
+    </section>
+    <section>
+      <h2>Destinations</h2>
+      <dl>
+        {% for destination in destinations %}
+        <div>
+          <dt>{{ destination.name }}</dt>
+          <dd>{% if destination.waiting == 0 %}up to date{% else %}{{ destination.waiting }} waiting{% endif %}</dd>
+          {% if let Some(error) = destination.error %}<dd class="error">{{ error }}</dd>{% endif %}
+        </div>
+        {% endfor %}
+      </dl>
+    </section>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,327 @@
+use std::{collections::BTreeMap, fmt, str::FromStr};
+
+use serde::{Deserialize, Serialize};
+
+/// Something a source tells Alertfold. In JSON, `status` says which one it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum Event {
+    /// A problem that lasts until a `Resolved` event with the same key.
+    Firing(Details),
+    /// Something that happened once and has no end, such as a new release.
+    /// Sending the same key again does not notify again.
+    Notice(Details),
+    /// The problem with this key is over.
+    Resolved { key: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Details {
+    /// What identifies the problem within its source.
+    pub key: String,
+    pub nature: Nature,
+    pub severity: Severity,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub title: String,
+    /// `http` or `https` only.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Invalid(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown value {0:?}")]
+pub struct UnknownValue(String);
+
+macro_rules! text_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum $name { $($(#[$vmeta])* #[serde(rename = $text)] $variant),+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $text),+ }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = UnknownValue;
+
+            fn from_str(text: &str) -> Result<Self, UnknownValue> {
+                match text {
+                    $($text => Ok(Self::$variant),)+
+                    _ => Err(UnknownValue(text.to_owned())),
+                }
+            }
+        }
+    };
+}
+
+text_enum! {
+    /// What kind of thing happened. It decides where the alert goes.
+    Nature {
+        /// Something does not answer.
+        Outage = "outage",
+        /// It works, but badly or not for long.
+        Degradation = "degradation",
+        /// Somebody did, or could do, something they should not.
+        Security = "security",
+        /// A known flaw in something that is running.
+        Vulnerability = "vulnerability",
+        /// A new version, or a pending patch or restart.
+        Update = "update",
+        /// Backups, syncs, renewals and other scheduled work.
+        Task = "task",
+    }
+}
+
+text_enum! {
+    /// How much it matters, from least to most.
+    Severity {
+        Info = "info",
+        Warning = "warning",
+        Critical = "critical",
+    }
+}
+
+const MAX_KEY: usize = 512;
+const MAX_TITLE: usize = 300;
+const MAX_SUMMARY: usize = 8_000;
+const MAX_LABELS: usize = 64;
+const MAX_LABEL: usize = 1_000;
+const MAX_LINKS: usize = 10;
+const MAX_URL: usize = 2_000;
+
+impl Event {
+    pub fn resolved(key: impl Into<String>) -> Self {
+        Self::Resolved { key: key.into() }
+    }
+
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Firing(details) | Self::Notice(details) => &details.key,
+            Self::Resolved { key } => key,
+        }
+    }
+
+    /// The limits the server applies.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        length("key", self.key(), 1, MAX_KEY)?;
+        match self {
+            Self::Firing(details) | Self::Notice(details) => details.validate(),
+            Self::Resolved { .. } => Ok(()),
+        }
+    }
+}
+
+impl Details {
+    pub fn new(
+        key: impl Into<String>,
+        nature: Nature,
+        severity: Severity,
+        title: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            nature,
+            severity,
+            title: title.into(),
+            summary: String::new(),
+            service: None,
+            labels: BTreeMap::new(),
+            links: Vec::new(),
+        }
+    }
+
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self
+    }
+
+    pub fn service(mut self, service: impl Into<String>) -> Self {
+        self.service = Some(service.into());
+        self
+    }
+
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(name.into(), value.into());
+        self
+    }
+
+    pub fn link(mut self, title: impl Into<String>, url: impl Into<String>) -> Self {
+        self.links.push(Link {
+            title: title.into(),
+            url: url.into(),
+        });
+        self
+    }
+
+    /// Cuts whatever is over a limit and drops links that are not web links.
+    /// For translating other tools' alerts, where a shorter alert beats a lost
+    /// one. The key is left alone: cutting it could join two problems.
+    pub fn clamp(mut self) -> Self {
+        if self.title.trim().is_empty() {
+            self.title = "Untitled alert".to_owned();
+        }
+        cut(&mut self.title, MAX_TITLE);
+        cut(&mut self.summary, MAX_SUMMARY);
+        if let Some(service) = &mut self.service {
+            cut(service, MAX_TITLE);
+        }
+        self.labels = std::mem::take(&mut self.labels)
+            .into_iter()
+            .filter(|(name, _)| name.chars().count() <= MAX_LABEL)
+            .take(MAX_LABELS)
+            .map(|(name, mut value)| {
+                cut(&mut value, MAX_LABEL);
+                (name, value)
+            })
+            .collect();
+        self.links.retain(|link| link.validate().is_ok());
+        self.links.truncate(MAX_LINKS);
+        self
+    }
+
+    fn validate(&self) -> Result<(), Invalid> {
+        length("title", self.title.trim(), 1, MAX_TITLE)?;
+        length("summary", &self.summary, 0, MAX_SUMMARY)?;
+        length(
+            "service",
+            self.service.as_deref().unwrap_or_default(),
+            0,
+            MAX_TITLE,
+        )?;
+        if self.labels.len() > MAX_LABELS {
+            return Err(Invalid(format!("more than {MAX_LABELS} labels")));
+        }
+        for (name, value) in &self.labels {
+            length("label name", name, 1, MAX_LABEL)?;
+            length("label value", value, 0, MAX_LABEL)?;
+        }
+        if self.links.len() > MAX_LINKS {
+            return Err(Invalid(format!("more than {MAX_LINKS} links")));
+        }
+        self.links.iter().try_for_each(Link::validate)
+    }
+}
+
+impl Link {
+    fn validate(&self) -> Result<(), Invalid> {
+        length("link title", &self.title, 1, MAX_TITLE)?;
+        length("link url", &self.url, 1, MAX_URL)?;
+        // A `javascript:` link would run in the browser of whoever clicks it.
+        if self.url.starts_with("https://") || self.url.starts_with("http://") {
+            Ok(())
+        } else {
+            Err(Invalid(
+                "link url must start with http:// or https://".to_owned(),
+            ))
+        }
+    }
+}
+
+fn length(name: &str, text: &str, min: usize, max: usize) -> Result<(), Invalid> {
+    let count = text.chars().count();
+    if count < min {
+        Err(Invalid(format!("{name} is empty")))
+    } else if count > max {
+        Err(Invalid(format!("{name} is longer than {max} characters")))
+    } else {
+        Ok(())
+    }
+}
+
+fn cut(text: &mut String, max: usize) {
+    if text.chars().count() > max {
+        *text = text.chars().take(max - 1).chain(['…']).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn details() -> Details {
+        Details::new("db", Nature::Outage, Severity::Critical, "Database down")
+    }
+
+    #[test]
+    fn the_json_is_flat() {
+        let event = Event::Firing(details().service("db-1"));
+        let json = serde_json::json!({
+            "status": "firing", "key": "db", "nature": "outage", "severity": "critical",
+            "title": "Database down", "summary": "", "service": "db-1",
+        });
+        assert_eq!(serde_json::to_value(&event).unwrap(), json);
+        assert_eq!(serde_json::from_value::<Event>(json).unwrap(), event);
+    }
+
+    #[test]
+    fn a_resolved_event_only_needs_its_key() {
+        let event: Event = serde_json::from_str(r#"{"status":"resolved","key":"db"}"#).unwrap();
+        assert_eq!(event, Event::resolved("db"));
+    }
+
+    #[test]
+    fn severities_are_ordered() {
+        assert!(Severity::Info < Severity::Warning && Severity::Warning < Severity::Critical);
+    }
+
+    #[test]
+    fn limits_are_checked() {
+        let bad = [
+            Event::resolved(""),
+            Event::Firing(Details {
+                title: " ".into(),
+                ..details()
+            }),
+            Event::Firing(details().summary("x".repeat(MAX_SUMMARY + 1))),
+            Event::Notice(details().link("Run", "javascript:alert(1)")),
+        ];
+        for event in bad {
+            assert!(event.validate().is_err(), "{event:?}");
+        }
+        assert!(
+            Event::Firing(details().link("Graph", "https://example.com"))
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_clamped_event_is_valid() {
+        let mut wild = details()
+            .summary("ñ".repeat(MAX_SUMMARY * 2))
+            .label("long", "x".repeat(MAX_LABEL * 2))
+            .link("Run", "javascript:alert(1)")
+            .link("Graph", "https://example.com");
+        wild.title = String::new();
+        let clamped = wild.clamp();
+        assert_eq!(clamped.links.len(), 1);
+        assert_eq!(clamped.summary.chars().count(), MAX_SUMMARY);
+        Event::Firing(clamped).validate().unwrap();
+    }
+}

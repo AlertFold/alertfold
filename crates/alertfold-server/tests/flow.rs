@@ -1,0 +1,272 @@
+//! From what a source posts to what a channel receives.
+
+#![allow(clippy::unwrap_used, reason = "the helpers are test code too")]
+
+use std::{net::SocketAddr, time::Duration};
+
+use alertfold::{app::App, config::Config, http, store::Store};
+use alertfold_sdk::{Client, Details, Event, Nature, Severity};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::watch};
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
+
+const EVENTS_TOKEN: &str = "events-token-0123456789";
+const GATUS_TOKEN: &str = "gatus-token-0123456789";
+
+struct Running {
+    address: SocketAddr,
+    telegram: MockServer,
+    webhook: MockServer,
+    _stop: watch::Sender<bool>,
+    _files: Vec<TempFile>,
+}
+
+struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    fn new(name: &str, text: &str) -> Self {
+        let unique = format!("alertfold-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(unique);
+        std::fs::write(&path, text).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `test` keeps the files of tests that run at once apart.
+async fn start(test: &str, webhook_status: u16) -> Running {
+    let telegram = MockServer::start().await;
+    Mock::given(path_regex("createForumTopic$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "result": {"message_thread_id": 7}})),
+        )
+        .mount(&telegram)
+        .await;
+    Mock::given(path_regex("(sendMessage|editMessageText)$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "result": {"message_id": 42}})),
+        )
+        .mount(&telegram)
+        .await;
+    let webhook = MockServer::start().await;
+    Mock::given(path_regex(".*"))
+        .respond_with(ResponseTemplate::new(webhook_status))
+        .mount(&webhook)
+        .await;
+
+    let secrets = [
+        ("events", EVENTS_TOKEN),
+        ("gatus", GATUS_TOKEN),
+        ("bot", "1:bot"),
+        ("web", "web-password"),
+    ];
+    let files: Vec<_> = secrets
+        .iter()
+        .map(|(name, s)| TempFile::new(&format!("{test}-{name}"), s))
+        .collect();
+    let file = |index: usize| files[index].0.display().to_string();
+    let config = Config::parse(&format!(
+        r#"
+        [web]
+        password = {{ file = '{web}' }}
+        [[sources]]
+        name = "script"
+        kind = "events"
+        token = {{ file = '{events}' }}
+        allowed_natures = ["task", "outage"]
+        [[sources]]
+        name = "gatus"
+        kind = "gatus"
+        token = {{ file = '{gatus}' }}
+        [[destinations]]
+        name = "hook"
+        webhook = {{ url = "{hook}" }}
+        [[destinations]]
+        name = "ops"
+        telegram = {{ token = {{ file = '{bot}' }}, chat_id = -5, api_url = "{api}" }}
+        "#,
+        events = file(0),
+        gatus = file(1),
+        bot = file(2),
+        web = file(3),
+        hook = webhook.uri(),
+        api = telegram.uri(),
+    ))
+    .unwrap();
+
+    let (stop, stopped) = watch::channel(false);
+    let (app, mut tasks) = App::start(config, Store::in_memory().unwrap(), &stopped).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
+    tokio::spawn(async move { while tasks.join_next().await.is_some() {} });
+    Running {
+        address,
+        telegram,
+        webhook,
+        _stop: stop,
+        _files: files,
+    }
+}
+
+impl Running {
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.address)
+    }
+
+    fn client(&self) -> Client {
+        Client::new(&self.url(""), EVENTS_TOKEN)
+    }
+
+    async fn page(&self) -> String {
+        let request = reqwest::Client::new().get(self.url("/"));
+        let response = request
+            .basic_auth("admin", Some("web-password"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        response.text().await.unwrap()
+    }
+}
+
+/// The calls a server got, once there are `count` of them.
+async fn calls(server: &MockServer, count: usize) -> Vec<(String, Value)> {
+    for _ in 0..200 {
+        let requests = server.received_requests().await.unwrap();
+        if requests.len() >= count {
+            assert_eq!(requests.len(), count);
+            return requests
+                .iter()
+                .map(|r| {
+                    let call = r.url.path().rsplit('/').next().unwrap().to_owned();
+                    (call, r.body_json().unwrap())
+                })
+                .collect();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("fewer than {count} calls");
+}
+
+fn failure() -> Event {
+    let details = Details::new("backup", Nature::Task, Severity::Critical, "Backup failed");
+    Event::Firing(details.summary("<disk full>"))
+}
+
+#[tokio::test]
+async fn a_problem_is_one_message_that_ends_resolved() {
+    let running = start("flow", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    let before = calls(&running.telegram, 2).await;
+    assert_eq!(before[0].0, "createForumTopic");
+    assert_eq!(before[1].1["message_thread_id"], 7);
+    calls(&running.webhook, 1).await;
+
+    running.client().send(&failure()).await.unwrap();
+    running
+        .client()
+        .send(&Event::resolved("backup"))
+        .await
+        .unwrap();
+    let after = calls(&running.telegram, 3).await;
+    assert_eq!(after[2].0, "editMessageText");
+    assert_eq!(after[2].1["message_id"], 42);
+    assert!(
+        after[2].1["text"]
+            .as_str()
+            .unwrap()
+            .contains("Resolved after")
+    );
+
+    // It cannot edit, so it gets the end as another request.
+    let hook = calls(&running.webhook, 2).await;
+    assert_eq!(hook[1].1["status"], "resolved");
+    assert_eq!(hook[1].1["count"], 2);
+}
+
+#[tokio::test]
+async fn a_destination_that_fails_does_not_stop_the_others() {
+    let running = start("failing", 500).await;
+    let body = "status=TRIGGERED\ngroup=Core\nname=Web\nerrors=timeout";
+    let response = reqwest::Client::new()
+        .post(running.url("/api/v1/events"))
+        .bearer_auth(GATUS_TOKEN)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    calls(&running.webhook, 1).await;
+    let told = calls(&running.telegram, 2).await;
+    assert!(
+        told[1].1["text"]
+            .as_str()
+            .unwrap()
+            .contains("Web is failing")
+    );
+
+    // The answer reaches the wiremock before the failure is written down.
+    for _ in 0..100 {
+        if running.page().await.contains("the webhook answered 500") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the page does not show the failure");
+}
+
+#[tokio::test]
+async fn the_page_needs_the_password_and_escapes_what_it_shows() {
+    let running = start("page", 200).await;
+    let http = reqwest::Client::new();
+    for request in [
+        http.get(running.url("/")),
+        http.get(running.url("/"))
+            .basic_auth("admin", Some("wrong")),
+        http.get(running.url("/"))
+            .basic_auth("other", Some("web-password")),
+    ] {
+        assert_eq!(request.send().await.unwrap().status(), 401);
+    }
+    assert_eq!(
+        http.get(running.url("/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    running.client().send(&failure()).await.unwrap();
+    let page = running.page().await;
+    assert!(page.contains("Backup failed") && page.contains("1 open"));
+    assert!(!page.contains("<disk full>"));
+}
+
+#[tokio::test]
+async fn a_token_only_does_what_it_may() {
+    let running = start("tokens", 200).await;
+    let send = async |token: &str, nature| {
+        let event = Event::Notice(Details::new("k", nature, Severity::Info, "t"));
+        let result = Client::new(&running.url(""), token).send(&event).await;
+        result.map_err(|error| error.to_string())
+    };
+    send(EVENTS_TOKEN, Nature::Task).await.unwrap();
+    let error = send(EVENTS_TOKEN, Nature::Security).await.unwrap_err();
+    assert!(error.contains("403"), "{error}");
+    let error = send("not-a-token-0123456789", Nature::Task)
+        .await
+        .unwrap_err();
+    assert!(error.contains("401"), "{error}");
+    // Another kind of source's token does not read this format.
+    let error = send(GATUS_TOKEN, Nature::Task).await.unwrap_err();
+    assert!(error.contains("422"), "{error}");
+}

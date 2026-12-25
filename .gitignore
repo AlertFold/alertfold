@@ -1,0 +1,6 @@
+/target
+/alertfold.toml
+*.db
+*.db-shm
+*.db-wal
+.env

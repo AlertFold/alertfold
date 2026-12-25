@@ -1,0 +1,5 @@
+target
+.git
+*.db*
+alertfold.toml
+.env

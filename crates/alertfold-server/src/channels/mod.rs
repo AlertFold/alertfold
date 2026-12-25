@@ -1,0 +1,58 @@
+//! Where incidents are told. The rest of Alertfold does not know how any
+//! channel works, only what it can do.
+
+pub mod telegram;
+pub mod webhook;
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use crate::incident::Incident;
+
+#[async_trait]
+pub trait Channel: Send + Sync {
+    /// Whether a message can be changed after it is sent. A channel that
+    /// cannot gets a new message when an incident ends or changes severity,
+    /// and nothing for smaller changes.
+    fn can_edit(&self) -> bool;
+
+    /// Tells an incident and returns what names the message, for `edit`.
+    async fn send(&self, incident: &Incident) -> Result<String, ChannelError>;
+
+    /// Changes a message to what the incident is now. It has to be safe to
+    /// repeat.
+    async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChannelError {
+    /// The channel asks for silence: nothing else is sent to it meanwhile.
+    #[error("asked to wait {} s", .0.as_secs())]
+    Wait(Duration),
+    /// The message to edit is no longer there.
+    #[error("the message no longer exists")]
+    Gone,
+    /// Never has a secret in it: it is logged and shown on the web.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<reqwest::Error> for ChannelError {
+    fn from(error: reqwest::Error) -> Self {
+        // The address may carry a secret, as Telegram's does.
+        let error = error.without_url();
+        let cause = std::error::Error::source(&error)
+            .map(|c| format!(": {c}"))
+            .unwrap_or_default();
+        Self::Failed(format!("{error}{cause}"))
+    }
+}
+
+/// For every request to a channel.
+pub fn http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}

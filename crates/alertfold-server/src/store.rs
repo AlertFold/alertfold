@@ -1,0 +1,725 @@
+//! Everything that is kept. The only module that knows about SQL.
+
+use std::{
+    path::Path,
+    str::FromStr,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use alertfold_sdk::{Details, Event, Nature, Severity};
+use jiff::Timestamp;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
+use serde::de::DeserializeOwned;
+
+use crate::incident::{Incident, Status};
+
+const SCHEMA_VERSION: i64 = 1;
+
+/// After this many failures, about a day, a delivery waits for the next change
+/// of its incident.
+pub const MAX_ATTEMPTS: i64 = 100;
+
+#[derive(Clone)]
+pub struct Store {
+    connection: Arc<Mutex<Connection>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the database is from a newer Alertfold (schema {0})")]
+    Newer(i64),
+    #[error("a database task did not finish")]
+    Task,
+}
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+/// An event and where its incident has to be told.
+pub struct Routed {
+    pub event: Event,
+    pub destinations: Vec<String>,
+}
+
+/// An incident that a destination has not been told about, or not all of it.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub incident: Incident,
+    pub revision: i64,
+    pub attempts: i64,
+    /// What the destination was last told, if anything.
+    pub told: Option<(Status, Severity)>,
+    pub refs: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Filter {
+    pub nature: Option<Nature>,
+    pub min_severity: Option<Severity>,
+    pub open: bool,
+}
+
+/// How a destination is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    pub waiting: i64,
+    pub last_error: Option<String>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::prepare(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut connection: Connection) -> Result<Self> {
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+        )?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        match version {
+            0 => {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(include_str!("schema.sql"))?;
+                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                transaction.commit()?;
+            }
+            SCHEMA_VERSION => {}
+            newer => return Err(StoreError::Newer(newer)),
+        }
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+        })
+    }
+
+    /// Runs a transaction where blocking is allowed.
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let connection = Arc::clone(&self.connection);
+        tokio::task::spawn_blocking(move || {
+            // A panic rolls its transaction back, so the connection is still good.
+            let mut connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
+            let transaction = connection.transaction()?;
+            let value = work(&transaction)?;
+            transaction.commit()?;
+            Ok(value)
+        })
+        .await
+        .map_err(|_| StoreError::Task)?
+    }
+
+    /// Records what a source sent: all of it, or nothing.
+    pub async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            t.execute(
+                "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
+                 ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
+                params![source, now.as_millisecond()],
+            )?;
+            for Routed {
+                event,
+                destinations,
+            } in &events
+            {
+                let at = Place {
+                    source: &source,
+                    now: now.as_millisecond(),
+                };
+                match event {
+                    Event::Firing(details) => at.report(t, Status::Open, details, destinations)?,
+                    Event::Notice(details) => {
+                        at.report(t, Status::Notice, details, destinations)?
+                    }
+                    Event::Resolved { key } => at.resolve(t, key)?,
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The next thing to tell a destination, the most severe first.
+    pub async fn next_pending(&self, destination: &str, now: Timestamp) -> Result<Option<Pending>> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            let pending = t
+                .query_row(
+                    "SELECT i.*, d.attempts, d.status AS told_status, d.severity AS told_severity,
+                            d.refs
+                     FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                     WHERE d.destination = ?1 AND d.revision < i.revision
+                       AND d.attempts < ?2 AND d.next_attempt_at <= ?3
+                     ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
+                     LIMIT 1",
+                    params![destination, MAX_ATTEMPTS, now.as_millisecond()],
+                    |row| {
+                        let status = optional(row, "told_status", status)?;
+                        let severity = optional(row, "told_severity", parse)?;
+                        Ok(Pending {
+                            incident: incident(row)?,
+                            revision: row.get("revision")?,
+                            attempts: row.get("attempts")?,
+                            told: status.zip(severity),
+                            refs: json(row, "refs")?,
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(pending)
+        })
+        .await
+    }
+
+    /// When the next failed delivery has to be tried again.
+    pub async fn next_attempt(&self, destination: &str) -> Result<Option<Timestamp>> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            let next: Option<i64> = t.query_row(
+                "SELECT min(d.next_attempt_at)
+                 FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                 WHERE d.destination = ?1 AND d.revision < i.revision
+                   AND d.attempts < ?2",
+                params![destination, MAX_ATTEMPTS],
+                |row| row.get(0),
+            )?;
+            Ok(next.and_then(|at| Timestamp::from_millisecond(at).ok()))
+        })
+        .await
+    }
+
+    /// The destination knows this revision now.
+    pub async fn delivered(
+        &self,
+        destination: &str,
+        pending: &Pending,
+        refs: Vec<String>,
+    ) -> Result<()> {
+        let destination = destination.to_owned();
+        let (id, revision) = (pending.incident.id, pending.revision);
+        let (status, severity) = (pending.incident.status, pending.incident.severity);
+        self.run(move |t| {
+            t.execute(
+                "UPDATE deliveries SET revision = ?3, status = ?4, severity = ?5, refs = ?6,
+                        attempts = 0, last_error = NULL
+                 WHERE incident_id = ?1 AND destination = ?2",
+                params![
+                    id,
+                    destination,
+                    revision,
+                    status.as_str(),
+                    severity.as_str(),
+                    to_json(&refs)?
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn failed(
+        &self,
+        destination: &str,
+        incident: i64,
+        error: String,
+        next: Timestamp,
+    ) -> Result<()> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            t.execute(
+                "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
+                        next_attempt_at = ?4
+                 WHERE incident_id = ?1 AND destination = ?2",
+                params![incident, destination, error, next.as_millisecond()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn incidents(&self, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            let mut statement = t.prepare(
+                "SELECT * FROM incidents
+                 WHERE (status = 'open') = ?1
+                   AND (?2 IS NULL OR nature = ?2)
+                   AND (?3 IS NULL OR severity IN (SELECT value FROM json_each(?3)))
+                 ORDER BY CASE WHEN ?1 THEN
+                              CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
+                          END, last_seen DESC, id DESC
+                 LIMIT ?4",
+            )?;
+            let severities = filter
+                .min_severity
+                .map(|min| {
+                    to_json(
+                        &Severity::ALL
+                            .iter()
+                            .filter(|s| **s >= min)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .transpose()?;
+            let nature = filter.nature.map(Nature::as_str);
+            let rows =
+                statement.query_map(params![filter.open, nature, severities, limit], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    pub async fn health(&self, destination: &str) -> Result<Health> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            let health = t.query_row(
+                "SELECT count(*), max(d.last_error)
+                 FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                 WHERE d.destination = ?1 AND d.revision < i.revision",
+                params![destination],
+                |row| {
+                    Ok(Health {
+                        waiting: row.get(0)?,
+                        last_error: row.get(1)?,
+                    })
+                },
+            )?;
+            Ok(health)
+        })
+        .await
+    }
+
+    pub async fn last_event(&self, source: &str) -> Result<Option<Timestamp>> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let last: Option<i64> = t
+                .query_row(
+                    "SELECT last_event_at FROM source_activity WHERE source = ?1",
+                    params![source],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(last.and_then(|at| Timestamp::from_millisecond(at).ok()))
+        })
+        .await
+    }
+
+    /// Deletes what ended before `before`. An open incident is never deleted.
+    pub async fn prune(&self, before: Timestamp) -> Result<usize> {
+        self.run(move |t| {
+            Ok(t.execute(
+                "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1",
+                params![before.as_millisecond()],
+            )?)
+        })
+        .await
+    }
+
+    pub async fn channel_state(&self, destination: &str, key: &str) -> Result<Option<String>> {
+        let (destination, key) = (destination.to_owned(), key.to_owned());
+        self.run(move |t| {
+            Ok(t.query_row(
+                "SELECT value FROM channel_state
+                 WHERE destination = ?1 AND key = ?2",
+                params![destination, key],
+                |row| row.get(0),
+            )
+            .optional()?)
+        })
+        .await
+    }
+
+    /// `None` forgets it.
+    pub async fn set_channel_state(
+        &self,
+        destination: &str,
+        key: &str,
+        value: Option<String>,
+    ) -> Result<()> {
+        let (destination, key) = (destination.to_owned(), key.to_owned());
+        self.run(move |t| {
+            match value {
+                Some(value) => t.execute(
+                    "INSERT INTO channel_state (destination, key, value)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT DO UPDATE SET value = excluded.value",
+                    params![destination, key, value],
+                )?,
+                None => t.execute(
+                    "DELETE FROM channel_state WHERE destination = ?1 AND key = ?2",
+                    params![destination, key],
+                )?,
+            };
+            Ok(())
+        })
+        .await
+    }
+}
+
+struct Place<'a> {
+    source: &'a str,
+    now: i64,
+}
+
+impl Place<'_> {
+    /// Opens the incident, or updates the one there is.
+    fn report(
+        &self,
+        t: &Transaction<'_>,
+        status: Status,
+        details: &Details,
+        destinations: &[String],
+    ) -> Result<()> {
+        let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
+        // Labels may change without anybody needing to know.
+        let id: i64 = t.query_row(
+            "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
+                                    service, labels, links, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+             ON CONFLICT (source, key, status) WHERE status IN ('open', 'notice')
+             DO UPDATE SET
+                 count = count + 1, last_seen = excluded.last_seen, labels = excluded.labels,
+                 revision = revision + ((nature, severity, title, summary, links)
+                     IS NOT (excluded.nature, excluded.severity, excluded.title,
+                             excluded.summary, excluded.links)
+                     OR service IS NOT excluded.service),
+                 nature = excluded.nature, severity = excluded.severity, title = excluded.title,
+                 summary = excluded.summary, service = excluded.service, links = excluded.links
+             RETURNING id",
+            params![
+                self.source,
+                details.key,
+                status.as_str(),
+                details.nature.as_str(),
+                details.severity.as_str(),
+                details.title,
+                details.summary,
+                details.service,
+                labels,
+                links,
+                self.now,
+            ],
+            |row| row.get(0),
+        )?;
+        for destination in destinations {
+            t.execute(
+                "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
+                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                params![id, destination, self.now],
+            )?;
+        }
+        self.revive(t, id)
+    }
+
+    fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
+        let id: Option<i64> = t
+            .query_row(
+                "UPDATE incidents SET status = 'resolved', resolved_at = ?3, last_seen = ?3,
+                        revision = revision + 1
+                 WHERE source = ?1 AND key = ?2 AND status = 'open'
+                 RETURNING id",
+                params![self.source, key, self.now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map_or(Ok(()), |id| self.revive(t, id))
+    }
+
+    /// Gives deliveries that were given up on another chance.
+    fn revive(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.execute(
+            "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2
+             WHERE incident_id = ?1 AND attempts >= ?3",
+            params![id, self.now, MAX_ATTEMPTS],
+        )?;
+        Ok(())
+    }
+}
+
+fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
+    Ok(Incident {
+        id: row.get("id")?,
+        source: row.get("source")?,
+        status: required(row, "status", status)?,
+        nature: required(row, "nature", parse)?,
+        severity: required(row, "severity", parse)?,
+        title: row.get("title")?,
+        summary: row.get("summary")?,
+        service: row.get("service")?,
+        labels: json(row, "labels")?,
+        links: json(row, "links")?,
+        count: row.get("count")?,
+        first_seen: time(row.get("first_seen")?)?,
+        last_seen: time(row.get("last_seen")?)?,
+        resolved_at: row
+            .get::<_, Option<i64>>("resolved_at")?
+            .map(time)
+            .transpose()?,
+    })
+}
+
+fn status(text: &str) -> Option<Status> {
+    [Status::Open, Status::Resolved, Status::Notice]
+        .into_iter()
+        .find(|s| s.as_str() == text)
+}
+
+fn parse<T: FromStr>(text: &str) -> Option<T> {
+    text.parse().ok()
+}
+
+fn optional<T>(
+    row: &Row<'_>,
+    column: &str,
+    read: impl Fn(&str) -> Option<T>,
+) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(column)?;
+    text.map(|text| read(&text).ok_or_else(|| corrupt(format!("{column} is {text:?}"))))
+        .transpose()
+}
+
+fn required<T>(
+    row: &Row<'_>,
+    column: &str,
+    read: impl Fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    optional(row, column, read)?.ok_or_else(|| corrupt(format!("{column} is null")))
+}
+
+fn json<T: DeserializeOwned>(row: &Row<'_>, column: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(column)?).map_err(corrupt)
+}
+
+fn to_json(value: &impl serde::Serialize) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
+fn time(at: i64) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_millisecond(at).map_err(corrupt)
+}
+
+fn corrupt(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + second).unwrap()
+    }
+
+    fn details(key: &str, severity: Severity) -> Details {
+        Details::new(key, Nature::Outage, severity, format!("{key} is down"))
+    }
+
+    async fn send(store: &Store, event: Event, second: i64) {
+        let events = vec![Routed {
+            event,
+            destinations: vec!["ops".into()],
+        }];
+        store.ingest("test", events, at(second)).await.unwrap();
+    }
+
+    async fn all(store: &Store) -> Vec<Incident> {
+        let mut all = Vec::new();
+        for open in [true, false] {
+            let filter = Filter {
+                open,
+                ..Filter::default()
+            };
+            all.extend(store.incidents(filter, 100).await.unwrap());
+        }
+        all
+    }
+
+    async fn pending(store: &Store, second: i64) -> Option<Pending> {
+        store.next_pending("ops", at(second)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn repeats_are_one_incident_and_one_delivery() {
+        let store = Store::in_memory().unwrap();
+        for second in 0..3 {
+            send(
+                &store,
+                Event::Firing(details("db", Severity::Critical)),
+                second,
+            )
+            .await;
+        }
+        let [incident] = &all(&store).await[..] else {
+            panic!()
+        };
+        assert_eq!(
+            (incident.count, incident.first_seen, incident.last_seen),
+            (3, at(0), at(2))
+        );
+
+        let first = pending(&store, 3).await.unwrap();
+        assert_eq!((first.revision, first.told), (1, None));
+        store
+            .delivered("ops", &first, vec!["m1".into()])
+            .await
+            .unwrap();
+        send(&store, Event::Firing(details("db", Severity::Critical)), 4).await;
+        assert!(pending(&store, 5).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_change_and_the_end_are_delivered() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        let first = pending(&store, 0).await.unwrap();
+        store
+            .delivered("ops", &first, vec!["m1".into()])
+            .await
+            .unwrap();
+
+        send(&store, Event::Firing(details("db", Severity::Critical)), 1).await;
+        let change = pending(&store, 1).await.unwrap();
+        assert_eq!(change.told, Some((Status::Open, Severity::Warning)));
+        assert_eq!(change.refs, ["m1"]);
+        store
+            .delivered("ops", &change, change.refs.clone())
+            .await
+            .unwrap();
+
+        send(&store, Event::resolved("db"), 61).await;
+        let end = pending(&store, 61).await.unwrap();
+        assert_eq!(end.incident.status, Status::Resolved);
+        assert_eq!(end.incident.duration().as_deref(), Some("1m"));
+    }
+
+    /// A change that arrives while the message is on its way is not lost.
+    #[tokio::test]
+    async fn a_change_during_a_delivery_stays_pending() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        let first = pending(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db"), 1).await;
+        store
+            .delivered("ops", &first, vec!["m1".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            pending(&store, 1).await.unwrap().incident.status,
+            Status::Resolved
+        );
+    }
+
+    #[tokio::test]
+    async fn a_problem_that_comes_back_is_a_new_incident() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::resolved("db"), 0).await;
+        assert!(all(&store).await.is_empty());
+        for second in [1, 3] {
+            send(
+                &store,
+                Event::Firing(details("db", Severity::Critical)),
+                second,
+            )
+            .await;
+            send(&store, Event::resolved("db"), second + 1).await;
+        }
+        assert_eq!(all(&store).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_told_once() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Notice(details("nginx@1", Severity::Info)), 0).await;
+        store
+            .delivered("ops", &pending(&store, 0).await.unwrap(), vec![])
+            .await
+            .unwrap();
+        send(&store, Event::Notice(details("nginx@1", Severity::Info)), 1).await;
+        assert!(pending(&store, 1).await.is_none());
+        assert_eq!(all(&store).await[0].status, Status::Notice);
+    }
+
+    #[tokio::test]
+    async fn the_most_severe_goes_first() {
+        let store = Store::in_memory().unwrap();
+        for (key, severity) in [
+            ("a", Severity::Info),
+            ("b", Severity::Critical),
+            ("c", Severity::Warning),
+        ] {
+            send(&store, Event::Firing(details(key, severity)), 0).await;
+        }
+        let mut order = Vec::new();
+        while let Some(next) = pending(&store, 1).await {
+            order.push(next.incident.severity);
+            store.delivered("ops", &next, vec![]).await.unwrap();
+        }
+        assert_eq!(
+            order,
+            [Severity::Critical, Severity::Warning, Severity::Info]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_waits_and_giving_up_ends_with_a_change() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        let id = pending(&store, 0).await.unwrap().incident.id;
+        store.failed("ops", id, "no".into(), at(10)).await.unwrap();
+        assert!(pending(&store, 9).await.is_none());
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
+        assert_eq!(pending(&store, 10).await.unwrap().attempts, 1);
+        let health = store.health("ops").await.unwrap();
+        assert_eq!(
+            health,
+            Health {
+                waiting: 1,
+                last_error: Some("no".into())
+            }
+        );
+
+        for _ in 1..MAX_ATTEMPTS {
+            store.failed("ops", id, "no".into(), at(10)).await.unwrap();
+        }
+        assert!(pending(&store, 1_000).await.is_none());
+        send(&store, Event::resolved("db"), 1_000).await;
+        assert!(pending(&store, 1_000).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn only_what_ended_is_pruned() {
+        let store = Store::in_memory().unwrap();
+        send(
+            &store,
+            Event::Firing(details("open", Severity::Critical)),
+            0,
+        )
+        .await;
+        send(&store, Event::Notice(details("old", Severity::Info)), 0).await;
+        send(&store, Event::Notice(details("new", Severity::Info)), 100).await;
+        assert_eq!(store.prune(at(50)).await.unwrap(), 1);
+        let titles: Vec<_> = all(&store).await.into_iter().map(|i| i.title).collect();
+        assert_eq!(titles, ["open is down", "new is down"]);
+    }
+
+    #[tokio::test]
+    async fn filters_combine() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("a", Severity::Critical)), 0).await;
+        send(&store, Event::Firing(details("b", Severity::Info)), 0).await;
+        let filter = |nature, min_severity| Filter {
+            nature,
+            min_severity,
+            open: true,
+        };
+        let count = async |f| store.incidents(f, 10).await.unwrap().len();
+        assert_eq!(count(filter(None, Some(Severity::Warning))).await, 1);
+        assert_eq!(count(filter(Some(Nature::Outage), None)).await, 2);
+        assert_eq!(count(filter(Some(Nature::Task), None)).await, 0);
+    }
+}

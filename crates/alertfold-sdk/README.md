@@ -1,0 +1,25 @@
+# alertfold-sdk
+
+Event types and a small client for sending alerts to [Alertfold](../../README.md).
+
+```rust,no_run
+use alertfold_sdk::{Client, Details, Event, Nature, Severity};
+
+# async fn run() -> Result<(), alertfold_sdk::ClientError> {
+let alertfold = Client::new("https://alerts.example.com", "the-source-token");
+
+let details = Details::new("backup/db-1", Nature::Task, Severity::Critical, "Backup failed")
+    .summary("pg_dump exited with status 1")
+    .service("db-1");
+alertfold.send(&Event::Firing(details)).await?;
+
+// Later, with the same key:
+alertfold.send(&Event::resolved("backup/db-1")).await?;
+# Ok(())
+# }
+```
+
+Without the `client` feature the crate is only the types.
+
+Licensed under Apache-2.0, unlike the server (AGPL-3.0), so a plugin that uses
+it can have any license.

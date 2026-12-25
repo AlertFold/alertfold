@@ -1,0 +1,70 @@
+# Copy it to alertfold.toml. Secrets are never written here, only where they are:
+# { env = "VARIABLE" } or { file = "/run/secrets/name" }.
+
+listen = "127.0.0.1:8080"
+database = "alertfold.db"
+# Closed incidents older than this are deleted.
+retention_days = 90
+
+[web]
+username = "admin"
+password = { env = "ALERTFOLD_WEB_PASSWORD" }
+
+# ---------------------------------------------------------------- sources
+# Each one has a token of its own, of 16 characters or more
+# (openssl rand -hex 32), and posts to /api/v1/events.
+
+[[sources]]
+name = "prometheus"
+kind = "alertmanager"
+token = { env = "ALERTFOLD_ALERTMANAGER_TOKEN" }
+
+[[sources]]
+name = "gatus"
+kind = "gatus"
+token = { env = "ALERTFOLD_GATUS_TOKEN" }
+
+[[sources]]
+name = "diun"
+kind = "diun"
+token = { env = "ALERTFOLD_DIUN_TOKEN" }
+
+[[sources]]
+name = "backups"
+kind = "events"
+token = { env = "ALERTFOLD_BACKUPS_TOKEN" }
+# What its token may do, whatever the routes say.
+allowed_natures = ["task"]
+allowed_destinations = ["ops"]
+
+# ----------------------------------------------------------- destinations
+
+[[destinations]]
+name = "ops"
+[destinations.telegram]
+token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
+chat_id = -1001234567890
+# One topic per nature. The group needs topics turned on, and the bot has to be
+# an administrator that can manage them. Until then all goes to General.
+create_topics = true
+# To use topics that already exist:
+# topics = { outage = 12, security = 15 }
+# Anything less severe arrives without a sound.
+sound_from = "critical"
+
+[[destinations]]
+name = "archive"
+[destinations.webhook]
+url = "https://example.com/hooks/alertfold"
+secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
+
+# ----------------------------------------------------------------- routes
+# Every route that matches counts. Without any, everything goes everywhere.
+
+[[routes]]
+destinations = ["ops"]
+
+[[routes]]
+natures = ["outage", "security"]
+min_severity = "critical"
+destinations = ["archive"]
