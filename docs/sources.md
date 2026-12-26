@@ -102,6 +102,15 @@ notif:
 
 Each version of an image is told once, however many Diun report it.
 
+| Diun says | The message | |
+|---|---|---|
+| `new` | "nginx 1.30.9 is available" | A tag that Diun had not seen |
+| `update` | "nginx 1.30.9 was rebuilt" | The same version, often with security fixes |
+| `update` | "nginx 1.30 has changed" | A tag that moves: a newer version, or a rebuild |
+
+On its own, Diun only looks at the tag that runs. To hear of newer versions, set
+its `watchMode` to `semver`.
+
 # Receiving Alertfold's webhook
 
 A `webhook` destination gets the incident as JSON when it starts, when its
