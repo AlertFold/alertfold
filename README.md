@@ -19,7 +19,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 | | Now | Planned |
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, anything that can `POST` JSON | Trivy |
-| **Destinations** | Telegram, webhook | Slack, Discord, email |
+| **Destinations** | Telegram, email, webhook | Slack, Discord |
 | **Web** | What is going on, a playground for messages | Acknowledge, silence, OIDC |
 
 ## Try it
@@ -70,6 +70,46 @@ bot that something else already reads, write the `chat_id` in the configuration.
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
+
+### Email
+
+A second way, for when Telegram is down or somebody does not use it:
+
+```toml
+[[destinations]]
+name = "mail"
+[destinations.email]
+from = "Alertfold <alerts@example.com>"
+to = ["ops@example.com"]
+[destinations.email.smtp]             # any mail server
+host = "smtp.example.com"
+username = "alerts@example.com"
+password = { env = "ALERTFOLD_SMTP_PASSWORD" }
+
+[[routes]]
+min_severity = "critical"
+destinations = ["mail"]
+```
+
+With [Resend](https://resend.com), use this instead of `smtp`, and a `from` of a
+domain that is verified there:
+
+```toml
+[destinations.email.resend]
+api_key = { env = "ALERTFOLD_RESEND_KEY" }
+```
+
+- An email cannot change after it is sent. There is one when a problem starts, one
+  if its severity changes and one when it ends, in the same conversation. Choose
+  with a route what is worth one.
+- SMTP uses STARTTLS on port 587. For TLS from the start, on port 465, set
+  `security = "tls"`. Without encryption nothing is sent, unless `security = "none"`.
+- All the addresses in `to` get the same email and see each other. For separate
+  ones, add another destination.
+- To keep them out of the spam folder, the domain of `from` needs SPF, DKIM and
+  DMARC. Whoever sends your email says how.
+
+`/playground` shows the text and sends a test.
 
 ### Your own messages
 

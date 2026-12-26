@@ -83,6 +83,25 @@ name = "archive"
 url = "https://example.com/hooks/alertfold"
 secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 
+# An incident is a conversation: one email to open it, one for each new severity
+# and one to close it. Choose what is worth that with a route.
+# [[destinations]]
+# name = "mail"
+# [destinations.email]
+# from = "Alertfold <alerts@example.com>"
+# to = ["ops@example.com"]
+# One of the two. With any mail server:
+# [destinations.email.smtp]
+# host = "smtp.example.com"
+# "starttls" (port 587), "tls" (465), or "none" (25), only for a server nearby
+# and without a password.
+# security = "starttls"
+# username = "alerts@example.com"
+# password = { env = "ALERTFOLD_SMTP_PASSWORD" }
+# With Resend, from a domain that is verified there:
+# [destinations.email.resend]
+# api_key = { env = "ALERTFOLD_RESEND_KEY" }
+
 # ----------------------------------------------------------------- routes
 # Every route that matches counts. Without any, everything goes everywhere.
 

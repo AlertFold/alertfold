@@ -63,6 +63,7 @@ mod tests {
             name: name.to_owned(),
             telegram: None,
             webhook: None,
+            email: None,
         };
         Settings {
             page: None,

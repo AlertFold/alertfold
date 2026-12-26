@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, fmt};
 
 use alertfold_sdk::{Nature, Severity};
+use lettre::message::Mailbox;
 use serde::Deserialize;
 
 use crate::channels::telegram::template::Template;
@@ -52,6 +53,7 @@ pub struct Destination<S = Secret> {
     pub name: String,
     pub telegram: Option<TelegramConfig<S>>,
     pub webhook: Option<WebhookConfig<S>>,
+    pub email: Option<EmailConfig<S>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +93,50 @@ pub struct WebhookConfig<S = Secret> {
     pub secret: Option<S>,
 }
 
+/// Exactly one of `smtp` or `resend` has to be set.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailConfig<S = Secret> {
+    /// "alerts@example.com" or "Alertfold <alerts@example.com>".
+    pub from: Mailbox,
+    /// All of them in the same email, so they see each other.
+    pub to: Vec<Mailbox>,
+    pub smtp: Option<SmtpConfig<S>>,
+    pub resend: Option<ResendConfig<S>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmtpConfig<S = Secret> {
+    pub host: String,
+    /// The default depends on `security`.
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub security: Security,
+    pub username: Option<String>,
+    pub password: Option<S>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// Starts in the clear and changes to TLS, or sends nothing. Port 587.
+    #[default]
+    Starttls,
+    /// TLS from the start. Port 465.
+    Tls,
+    /// Only for a server on the same machine or network. Port 25.
+    None,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResendConfig<S = Secret> {
+    pub api_key: S,
+    #[serde(default = "default_resend_api")]
+    pub api_url: String,
+}
+
 /// An incident that matches every condition goes to these destinations. All
 /// the routes are looked at, not only the first that matches.
 #[derive(Debug, Deserialize)]
@@ -115,6 +161,9 @@ fn default_min_severity() -> Severity {
 fn default_telegram_api() -> String {
     "https://api.telegram.org".to_owned()
 }
+fn default_resend_api() -> String {
+    "https://api.resend.com".to_owned()
+}
 fn yes() -> bool {
     true
 }
@@ -131,6 +180,55 @@ impl<S> TelegramConfig<S> {
             template: self.template,
             templates: self.templates,
             api_url: self.api_url,
+        })
+    }
+}
+
+/// As many as Resend takes, and more than a list should have.
+const MAX_RECIPIENTS: usize = 50;
+
+impl<S> EmailConfig<S> {
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.to.is_empty() || self.to.len() > MAX_RECIPIENTS {
+            return Err("`to` needs from 1 to 50 addresses");
+        }
+        if self.smtp.is_some() == self.resend.is_some() {
+            return Err("`email` needs exactly one of `smtp` or `resend`");
+        }
+        if let Some(smtp) = &self.smtp {
+            if smtp.username.is_some() != smtp.password.is_some() {
+                return Err("`smtp` needs both `username` and `password`, or neither");
+            }
+            if smtp.password.is_some() && smtp.security == Security::None {
+                return Err("`smtp` would send the password in the clear: use another `security`");
+            }
+        }
+        Ok(())
+    }
+
+    fn try_map<T, E>(self, mut read: impl FnMut(S) -> Result<T, E>) -> Result<EmailConfig<T>, E> {
+        let smtp = match self.smtp {
+            Some(smtp) => Some(SmtpConfig {
+                host: smtp.host,
+                port: smtp.port,
+                security: smtp.security,
+                username: smtp.username,
+                password: smtp.password.map(&mut read).transpose()?,
+            }),
+            None => None,
+        };
+        let resend = match self.resend {
+            Some(resend) => Some(ResendConfig {
+                api_key: read(resend.api_key)?,
+                api_url: resend.api_url,
+            }),
+            None => None,
+        };
+        Ok(EmailConfig {
+            from: self.from,
+            to: self.to,
+            smtp,
+            resend,
         })
     }
 }
@@ -167,11 +265,21 @@ impl<S> Settings<S> {
             )?;
         }
         for destination in &self.destinations {
-            if destination.telegram.is_some() == destination.webhook.is_some() {
+            let channels = [
+                destination.telegram.is_some(),
+                destination.webhook.is_some(),
+                destination.email.is_some(),
+            ];
+            if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
-                    "destination {:?} needs exactly one of `telegram` or `webhook`",
+                    "destination {:?} needs exactly one of `telegram`, `webhook` or `email`",
                     destination.name
                 ));
+            }
+            if let Some(email) = &destination.email {
+                email
+                    .validate()
+                    .map_err(|problem| format!("destination {:?}: {problem}", destination.name))?;
             }
             let Some(telegram) = &destination.telegram else {
                 continue;
@@ -224,8 +332,13 @@ impl<S> Settings<S> {
                 }),
                 None => None,
             };
+            let email = match destination.email {
+                Some(email) => Some(email.try_map(&mut read)?),
+                None => None,
+            };
             destinations.push(Destination {
                 name: destination.name,
+                email,
                 telegram,
                 webhook,
             });

@@ -18,7 +18,9 @@ use tracing::{info, warn};
 
 use crate::{
     channels::{
-        Channel, http_client,
+        Channel,
+        email::Email,
+        http_client,
         telegram::{
             Telegram,
             onboarding::{self, Inbox, Listener},
@@ -81,7 +83,7 @@ impl App {
                     telegrams.push((Arc::clone(&telegram), Arc::clone(&bell)));
                     telegram
                 }
-                Built::Webhook(webhook) => webhook,
+                Built::Other(channel) => channel,
             };
             let (store, destination) = (store.clone(), destination.name.clone());
             workers.push(Worker {
@@ -222,7 +224,7 @@ fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
 
 enum Built {
     Telegram(Arc<Telegram>),
-    Webhook(Arc<Webhook>),
+    Other(Arc<dyn Channel>),
 }
 
 fn channel(
@@ -237,11 +239,17 @@ fn channel(
         return Ok(Built::Telegram(Arc::new(telegram)));
     }
     if let Some(webhook) = &destination.webhook {
-        return Ok(Built::Webhook(Arc::new(Webhook::new(
+        return Ok(Built::Other(Arc::new(Webhook::new(
             http,
             webhook.url.clone(),
             webhook.secret.clone(),
         ))));
+    }
+    if let Some(email) = &destination.email {
+        let email = Email::new(http, email).map_err(|problem| {
+            ConfigError::Invalid(format!("destination {:?}: {problem}", destination.name))
+        })?;
+        return Ok(Built::Other(Arc::new(email)));
     }
     Err(ConfigError::Invalid(format!(
         "destination {:?} has no channel",

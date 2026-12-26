@@ -173,7 +173,23 @@ mod tests {
                  token = {{ env = \"X\" }}\n{more}\n"
             )
         };
+        let email = |more: &str| {
+            format!(
+                "{open}[[destinations]]\nname = \"a\"\n[destinations.email]\n\
+                 from = \"a@example.com\"\n{more}\n"
+            )
+        };
+        let to = "to = [\"b@example.com\"]\n";
+        let smtp = |more: &str| email(&format!("{to}smtp = {{ host = \"a.example\", {more} }}"));
         let cases = [
+            (&email("to = [\"nobody\"]") as &str, "to"),
+            (&email("to = []\nsmtp = { host = \"a\" }"), "from 1 to 50"),
+            (&email(to), "exactly one of `smtp`"),
+            (&smtp("username = \"a\""), "or neither"),
+            (
+                &smtp("security = \"none\", username = \"a\", password = { env = \"X\" }"),
+                "in the clear",
+            ),
             ("[web]\n", "needs either"),
             (
                 "[web]\nno_password = true\npassword = { env = \"X\" }\n",

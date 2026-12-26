@@ -22,6 +22,7 @@ getrandom.workspace = true
 hmac.workspace = true
 jiff.workspace = true
 alertfold-sdk.workspace = true
+lettre.workspace = true
 minijinja.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
