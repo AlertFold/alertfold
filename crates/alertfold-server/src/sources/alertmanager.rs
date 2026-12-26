@@ -22,6 +22,8 @@ struct Alert {
     annotations: BTreeMap<String, String>,
     #[serde(default, rename = "generatorURL")]
     generator_url: String,
+    #[serde(default)]
+    starts_at: String,
     fingerprint: String,
 }
 
@@ -62,8 +64,17 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
             Nature::Degradation
         });
     let title = label("alertname").cloned().unwrap_or_default();
-    let mut details = Details::new(alert.fingerprint.clone(), nature, severity, title)
-        .link("Source", &alert.generator_url);
+    // Something that happened has no end, and the next time it is another one.
+    let once = label("once").is_some_and(|once| once == "true");
+    let key = if once {
+        format!("{}@{}", alert.fingerprint, alert.starts_at)
+    } else {
+        alert.fingerprint.clone()
+    };
+    let mut details = Details::new(key, nature, severity, title);
+    if opens_from_outside(&alert.generator_url) {
+        details = details.link("Source", &alert.generator_url);
+    }
     if let Some(summary) = annotation("summary").or_else(|| annotation("description")) {
         details = details.summary(summary);
     }
@@ -75,7 +86,18 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
         .find_map(label)
         .cloned();
     details.labels = alert.labels;
-    Event::Firing(details.clamp())
+    let details = details.clamp();
+    if once {
+        Event::Notice(details)
+    } else {
+        Event::Firing(details)
+    }
+}
+
+/// Prometheus without `--web.external-url` gives the name of its own machine or
+/// container, which nobody can open from a phone.
+fn opens_from_outside(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.host_str().is_some_and(|h| h.contains(['.', ':'])))
 }
 
 #[cfg(test)]
@@ -89,15 +111,15 @@ mod tests {
             "annotations": {"summary": "node-1 is down", "runbook_url": "https://example.com/r"},
             "startsAt": "2030-01-01T00:00:00Z",
             "endsAt": "0001-01-01T00:00:00Z",
-            "generatorURL": "http://prometheus:9090/graph",
+            "generatorURL": "https://prometheus.example.com/graph",
             "fingerprint": "abc",
         }]});
         match parse(body.to_string().as_bytes(), default)
             .unwrap()
             .remove(0)
         {
-            Event::Firing(details) => details,
-            other => panic!("{other:?}"),
+            Event::Firing(details) | Event::Notice(details) => details,
+            other @ Event::Resolved { .. } => panic!("{other:?}"),
         }
     }
 
@@ -128,6 +150,38 @@ mod tests {
         let typo = serde_json::json!({"nature": "tasks"});
         assert_eq!(nature(typo, Some(Nature::Security)), Nature::Security);
         assert_eq!(nature(serde_json::json!({}), None), Nature::Degradation);
+    }
+
+    #[test]
+    fn what_happens_once_never_ends() {
+        let parse = |status: &str, starts_at: &str| {
+            let body = serde_json::json!({"alerts": [{
+                "status": status, "fingerprint": "abc", "startsAt": starts_at,
+                "labels": {"alertname": "NewLogin", "once": "true"},
+            }]});
+            parse(body.to_string().as_bytes(), None).unwrap().remove(0)
+        };
+        let first = parse("firing", "2030-01-01T00:00:00Z");
+        assert!(matches!(first, Event::Notice(_)));
+        assert_eq!(first, parse("firing", "2030-01-01T00:00:00Z"));
+        assert_ne!(first.key(), parse("firing", "2030-01-02T00:00:00Z").key());
+        // Nothing is open with this key.
+        let end = parse("resolved", "2030-01-01T00:00:00Z");
+        assert_ne!(first.key(), end.key());
+    }
+
+    #[test]
+    fn only_links_that_open_from_outside() {
+        for (url, opens) in [
+            ("https://prometheus.example.com/graph", true),
+            ("http://192.0.2.1:9090/graph", true),
+            ("http://3f2a9c1b7d4e:9090/graph", false),
+            ("http://localhost:9090/graph", false),
+            ("/graph", false),
+            ("", false),
+        ] {
+            assert_eq!(opens_from_outside(url), opens, "{url}");
+        }
     }
 
     #[test]
