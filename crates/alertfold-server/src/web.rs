@@ -95,7 +95,7 @@ struct Row {
     when: String,
     first: String,
     last: String,
-    lasted: Option<String>,
+    ended: Option<String>,
 }
 
 struct DestinationRow {
@@ -365,7 +365,10 @@ fn row(incident: Incident, now: Timestamp) -> Row {
         when: ago(at, now),
         first: exact(incident.first_seen),
         last: exact(incident.last_seen),
-        lasted: incident.duration(),
+        ended: match (incident.quiet(), incident.duration()) {
+            (Some(quiet), _) => Some(format!("Closed: no news of it for {quiet}")),
+            (None, duration) => duration.map(|duration| format!("Resolved after {duration}")),
+        },
         incident,
     }
 }

@@ -85,6 +85,7 @@ mod tests {
             nature: None,
             allowed_natures,
             allowed_destinations: None,
+            stale_after_hours: None,
         }
     }
 

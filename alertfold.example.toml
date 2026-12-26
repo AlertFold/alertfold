@@ -22,6 +22,9 @@ password = { env = "ALERTFOLD_WEB_PASSWORD" }
 name = "prometheus"
 kind = "alertmanager"
 token = { env = "ALERTFOLD_ALERTMANAGER_TOKEN" }
+# Closes what it has not repeated for this long. More than twice its
+# repeat_interval: see docs/sources.md.
+# stale_after_hours = 12
 
 [[sources]]
 name = "gatus"

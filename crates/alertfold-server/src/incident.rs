@@ -57,8 +57,19 @@ impl Incident {
         }
     }
 
+    /// How long it had not been heard of, if that is why it was closed. Nobody
+    /// said that it ended.
+    pub fn quiet(&self) -> Option<String> {
+        self.resolved_at
+            .filter(|end| *end > self.last_seen)
+            .map(|end| duration(end.as_second() - self.last_seen.as_second()))
+    }
+
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
+        if self.quiet().is_some() {
+            return None;
+        }
         self.resolved_at
             .map(|end| duration(end.as_second() - self.first_seen.as_second()))
     }

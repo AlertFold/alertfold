@@ -139,7 +139,8 @@ templates.update = "{{ icon }} {{ title }}"
 
 - **Variables:** `icon`, `title`, `summary`, `service`, `source`, `nature`,
   `severity` (`critical`, `warning`, `info`), `status` (`open`, `resolved`,
-  `notice`), `duration` once resolved, `count`, `labels.NAME`, `links` (each with
+  `notice`), `duration` once resolved, `quiet` if it was closed without news of
+  it, `count`, `labels.NAME`, `links` (each with
   `title` and `url`), `first_seen`, `last_seen`, `resolved_at` and `id`.
 - **Syntax:** the one of [Jinja](https://docs.rs/minijinja/latest/minijinja/syntax/),
   with [the HTML that Telegram takes](https://core.telegram.org/bots/api#html-style).

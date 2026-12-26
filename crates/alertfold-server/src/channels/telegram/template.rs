@@ -18,6 +18,9 @@ pub const STANDARD: &str = r#"{{ icon }} <b>{{ title }}</b>
 {%- if duration %}
 Resolved after {{ duration }}
 {%- endif %}
+{%- if quiet %}
+Closed: no news of it for {{ quiet }}
+{%- endif %}
 {%- if summary %}
 {{ summary }}
 {%- endif %}
@@ -56,9 +59,11 @@ struct Variables<'a> {
     icon: &'static str,
     /// How long it lasted, once resolved.
     duration: Option<String>,
+    /// How long without news of it, if that is why it was closed.
+    quiet: Option<String>,
 }
 
-pub const VARIABLES: [&str; 16] = [
+pub const VARIABLES: [&str; 17] = [
     "count",
     "duration",
     "first_seen",
@@ -68,6 +73,7 @@ pub const VARIABLES: [&str; 16] = [
     "last_seen",
     "links",
     "nature",
+    "quiet",
     "resolved_at",
     "service",
     "severity",
@@ -130,6 +136,7 @@ impl Template {
         let variables = Variables {
             icon: icon(incident),
             duration: incident.duration(),
+            quiet: incident.quiet(),
             incident: &short,
         };
         let text = self
@@ -155,6 +162,7 @@ pub fn standard(incident: &Incident) -> String {
 
 fn icon(incident: &Incident) -> &'static str {
     match (incident.status, incident.severity) {
+        (Status::Resolved, _) if incident.quiet().is_some() => "⚪",
         (Status::Resolved, _) => "✅",
         (_, Severity::Critical) => "🔴",
         (_, Severity::Warning) => "🟠",
@@ -304,6 +312,7 @@ mod tests {
         );
         let resolved = Incident {
             status: Status::Resolved,
+            last_seen: Timestamp::from_second(90).unwrap(),
             resolved_at: Some(Timestamp::from_second(90).unwrap()),
             summary: "é".repeat(8_000),
             service: None,
@@ -319,6 +328,15 @@ mod tests {
         let text = standard(&resolved);
         assert!(text.starts_with("✅ <b>Web &lt;1&gt; is failing</b>\nResolved after 1m\né"));
         assert!(text.ends_with("é…\n<i>gatus</i>"));
+
+        let quiet = Incident {
+            last_seen: Timestamp::UNIX_EPOCH,
+            ..resolved
+        };
+        let text = standard(&quiet);
+        assert!(
+            text.starts_with("⚪ <b>Web &lt;1&gt; is failing</b>\nClosed: no news of it for 1m\né")
+        );
     }
 
     #[test]
@@ -377,6 +395,7 @@ mod tests {
             incident: &incident(),
             icon: "",
             duration: None,
+            quiet: None,
         };
         let json = serde_json::to_value(variables).unwrap();
         let names: BTreeSet<_> = json

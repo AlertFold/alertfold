@@ -157,6 +157,40 @@ impl Store {
         .await
     }
 
+    /// Closes what a source has not repeated since `before`. When it was last
+    /// seen stays as it was: that is how to tell it from what really ended.
+    pub async fn close_quiet(
+        &self,
+        source: &str,
+        before: Timestamp,
+        now: Timestamp,
+    ) -> Result<usize> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let now = now.as_millisecond();
+            let closed = t
+                .prepare(
+                    "UPDATE incidents SET status = 'resolved', resolved_at = ?3,
+                            revision = revision + 1
+                     WHERE source = ?1 AND status = 'open' AND last_seen <= ?2
+                     RETURNING id",
+                )?
+                .query_map(params![source, before.as_millisecond(), now], |row| {
+                    row.get(0)
+                })?
+                .collect::<std::result::Result<Vec<i64>, _>>()?;
+            let at = Place {
+                source: &source,
+                now,
+            };
+            for id in &closed {
+                at.revive(t, *id)?;
+            }
+            Ok(closed.len())
+        })
+        .await
+    }
+
     /// The next thing to tell a destination, the most severe first.
     pub async fn next_pending(&self, destination: &str, now: Timestamp) -> Result<Option<Pending>> {
         let destination = destination.to_owned();
@@ -669,6 +703,45 @@ mod tests {
             .unwrap();
         send(&store, Event::Firing(details("db", Severity::Critical)), 4).await;
         assert!(pending(&store, 5).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_is_not_repeated_is_closed_without_an_end() {
+        let store = Store::in_memory().unwrap();
+        for key in ["db", "web"] {
+            send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+        }
+        store.ingest("other", vec![], at(0)).await.unwrap();
+        send(
+            &store,
+            Event::Firing(details("web", Severity::Warning)),
+            3_600,
+        )
+        .await;
+        let close = async |source, now| {
+            let before = at(now - 3_600);
+            store.close_quiet(source, before, at(now)).await.unwrap()
+        };
+        assert_eq!(close("other", 3_600).await, 0);
+        assert_eq!(close("test", 3_599).await, 0);
+        assert_eq!(close("test", 3_600).await, 1);
+        assert_eq!(close("test", 3_600).await, 0);
+
+        let all = all(&store).await;
+        let closed = all.iter().find(|i| i.title == "db is down").unwrap();
+        assert_eq!(closed.status, Status::Resolved);
+        assert_eq!(closed.quiet().as_deref(), Some("1h 0m"));
+        assert_eq!((closed.duration(), closed.last_seen), (None, at(0)));
+
+        // If it was still going on, it is a new one.
+        send(
+            &store,
+            Event::Firing(details("db", Severity::Warning)),
+            3_700,
+        )
+        .await;
+        let open = store.incidents(true, Filter::default(), 9).await.unwrap();
+        assert_eq!(open.len(), 2);
     }
 
     #[tokio::test]
