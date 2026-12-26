@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-use crate::{channels::ChannelError, config::Secret};
+use crate::{channels::ChannelError, settings::Secret};
 
 /// The only updates that are of use here.
 const UPDATES: [&str; 2] = ["message", "callback_query"];

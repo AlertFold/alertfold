@@ -6,7 +6,7 @@ mod gatus;
 
 use alertfold_sdk::{Event, Nature};
 
-use crate::config::{Source, SourceKind};
+use crate::settings::{Source, SourceKind};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
@@ -59,13 +59,12 @@ mod tests {
     use alertfold_sdk::Severity;
 
     use super::*;
-    use crate::config::SecretRef;
 
     fn source(allowed_natures: Option<Vec<Nature>>) -> Source {
         Source {
             name: "script".into(),
             kind: SourceKind::Events,
-            token: SecretRef::Env("X".into()),
+            token: "token".into(),
             nature: None,
             allowed_natures,
             allowed_destinations: None,

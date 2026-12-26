@@ -83,7 +83,7 @@ async fn page(app: &App) -> Result<Page<'_>, StoreError> {
     }
     Ok(Page {
         destinations: app
-            .config
+            .settings
             .destinations
             .iter()
             .map(|destination| destination.name.as_str())
@@ -189,7 +189,7 @@ async fn prepare(
     }
     let missing = |what: &'static str| (StatusCode::NOT_FOUND, what).into_response();
     let channel = app
-        .config
+        .settings
         .destinations
         .iter()
         .position(|destination| destination.name == given.destination)
@@ -206,7 +206,7 @@ async fn prepare(
             }
         },
     };
-    incident.link_to_page(app.config.web.url.as_deref());
+    incident.link_to_page(app.settings.page.as_deref());
     if incident.links.is_empty() && given.incident.is_none() {
         // To see what links look like.
         incident.links.push(Link {

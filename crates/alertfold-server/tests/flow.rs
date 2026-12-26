@@ -100,10 +100,18 @@ async fn start(test: &str, webhook_status: u16) -> Running {
         hook = webhook.uri(),
         api = telegram.uri(),
     ))
+    .unwrap()
+    .read_secrets()
     .unwrap();
 
     let (stop, stopped) = watch::channel(false);
-    let (app, mut tasks) = App::start(config, Store::in_memory().unwrap(), &stopped).unwrap();
+    let (app, mut tasks) = App::start(
+        config.access,
+        config.settings,
+        Store::in_memory().unwrap(),
+        &stopped,
+    )
+    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
@@ -385,10 +393,13 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
         token.0.display(),
         telegram.uri(),
     ))
+    .unwrap()
+    .read_secrets()
     .unwrap();
     let (_stop, stopped) = watch::channel(false);
     let store = Store::in_memory().unwrap();
-    let (app, _tasks) = App::start(config, store.clone(), &stopped).unwrap();
+    let (app, _tasks) =
+        App::start(config.access, config.settings, store.clone(), &stopped).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, http::router(app)).await });

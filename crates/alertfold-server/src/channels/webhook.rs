@@ -7,7 +7,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderName};
 use sha2::Sha256;
 
 use super::{Channel, ChannelError};
-use crate::{config::Secret, incident::Incident};
+use crate::{incident::Incident, settings::Secret};
 
 const TIMESTAMP: HeaderName = HeaderName::from_static("x-alertfold-timestamp");
 const SIGNATURE: HeaderName = HeaderName::from_static("x-alertfold-signature");

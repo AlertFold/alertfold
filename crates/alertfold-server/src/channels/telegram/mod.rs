@@ -21,8 +21,8 @@ use self::{
 };
 use super::{Channel, ChannelError};
 use crate::{
-    config::{Secret, TelegramConfig},
     incident::Incident,
+    settings::{Secret, TelegramConfig},
     store::{Store, StoreError},
 };
 
@@ -454,10 +454,8 @@ mod tests {
     }
 
     fn telegram(api_url: &str, extra: &str) -> Telegram {
-        let config: TelegramConfig = toml::from_str(&format!(
-            "token = {{ env = \"X\" }}\nchat_id = -5\napi_url = \"{api_url}\"\n{extra}"
-        ))
-        .unwrap();
+        let config =
+            TelegramConfig::for_tests(&format!("chat_id = -5\napi_url = \"{api_url}\"\n{extra}"));
         Telegram::new(
             crate::channels::http_client().unwrap(),
             &config,

@@ -123,7 +123,7 @@ async fn page(app: &App, nature: Option<Nature>) -> Result<Page, StoreError> {
         .collect();
 
     let mut sources = Vec::new();
-    for source in &app.config.sources {
+    for source in &app.settings.sources {
         let last = app.store.last_event(&source.name).await?;
         sources.push(SourceRow {
             name: source.name.clone(),
@@ -131,9 +131,9 @@ async fn page(app: &App, nature: Option<Nature>) -> Result<Page, StoreError> {
         });
     }
     let mut destinations = Vec::new();
-    for (destination, channel) in app.config.destinations.iter().zip(&app.channels) {
+    for (destination, channel) in app.settings.destinations.iter().zip(&app.channels) {
         let health = app.store.health(&destination.name).await?;
-        let links = if app.config.web.no_password {
+        let links = if app.access.password.is_none() {
             None
         } else {
             onboarding::links(&app.store, &destination.name).await?

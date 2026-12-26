@@ -1,10 +1,10 @@
 use alertfold_sdk::Details;
 
-use crate::config::{Config, Route, Source};
+use crate::settings::{Route, Settings, Source};
 
 /// The destinations of an incident, in the order of the configuration.
-pub fn destinations(config: &Config, source: &Source, details: &Details) -> Vec<String> {
-    config
+pub fn destinations(settings: &Settings, source: &Source, details: &Details) -> Vec<String> {
+    settings
         .destinations
         .iter()
         .map(|destination| &destination.name)
@@ -15,8 +15,8 @@ pub fn destinations(config: &Config, source: &Source, details: &Details) -> Vec<
                 .is_none_or(|allowed| allowed.contains(name))
         })
         .filter(|name| {
-            config.routes.is_empty()
-                || config.routes.iter().any(|route| {
+            settings.routes.is_empty()
+                || settings.routes.iter().any(|route| {
                     route.destinations.contains(name) && matches(route, source, details)
                 })
         })
@@ -41,32 +41,46 @@ mod tests {
     use alertfold_sdk::{Nature, Severity};
 
     use super::*;
+    use crate::settings::{Destination, SourceKind};
 
-    const BASE: &str = r#"
-        [web]
-        no_password = true
-        [[sources]]
-        name = "free"
-        kind = "events"
-        token = { env = "X" }
-        [[sources]]
-        name = "tied"
-        kind = "events"
-        token = { env = "X" }
-        allowed_destinations = ["b"]
-        [[destinations]]
-        name = "a"
-        webhook = { url = "http://a" }
-        [[destinations]]
-        name = "b"
-        webhook = { url = "http://b" }
-    "#;
+    #[derive(serde::Deserialize)]
+    struct Routes {
+        #[serde(default)]
+        routes: Vec<Route>,
+    }
+
+    /// The first source is free, and the second can only reach "b".
+    fn settings(routes: &str) -> Settings {
+        let source = |name: &str, allowed_destinations| Source {
+            name: name.to_owned(),
+            kind: SourceKind::Events,
+            token: "token".into(),
+            nature: None,
+            allowed_natures: None,
+            allowed_destinations,
+        };
+        let destination = |name: &str| Destination {
+            name: name.to_owned(),
+            telegram: None,
+            webhook: None,
+        };
+        Settings {
+            page: None,
+            retention_days: 90,
+            sources: vec![
+                source("free", None),
+                source("tied", Some(vec!["b".to_owned()])),
+            ],
+            destinations: vec![destination("a"), destination("b")],
+            routes: toml::from_str::<Routes>(routes).unwrap().routes,
+        }
+    }
 
     fn route(routes: &str, source: usize, nature: Nature, severity: Severity) -> Vec<String> {
-        let config = Config::parse(&format!("{BASE}{routes}")).unwrap();
+        let settings = settings(routes);
         destinations(
-            &config,
-            &config.sources[source],
+            &settings,
+            &settings.sources[source],
             &Details::new("k", nature, severity, "t"),
         )
     }

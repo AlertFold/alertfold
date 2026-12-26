@@ -25,8 +25,9 @@ use crate::{
         },
         webhook::Webhook,
     },
-    config::{Config, ConfigError, Destination, Secret, Source},
+    config::{Access, Config, ConfigError},
     routing,
+    settings::{Destination, Settings, Source},
     store::{Routed, Store, StoreError},
     worker::Worker,
 };
@@ -34,7 +35,8 @@ use crate::{
 type Hash = [u8; 32];
 
 pub struct App {
-    pub config: Config,
+    pub access: Access,
+    pub settings: Settings,
     pub store: Store,
     /// One per source, in the same order.
     tokens: Vec<Hash>,
@@ -59,22 +61,20 @@ pub enum StartError {
 }
 
 impl App {
-    /// Reads the secrets and starts a worker per destination, which end after
-    /// `stop` changes.
+    /// Starts a worker per destination, which end after `stop` changes.
     pub fn start(
-        config: Config,
+        access: Access,
+        settings: Settings,
         store: Store,
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
-        let tokens = tokens(&config.sources)?;
-        let password = match &config.web.password {
-            Some(password) => Some(hash(password.read()?.expose())),
-            None => None,
-        };
+        let tokens = tokens(&settings.sources)?;
+        let password = access.password.as_ref();
+        let password = password.map(|password| hash(password.expose()));
 
         let http = http_client()?;
         let (mut workers, mut telegrams) = (Vec::new(), Vec::new());
-        for destination in &config.destinations {
+        for destination in &settings.destinations {
             let bell: Arc<Notify> = Arc::default();
             let channel: Arc<dyn Channel> = match channel(destination, &http, &store)? {
                 Built::Telegram(telegram) => {
@@ -88,7 +88,7 @@ impl App {
                 store,
                 destination,
                 channel,
-                page: config.web.url.clone(),
+                page: settings.page.clone(),
                 bell,
             });
         }
@@ -114,10 +114,11 @@ impl App {
         for listener in listeners {
             tasks.spawn(listener.run(stop.clone()));
         }
-        tasks.spawn(prune(store.clone(), config.retention_days, stop.clone()));
+        tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
         Ok((
             Arc::new(Self {
-                config,
+                access,
+                settings,
                 store,
                 tokens,
                 password,
@@ -136,7 +137,7 @@ impl App {
         self.tokens
             .iter()
             .position(|known| known.ct_eq(&token).into())
-            .and_then(|index| self.config.sources.get(index))
+            .and_then(|index| self.settings.sources.get(index))
     }
 
     /// Where the updates of a bot go, if whoever sends them is Telegram.
@@ -151,7 +152,7 @@ impl App {
         match (&self.password, credentials) {
             (None, _) => true,
             (Some(expected), Some((username, password))) => {
-                username == self.config.web.username && expected.ct_eq(&hash(password)).into()
+                username == self.access.username && expected.ct_eq(&hash(password)).into()
             }
             (Some(_), None) => false,
         }
@@ -163,7 +164,7 @@ impl App {
             .map(|event| {
                 let destinations = match &event {
                     Event::Firing(details) | Event::Notice(details) => {
-                        routing::destinations(&self.config, source, details)
+                        routing::destinations(&self.settings, source, details)
                     }
                     // Told wherever the problem was.
                     Event::Resolved { .. } => Vec::new(),
@@ -184,15 +185,13 @@ impl App {
     }
 }
 
-/// Reads every secret, to find out before starting that one is missing.
-pub fn check_secrets(config: &Config) -> Result<(), StartError> {
-    tokens(&config.sources)?;
-    if let Some(password) = &config.web.password {
-        password.read()?;
-    }
+/// What can be wrong with a configuration once its secrets are read.
+pub fn check(config: &Config) -> Result<(), StartError> {
+    let settings = &config.settings;
+    tokens(&settings.sources)?;
     let (http, store) = (http_client()?, Store::in_memory()?);
     let mut telegrams = Vec::new();
-    for destination in &config.destinations {
+    for destination in &settings.destinations {
         if let Built::Telegram(telegram) = channel(destination, &http, &store)? {
             telegrams.push((telegram, Arc::default()));
         }
@@ -204,7 +203,7 @@ pub fn check_secrets(config: &Config) -> Result<(), StartError> {
 fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
     let mut hashes = Vec::new();
     for source in sources {
-        let token = source.token.read()?;
+        let token = &source.token;
         let problem = if token.expose().len() < 16 {
             "is shorter than 16 characters"
         } else if hashes.contains(&hash(token.expose())) {
@@ -233,20 +232,15 @@ fn channel(
 ) -> Result<Built, ConfigError> {
     let http = http.clone();
     if let Some(telegram) = &destination.telegram {
-        let (token, name) = (telegram.token.read()?, destination.name.clone());
+        let (token, name) = (telegram.token.clone(), destination.name.clone());
         let telegram = Telegram::new(http, telegram, token, store.clone(), name);
         return Ok(Built::Telegram(Arc::new(telegram)));
     }
     if let Some(webhook) = &destination.webhook {
-        let secret: Option<Secret> = webhook
-            .secret
-            .as_ref()
-            .map(|secret| secret.read())
-            .transpose()?;
         return Ok(Built::Webhook(Arc::new(Webhook::new(
             http,
             webhook.url.clone(),
-            secret,
+            webhook.secret.clone(),
         ))));
     }
     Err(ConfigError::Invalid(format!(

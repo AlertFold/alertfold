@@ -3,8 +3,9 @@ use std::{error::Error, io::IsTerminal, path::PathBuf, process::ExitCode, time::
 use alertfold::{
     app::{self, App},
     channels::telegram::onboarding,
-    config::{Config, Destination},
+    config::Config,
     http,
+    settings::Destination,
     store::Store,
 };
 use tokio::{net::TcpListener, sync::watch};
@@ -72,15 +73,17 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         .map_err(|e| format!("{}: {e}", arguments.config.display()))?;
     let config = Config::parse(&text)?;
     if let Command::Check = arguments.command {
-        app::check_secrets(&config)?;
+        app::check(&config.read_secrets()?)?;
         println!("{} is correct", arguments.config.display());
         return Ok(());
     }
 
     let store = Store::open(&config.database)?;
     if let Command::Unlink(name) = arguments.command {
-        let linkable = |d: &Destination| d.telegram.as_ref().is_some_and(|t| t.chat_id.is_none());
+        let linkable =
+            |d: &Destination<_>| d.telegram.as_ref().is_some_and(|t| t.chat_id.is_none());
         if !config
+            .settings
             .destinations
             .iter()
             .any(|d| d.name == name && linkable(d))
@@ -92,15 +95,16 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
+    let config = config.read_secrets()?;
     let listener = TcpListener::bind(config.listen).await?;
-    if config.web.no_password && !config.listen.ip().is_loopback() {
+    if config.access.password.is_none() && !config.listen.ip().is_loopback() {
         warn!(
             "the web has no password: anyone who reaches {} can read it",
             config.listen
         );
     }
     let (stop, stopped) = watch::channel(false);
-    let (app, mut tasks) = App::start(config, store, &stopped)?;
+    let (app, mut tasks) = App::start(config.access, config.settings, store, &stopped)?;
     info!("listening on {}", listener.local_addr()?);
 
     axum::serve(listener, http::router(app))

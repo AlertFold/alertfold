@@ -495,7 +495,7 @@ mod tests {
     use super::*;
     use crate::{
         channels::http_client,
-        config::{Secret, TelegramConfig},
+        settings::{Secret, TelegramConfig},
         store::Pending,
     };
 
@@ -528,11 +528,7 @@ mod tests {
             })
             .mount(&server)
             .await;
-        let config: TelegramConfig = toml::from_str(&format!(
-            "token = {{ env = \"X\" }}\napi_url = \"{}\"",
-            server.uri()
-        ))
-        .unwrap();
+        let config = TelegramConfig::for_tests(&format!("api_url = \"{}\"", server.uri()));
         let store = Store::in_memory().unwrap();
         let destinations: Vec<_> = names
             .iter()
@@ -783,9 +779,7 @@ mod tests {
     #[test]
     fn there_is_a_listener_per_bot() {
         let store = Store::in_memory().unwrap();
-        let config = |more: &str| -> TelegramConfig {
-            toml::from_str(&format!("token = {{ env = \"X\" }}\n{more}")).unwrap()
-        };
+        let config = TelegramConfig::for_tests;
         let add = |config: &TelegramConfig, token: &str, name: &str| {
             (Arc::new(build(config, token, &store, name)), Arc::default())
         };

@@ -13,6 +13,7 @@ pub mod http;
 pub mod incident;
 pub mod playground;
 pub mod routing;
+pub mod settings;
 pub mod sources;
 pub mod store;
 pub mod web;
