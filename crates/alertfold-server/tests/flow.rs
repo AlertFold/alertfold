@@ -368,6 +368,21 @@ async fn a_token_only_does_what_it_may() {
 }
 
 #[tokio::test]
+async fn takes_large_reports_but_not_any_size() {
+    let running = start("sizes", 200).await;
+    for (megabytes, status) in [(2, 422), (17, 413)] {
+        let response = reqwest::Client::new()
+            .post(running.url("/api/v1/events"))
+            .bearer_auth(EVENTS_TOKEN)
+            .body(" ".repeat(megabytes * 1024 * 1024))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+}
+
+#[tokio::test]
 async fn a_bot_with_a_webhook_is_linked_through_it() {
     let telegram = MockServer::start().await;
     let result = json!({"username": "the_bot", "message_id": 1, "message_thread_id": 1});

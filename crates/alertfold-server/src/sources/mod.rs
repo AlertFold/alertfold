@@ -3,6 +3,7 @@
 mod alertmanager;
 mod diun;
 mod gatus;
+mod trivy;
 
 use alertfold_sdk::{Event, Nature};
 
@@ -30,6 +31,7 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
         SourceKind::Alertmanager => alertmanager::parse(body, source.nature)?,
         SourceKind::Gatus => gatus::parse(body, source.nature)?,
         SourceKind::Diun => diun::parse(body, source.nature)?,
+        SourceKind::Trivy => trivy::parse(body, source.nature)?,
     };
     for event in &events {
         event
@@ -52,6 +54,21 @@ fn events(body: &[u8]) -> Result<Vec<Event>, SourceError> {
     } else {
         Ok(vec![serde_json::from_slice(body)?])
     }
+}
+
+/// "docker.io/library/nginx:1.30" is "nginx" and "1.30".
+fn name_and_tag(image: &str) -> (&str, &str) {
+    let (name, tag) = match image.rsplit_once(':') {
+        // The colon of a port: registry:5000/name.
+        Some((_, tag)) if tag.contains('/') => (image, ""),
+        Some(both) => both,
+        None => (image, ""),
+    };
+    let name = match name.split_once('/') {
+        Some((registry, path)) if registry.contains(['.', ':']) || registry == "localhost" => path,
+        _ => name,
+    };
+    (name.strip_prefix("library/").unwrap_or(name), tag)
 }
 
 #[cfg(test)]

@@ -45,6 +45,7 @@ pub enum SourceKind {
     Alertmanager,
     Gatus,
     Diun,
+    Trivy,
 }
 
 #[derive(Debug, Deserialize)]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    body::Bytes,
+    body::{self, Body, Bytes},
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -15,6 +15,8 @@ use tracing::{error, warn};
 use crate::{app::App, playground, sources, sources::SourceError, web};
 
 const MAX_BODY: usize = 1024 * 1024;
+/// A report of Trivy has megabytes. Only for who has a token.
+const MAX_EVENTS: usize = 16 * 1024 * 1024;
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
@@ -34,10 +36,13 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 /// For every kind of source: the token says which one it is.
-async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
     let token = authorization(&headers, "Bearer");
     let Some(source) = token.and_then(|token| app.source(token)) else {
         return (StatusCode::UNAUTHORIZED, "unknown token").into_response();
+    };
+    let Ok(body) = body::to_bytes(body, MAX_EVENTS).await else {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response();
     };
     let events = match sources::parse(source, &body) {
         Ok(events) => events,
