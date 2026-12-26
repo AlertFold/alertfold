@@ -44,13 +44,20 @@ Alertfold speaks plain HTTP: put a reverse proxy with TLS in front of it.
 
 ### Telegram
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and add it to a group.
-2. Turn on **Topics** in the group.
-3. Make the bot an administrator that can **manage topics**.
+1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in
+   the configuration.
+2. Start Alertfold. It shows two links, and so does its page if it has a
+   password:
+   - **For you:** a private chat with the bot. It turns on the topics by itself.
+   - **For a group:** so that several people see the alerts. Turn on **Topics**
+     in the group to have it sorted too.
+3. Open one and press **Start**. There is a button to send a test alert.
 
-It creates each topic the first time it needs it. Until it can, everything goes
-to the general one. Turning topics on gives a basic group a new id; Alertfold
-follows it, and says in the log which `chat_id` to write down.
+A link works once. To move to another chat, `alertfold unlink NAME` gives a new
+one. Alerts that arrive before there is a chat wait for it.
+
+Use a bot only for Alertfold: Telegram gives each message to one reader. For a
+bot that something else already reads, write the `chat_id` in the configuration.
 
 ## Connect your tools
 

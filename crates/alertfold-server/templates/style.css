@@ -86,4 +86,6 @@ dl div {
 }
 dt { font-family: ui-monospace, monospace; }
 dd { margin: 0; color: var(--soft); }
-dd.error { flex-basis: 100%; color: var(--critical); }
+dd.error, dd.link { flex-basis: 100%; }
+dd.error { color: var(--critical); }
+dd.link a { color: var(--info); }

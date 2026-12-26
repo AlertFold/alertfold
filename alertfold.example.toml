@@ -43,9 +43,13 @@ allowed_destinations = ["ops"]
 name = "ops"
 [destinations.telegram]
 token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
-chat_id = -1001234567890
-# One topic per nature. The group needs topics turned on, and the bot has to be
-# an administrator that can manage them. Until then all goes to General.
+# Without a chat_id, Alertfold shows two links when it starts: one to get the
+# alerts yourself and one for a group. The first chat that uses one is linked.
+# With a chat_id it goes there, and nothing reads the bot's messages.
+# chat_id = -1001234567890
+# One topic per nature. A private chat needs nothing. A group needs Topics
+# turned on, and the bot as an administrator that can manage them. Until then
+# all goes to General.
 create_topics = true
 # To use topics that already exist:
 # topics = { outage = 12, security = 15 }

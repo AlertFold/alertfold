@@ -243,6 +243,20 @@ impl Store {
         .await
     }
 
+    /// Forgets the failures of a destination that has been fixed.
+    pub async fn retry_now(&self, destination: &str) -> Result<()> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            t.execute(
+                "UPDATE deliveries SET attempts = 0, next_attempt_at = 0
+                 WHERE destination = ?1",
+                params![destination],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn incidents(&self, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
         self.run(move |t| {
             let mut statement = t.prepare(
@@ -688,6 +702,13 @@ mod tests {
         }
         assert!(pending(&store, 1_000).await.is_none());
         send(&store, Event::resolved("db"), 1_000).await;
+        assert!(pending(&store, 1_000).await.is_some());
+
+        store
+            .failed("ops", id, "no".into(), at(5_000))
+            .await
+            .unwrap();
+        store.retry_now("ops").await.unwrap();
         assert!(pending(&store, 1_000).await.is_some());
     }
 

@@ -1,13 +1,17 @@
-//! A Telegram group, with one topic per nature if the group has topics.
+//! A Telegram chat, private or a group, with one topic per nature if it has
+//! topics.
 
-use std::{collections::BTreeMap, time::Duration};
+mod api;
+pub mod onboarding;
+
+use std::collections::BTreeMap;
 
 use alertfold_sdk::{Nature, Severity};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tracing::warn;
 
+use self::api::{Bot, Refusal};
 use super::{Channel, ChannelError};
 use crate::{
     config::{Secret, TelegramConfig},
@@ -19,10 +23,9 @@ use crate::{
 const MAX_SUMMARY: usize = 2_500;
 
 pub struct Telegram {
-    http: reqwest::Client,
-    api_url: String,
-    token: Secret,
-    chat_id: i64,
+    bot: Bot,
+    /// `None` until somebody links a chat, which is then in the store.
+    chat_id: Option<i64>,
     create_topics: bool,
     topics: BTreeMap<Nature, i64>,
     sound_from: Severity,
@@ -30,44 +33,8 @@ pub struct Telegram {
     destination: String,
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    ok: bool,
-    #[serde(default)]
-    result: Value,
-    #[serde(default)]
-    description: String,
-    parameters: Option<Parameters>,
-}
-
-#[derive(Default, Deserialize)]
-struct Parameters {
-    retry_after: Option<u64>,
-    migrate_to_chat_id: Option<i64>,
-}
-
-enum Refusal {
-    /// The group became a supergroup, which has another id.
-    Moved(i64),
-    Said(String),
-    Channel(ChannelError),
-}
-
-impl From<ChannelError> for Refusal {
-    fn from(error: ChannelError) -> Self {
-        Self::Channel(error)
-    }
-}
-
-impl From<Refusal> for ChannelError {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::Moved(_) => Self::Failed("the group moved again".to_owned()),
-            Refusal::Said(description) => Self::Failed(description),
-            Refusal::Channel(error) => error,
-        }
-    }
-}
+/// What the store remembers.
+const CHAT: &str = "chat";
 
 impl From<StoreError> for ChannelError {
     fn from(error: StoreError) -> Self {
@@ -84,9 +51,7 @@ impl Telegram {
         destination: String,
     ) -> Self {
         Self {
-            http,
-            api_url: config.api_url.trim_end_matches('/').to_owned(),
-            token,
+            bot: Bot::new(http, &config.api_url, token),
             chat_id: config.chat_id,
             create_topics: config.create_topics,
             topics: config.topics.clone(),
@@ -96,64 +61,49 @@ impl Telegram {
         }
     }
 
-    async fn call(&self, method: &str, body: &Value) -> Result<Value, Refusal> {
-        let url = format!("{}/bot{}/{method}", self.api_url, self.token.expose());
-        let response = self
-            .http
-            .post(url)
-            .json(body)
-            .send()
-            .await
-            .map_err(ChannelError::from)?;
-        let status = response.status();
-        let answer: Answer = response.json().await.map_err(|_| {
-            ChannelError::Failed(format!("Telegram answered {status} and no valid JSON"))
-        })?;
-        if answer.ok {
-            return Ok(answer.result);
-        }
-        let parameters = answer.parameters.unwrap_or_default();
-        if let Some(seconds) = parameters.retry_after {
-            return Err(ChannelError::Wait(Duration::from_secs(seconds)).into());
-        }
-        Err(match parameters.migrate_to_chat_id {
-            Some(chat) => Refusal::Moved(chat),
-            None => Refusal::Said(answer.description),
-        })
+    async fn read(&self, key: &str) -> Result<Option<String>, ChannelError> {
+        Ok(self.store.channel_state(&self.destination, key).await?)
     }
 
-    async fn recall(&self, key: &str) -> Result<Option<i64>, ChannelError> {
-        let value = self.store.channel_state(&self.destination, key).await?;
-        Ok(value.and_then(|value| value.parse().ok()))
-    }
-
-    async fn remember(&self, key: &str, value: Option<i64>) -> Result<(), ChannelError> {
-        let value = value.map(|value| value.to_string());
+    async fn write(&self, key: &str, value: Option<String>) -> Result<(), ChannelError> {
         Ok(self
             .store
             .set_channel_state(&self.destination, key, value)
             .await?)
     }
 
-    /// The chat of the configuration, or the one it became.
-    async fn chat(&self) -> Result<i64, ChannelError> {
-        Ok(self
-            .recall(&self.moved_key())
-            .await?
-            .unwrap_or(self.chat_id))
+    async fn recall(&self, key: &str) -> Result<Option<i64>, ChannelError> {
+        Ok(self.read(key).await?.and_then(|value| value.parse().ok()))
     }
 
-    async fn moved(&self, to: i64) -> Result<(), ChannelError> {
+    async fn remember(&self, key: &str, value: Option<i64>) -> Result<(), ChannelError> {
+        self.write(key, value.map(|value| value.to_string())).await
+    }
+
+    /// The chat of the configuration or the one that was linked, or what it
+    /// became.
+    async fn chat(&self) -> Result<Option<i64>, ChannelError> {
+        let chat = match self.chat_id {
+            Some(chat) => chat,
+            None => match self.recall(CHAT).await? {
+                Some(chat) => chat,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(self.recall(&moved_key(chat)).await?.unwrap_or(chat)))
+    }
+
+    async fn moved(&self, from: i64, to: i64) -> Result<(), ChannelError> {
         warn!(
             destination = self.destination,
-            "the Telegram group is now {to}: update chat_id"
+            "the Telegram group {from} is now {to}"
         );
-        self.remember(&self.moved_key(), Some(to)).await
-    }
-
-    /// Has the configured id in it, so changing that id starts afresh.
-    fn moved_key(&self) -> String {
-        format!("moved:{}", self.chat_id)
+        // From the first one, which is the one in the configuration.
+        let first = match self.chat_id {
+            Some(chat) => chat,
+            None => self.recall(CHAT).await?.unwrap_or(from),
+        };
+        self.remember(&moved_key(first), Some(to)).await
     }
 
     /// The topic for a nature. `None` is the general one, which is where
@@ -171,7 +121,7 @@ impl Telegram {
             return Ok(Some(topic));
         }
         let body = json!({"chat_id": chat, "name": topic_name(nature)});
-        match self.call("createForumTopic", &body).await {
+        match self.bot.call("createForumTopic", &body).await {
             Ok(result) => {
                 let topic = result["message_thread_id"].as_i64();
                 self.remember(&key, topic).await?;
@@ -197,7 +147,7 @@ impl Telegram {
         if let Some(topic) = topic {
             body["message_thread_id"] = topic.into();
         }
-        let result = match self.call("sendMessage", &body).await {
+        let result = match self.bot.call("sendMessage", &body).await {
             // Somebody deleted the topic. The next message creates it again.
             Err(Refusal::Said(why)) if topic.is_some() && no_topic(&why) => {
                 warn!(destination = self.destination, nature = %incident.nature, "{why}");
@@ -205,7 +155,7 @@ impl Telegram {
                     .await?;
                 body.as_object_mut()
                     .map(|body| body.remove("message_thread_id"));
-                self.call("sendMessage", &body).await?
+                self.bot.call("sendMessage", &body).await?
             }
             result => result?,
         };
@@ -223,9 +173,13 @@ impl Channel for Telegram {
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        match self.try_send(self.chat().await?, incident).await {
+        let chat = self
+            .chat()
+            .await?
+            .ok_or_else(|| ChannelError::Failed("it is not linked to a chat yet".to_owned()))?;
+        match self.try_send(chat, incident).await {
             Err(Refusal::Moved(to)) => {
-                self.moved(to).await?;
+                self.moved(chat, to).await?;
                 Ok(self.try_send(to, incident).await?)
             }
             result => Ok(result?),
@@ -246,7 +200,7 @@ impl Channel for Telegram {
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": true},
         });
-        match self.call("editMessageText", &body).await {
+        match self.bot.call("editMessageText", &body).await {
             Ok(_) => Ok(()),
             Err(Refusal::Said(why)) if why.contains("message is not modified") => Ok(()),
             Err(Refusal::Said(why))
@@ -257,12 +211,16 @@ impl Channel for Telegram {
             }
             // Messages keep neither their id nor their place.
             Err(Refusal::Moved(to)) => {
-                self.moved(to).await?;
+                self.moved(chat, to).await?;
                 Err(ChannelError::Gone)
             }
             Err(other) => Err(other.into()),
         }
     }
+}
+
+fn moved_key(chat: i64) -> String {
+    format!("moved:{chat}")
 }
 
 fn topic_key(chat: i64, nature: Nature) -> String {
@@ -339,8 +297,11 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use alertfold_sdk::Link;
     use jiff::Timestamp;
+    use serde_json::Value;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_partial_json, method, path},

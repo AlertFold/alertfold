@@ -22,7 +22,7 @@ const IDLE: Duration = Duration::from_secs(60);
 pub struct Worker {
     pub store: Store,
     pub destination: String,
-    pub channel: Box<dyn Channel>,
+    pub channel: Arc<dyn Channel>,
     /// Rung when there may be something new.
     pub bell: Arc<Notify>,
 }
@@ -198,7 +198,7 @@ mod tests {
         Worker {
             store: Store::in_memory().unwrap(),
             destination: "ops".into(),
-            channel: Box::new(fake.clone()),
+            channel: Arc::new(fake.clone()),
             bell: Arc::default(),
         }
     }

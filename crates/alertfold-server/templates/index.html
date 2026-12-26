@@ -70,6 +70,7 @@
         <div>
           <dt>{{ destination.name }}</dt>
           <dd>{% if destination.waiting == 0 %}up to date{% else %}{{ destination.waiting }} waiting{% endif %}</dd>
+          {% if let Some(link) = destination.link %}<dd class="link"><a href="{{ link }}" rel="noopener noreferrer">Link a Telegram chat</a></dd>{% endif %}
           {% if let Some(error) = destination.error %}<dd class="error">{{ error }}</dd>{% endif %}
         </div>
         {% endfor %}

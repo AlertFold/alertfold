@@ -13,7 +13,11 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::{
-    channels::{Channel, http_client, telegram::Telegram, webhook::Webhook},
+    channels::{
+        Channel, http_client,
+        telegram::{Telegram, onboarding::Onboarding},
+        webhook::Webhook,
+    },
     config::{Config, ConfigError, Destination, Secret, Source},
     routing,
     store::{Routed, Store, StoreError},
@@ -56,13 +60,22 @@ impl App {
         };
 
         let http = http_client()?;
-        let mut workers = Vec::new();
+        let (mut workers, mut onboardings) = (Vec::new(), Vec::new());
         for destination in &config.destinations {
+            let bell: Arc<Notify> = Arc::default();
+            let channel: Arc<dyn Channel> = match channel(destination, &http, &store)? {
+                Built::Telegram(telegram) => {
+                    onboardings.extend(Onboarding::new(&telegram, &bell));
+                    telegram
+                }
+                Built::Webhook(webhook) => webhook,
+            };
+            let (store, destination) = (store.clone(), destination.name.clone());
             workers.push(Worker {
-                store: store.clone(),
-                destination: destination.name.clone(),
-                channel: channel(destination, &http, &store)?,
-                bell: Arc::default(),
+                store,
+                destination,
+                channel,
+                bell,
             });
         }
         let bells = workers
@@ -73,6 +86,9 @@ impl App {
         let mut tasks = JoinSet::new();
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
+        }
+        for onboarding in onboardings {
+            tasks.spawn(onboarding.run(stop.clone()));
         }
         tasks.spawn(prune(store.clone(), config.retention_days, stop.clone()));
         Ok((
@@ -167,21 +183,21 @@ fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
     Ok(hashes)
 }
 
+enum Built {
+    Telegram(Arc<Telegram>),
+    Webhook(Arc<Webhook>),
+}
+
 fn channel(
     destination: &Destination,
     http: &reqwest::Client,
     store: &Store,
-) -> Result<Box<dyn Channel>, ConfigError> {
+) -> Result<Built, ConfigError> {
     let http = http.clone();
     if let Some(telegram) = &destination.telegram {
         let (token, name) = (telegram.token.read()?, destination.name.clone());
-        return Ok(Box::new(Telegram::new(
-            http,
-            telegram,
-            token,
-            store.clone(),
-            name,
-        )));
+        let telegram = Telegram::new(http, telegram, token, store.clone(), name);
+        return Ok(Built::Telegram(Arc::new(telegram)));
     }
     if let Some(webhook) = &destination.webhook {
         let secret: Option<Secret> = webhook
@@ -189,7 +205,11 @@ fn channel(
             .as_ref()
             .map(|secret| secret.read())
             .transpose()?;
-        return Ok(Box::new(Webhook::new(http, webhook.url.clone(), secret)));
+        return Ok(Built::Webhook(Arc::new(Webhook::new(
+            http,
+            webhook.url.clone(),
+            secret,
+        ))));
     }
     Err(ConfigError::Invalid(format!(
         "destination {:?} has no channel",

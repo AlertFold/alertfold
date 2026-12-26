@@ -71,8 +71,11 @@ pub struct Destination {
 #[serde(deny_unknown_fields)]
 pub struct TelegramConfig {
     pub token: SecretRef,
-    pub chat_id: i64,
-    /// Create one topic per nature. The bot needs the right to manage topics.
+    /// Without it, Alertfold gives a link that connects the chat it is opened
+    /// from.
+    pub chat_id: Option<i64>,
+    /// Create one topic per nature. In a group, the bot needs the right to
+    /// manage topics.
     #[serde(default = "yes")]
     pub create_topics: bool,
     /// Topics that already exist, by nature.

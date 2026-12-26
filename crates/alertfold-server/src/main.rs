@@ -2,7 +2,8 @@ use std::{error::Error, io::IsTerminal, path::PathBuf, process::ExitCode, time::
 
 use alertfold::{
     app::{self, App},
-    config::Config,
+    channels::telegram::onboarding,
+    config::{Config, Destination},
     http,
     store::Store,
 };
@@ -11,25 +12,33 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "\
-Usage: alertfold [check] [--config FILE]
+Usage: alertfold [check | unlink NAME] [--config FILE]
 
   check          read the configuration and its secrets, and start nothing
+  unlink NAME    forget the Telegram chat of a destination, to link another
   --config FILE  the default is alertfold.toml
 ";
 
+enum Command {
+    Serve,
+    Check,
+    Unlink(String),
+}
+
 struct Arguments {
-    check: bool,
+    command: Command,
     config: PathBuf,
 }
 
 fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
     let mut arguments = Arguments {
-        check: false,
+        command: Command::Serve,
         config: "alertfold.toml".into(),
     };
     while let Some(argument) = given.next() {
         match argument.as_str() {
-            "check" => arguments.check = true,
+            "check" => arguments.command = Command::Check,
+            "unlink" => arguments.command = Command::Unlink(given.next()?),
             "--config" => arguments.config = given.next()?.into(),
             _ => return None,
         }
@@ -62,13 +71,27 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
     let text = std::fs::read_to_string(&arguments.config)
         .map_err(|e| format!("{}: {e}", arguments.config.display()))?;
     let config = Config::parse(&text)?;
-    if arguments.check {
+    if let Command::Check = arguments.command {
         app::check_secrets(&config)?;
         println!("{} is correct", arguments.config.display());
         return Ok(());
     }
 
     let store = Store::open(&config.database)?;
+    if let Command::Unlink(name) = arguments.command {
+        let linkable = |d: &Destination| d.telegram.as_ref().is_some_and(|t| t.chat_id.is_none());
+        if !config
+            .destinations
+            .iter()
+            .any(|d| d.name == name && linkable(d))
+        {
+            return Err(format!("{name:?} is not a Telegram destination without chat_id").into());
+        }
+        onboarding::unlink(&store, &name).await?;
+        println!("Forgotten. Alertfold shows a new link in less than a minute, or when it starts");
+        return Ok(());
+    }
+
     let listener = TcpListener::bind(config.listen).await?;
     if config.web.no_password && !config.listen.ip().is_loopback() {
         warn!(
