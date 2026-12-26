@@ -55,9 +55,20 @@ pub struct Pending {
 
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
+    pub status: Option<Status>,
     pub nature: Option<Nature>,
-    pub min_severity: Option<Severity>,
-    pub open: bool,
+    pub severity: Option<Severity>,
+    pub source: Option<String>,
+}
+
+/// How many incidents are alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tally {
+    pub status: Status,
+    pub nature: Nature,
+    pub severity: Severity,
+    pub source: String,
+    pub count: usize,
 }
 
 /// How a destination is doing.
@@ -258,32 +269,53 @@ impl Store {
         .await
     }
 
-    pub async fn incidents(&self, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
+    /// The open ones, the most severe first, or the others, the latest first.
+    pub async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
         self.run(move |t| {
             let mut statement = t.prepare(
                 "SELECT * FROM incidents
                  WHERE (status = 'open') = ?1
                    AND (?2 IS NULL OR nature = ?2)
-                   AND (?3 IS NULL OR severity IN (SELECT value FROM json_each(?3)))
+                   AND (?3 IS NULL OR severity = ?3)
+                   AND (?4 IS NULL OR source = ?4)
+                   AND (?5 IS NULL OR status = ?5)
                  ORDER BY CASE WHEN ?1 THEN
                               CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
                           END, last_seen DESC, id DESC
-                 LIMIT ?4",
+                 LIMIT ?6",
             )?;
-            let severities = filter
-                .min_severity
-                .map(|min| {
-                    to_json(
-                        &Severity::ALL
-                            .iter()
-                            .filter(|s| **s >= min)
-                            .collect::<Vec<_>>(),
-                    )
+            let rows = statement.query_map(
+                params![
+                    open,
+                    filter.nature.map(Nature::as_str),
+                    filter.severity.map(Severity::as_str),
+                    filter.source,
+                    filter.status.map(Status::as_str),
+                    limit
+                ],
+                incident,
+            )?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// Everything there is, counted by all that a `Filter` looks at.
+    pub async fn tallies(&self) -> Result<Vec<Tally>> {
+        self.run(|t| {
+            let mut statement = t.prepare(
+                "SELECT status, nature, severity, source, count(*) AS count FROM incidents
+                 GROUP BY status, nature, severity, source",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(Tally {
+                    status: required(row, "status", status)?,
+                    nature: required(row, "nature", parse)?,
+                    severity: required(row, "severity", parse)?,
+                    source: row.get("source")?,
+                    count: row.get::<_, u32>("count")? as usize,
                 })
-                .transpose()?;
-            let nature = filter.nature.map(Nature::as_str);
-            let rows =
-                statement.query_map(params![filter.open, nature, severities, limit], incident)?;
+            })?;
             Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
@@ -536,9 +568,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
 }
 
 fn status(text: &str) -> Option<Status> {
-    [Status::Open, Status::Resolved, Status::Notice]
-        .into_iter()
-        .find(|s| s.as_str() == text)
+    Status::ALL.iter().copied().find(|s| s.as_str() == text)
 }
 
 fn parse<T: FromStr>(text: &str) -> Option<T> {
@@ -602,11 +632,8 @@ mod tests {
     async fn all(store: &Store) -> Vec<Incident> {
         let mut all = Vec::new();
         for open in [true, false] {
-            let filter = Filter {
-                open,
-                ..Filter::default()
-            };
-            all.extend(store.incidents(filter, 100).await.unwrap());
+            let found = store.incidents(open, Filter::default(), 100).await;
+            all.extend(found.unwrap());
         }
         all
     }
@@ -791,15 +818,46 @@ mod tests {
         let store = Store::in_memory().unwrap();
         send(&store, Event::Firing(details("a", Severity::Critical)), 0).await;
         send(&store, Event::Firing(details("b", Severity::Info)), 0).await;
-        let filter = |nature, min_severity| Filter {
-            nature,
-            min_severity,
-            open: true,
+        send(&store, Event::Notice(details("c", Severity::Info)), 0).await;
+        let any = Filter::default;
+        let nature = |nature| Filter {
+            nature: Some(nature),
+            ..any()
         };
-        let count = async |f| store.incidents(f, 10).await.unwrap().len();
-        assert_eq!(count(filter(None, Some(Severity::Warning))).await, 1);
-        assert_eq!(count(filter(Some(Nature::Outage), None)).await, 2);
-        assert_eq!(count(filter(Some(Nature::Task), None)).await, 0);
+        let severity = |severity| Filter {
+            severity: Some(severity),
+            ..any()
+        };
+        let source = |source: &str| Filter {
+            source: Some(source.to_owned()),
+            ..any()
+        };
+        let status = |status| Filter {
+            status: Some(status),
+            ..any()
+        };
+        // Those that are open, and the others.
+        let count = async |filter: Filter| {
+            let open = store.incidents(true, filter.clone(), 10).await.unwrap();
+            let others = store.incidents(false, filter, 10).await.unwrap();
+            (open.len(), others.len())
+        };
+        assert_eq!(count(any()).await, (2, 1));
+        assert_eq!(count(nature(Nature::Outage)).await, (2, 1));
+        assert_eq!(count(nature(Nature::Task)).await, (0, 0));
+        assert_eq!(count(severity(Severity::Critical)).await, (1, 0));
+        assert_eq!(count(severity(Severity::Info)).await, (1, 1));
+        assert_eq!(count(source("test")).await, (2, 1));
+        assert_eq!(count(source("other")).await, (0, 0));
+        assert_eq!(count(status(Status::Notice)).await, (0, 1));
+        let both = Filter {
+            severity: Some(Severity::Critical),
+            ..status(Status::Notice)
+        };
+        assert_eq!(count(both).await, (0, 0));
+        let tallies = store.tallies().await.unwrap();
+        assert_eq!(tallies.iter().map(|tally| tally.count).sum::<usize>(), 3);
+        assert_eq!(tallies.len(), 3);
     }
 
     #[tokio::test]

@@ -135,7 +135,11 @@ impl Running {
     }
 
     async fn page(&self) -> String {
-        let request = reqwest::Client::new().get(self.url("/"));
+        self.page_at("/").await
+    }
+
+    async fn page_at(&self, path: &str) -> String {
+        let request = reqwest::Client::new().get(self.url(path));
         let response = request
             .basic_auth("admin", Some("web-password"))
             .send()
@@ -266,6 +270,36 @@ async fn the_page_needs_the_password_and_escapes_what_it_shows() {
     let page = running.page().await;
     assert!(page.contains("Backup failed") && page.contains("1 open"));
     assert!(!page.contains("<disk full>"));
+}
+
+#[tokio::test]
+async fn the_page_filters_by_everything_at_once() {
+    let running = start("filters", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    let shows = async |path: &str| running.page_at(path).await.contains("Backup failed");
+    for path in [
+        "/?nature=task",
+        "/?severity=critical",
+        "/?source=script",
+        "/?status=open",
+        "/?status=open&nature=task&severity=critical&source=script",
+        // As if they were not there.
+        "/?nature=&severity=huge&source=nobody&status=x",
+    ] {
+        assert!(shows(path).await, "{path}");
+    }
+    for path in [
+        "/?nature=outage",
+        "/?severity=info",
+        "/?source=gatus",
+        "/?status=resolved",
+        "/?nature=task&source=gatus",
+    ] {
+        assert!(!shows(path).await, "{path}");
+    }
+    // Each filter keeps the others.
+    let page = running.page_at("/?nature=task").await;
+    assert!(page.contains("source=script") && page.contains("Clear filters"));
 }
 
 #[tokio::test]

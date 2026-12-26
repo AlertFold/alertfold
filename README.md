@@ -148,6 +148,10 @@ templates.update = "{{ icon }} {{ title }}"
   exist. If a message still cannot be made or Telegram refuses it, the alert goes
   out with the standard one, and the page says why.
 
+The page filters by status, category, severity and source, all at once, and the
+address keeps the filter: save `/?nature=security&status=open` as a bookmark.
+Choose the title of an alert to see all about it.
+
 **`/playground`** shows how a message looks while you write its template, with an
 example or a real alert, and sends a test to the destination you choose. It saves
 nothing: it gives you what to copy to the configuration.
