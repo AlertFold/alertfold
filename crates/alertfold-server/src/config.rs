@@ -188,6 +188,18 @@ mod tests {
                 &email("bcc = [\"b@example.com\"]\nresend = { api_key = { env = \"X\" } }"),
                 "address in `to`",
             ),
+            (
+                &email(&format!(
+                    "{to}smtp = {{ host = \"a\" }}\nnatures.task.to = []"
+                )),
+                "for task there are 0",
+            ),
+            (
+                &email(&format!(
+                    "{to}smtp = {{ host = \"a\" }}\nnatures.other.to = []"
+                )),
+                "unknown variant",
+            ),
             (&email(to), "exactly one of `smtp`"),
             (&smtp("username = \"a\""), "or neither"),
             (

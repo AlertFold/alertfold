@@ -109,7 +109,15 @@ api_key = { env = "ALERTFOLD_RESEND_KEY" }
   other, and **nobody sees those in `bcc`**. There can be 50 in all.
 - With SMTP, `to` can be left out to have everybody in `bcc`. Resend needs at least
   one address in `to`.
-- To send some alerts to other people, add another destination and its route.
+- Set them once for everything, and change only what is different for some
+  natures. An empty list is nobody:
+
+  ```toml
+  [destinations.email.natures.security]
+  from = "Security <security@example.com>"
+  to = ["security-team@example.com"]
+  bcc = []
+  ```
 - To keep them out of the spam folder, the domain of `from` needs SPF, DKIM and
   DMARC. Whoever sends your email says how.
 

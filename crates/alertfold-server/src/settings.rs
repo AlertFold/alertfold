@@ -110,8 +110,33 @@ pub struct EmailConfig<S = Secret> {
     /// Who gets the answers, if it is not `from`.
     #[serde(default)]
     pub reply_to: Vec<Mailbox>,
+    /// What is different for some natures.
+    #[serde(default)]
+    pub natures: BTreeMap<Nature, EmailChanges>,
     pub smtp: Option<SmtpConfig<S>>,
     pub resend: Option<ResendConfig<S>>,
+}
+
+/// What is not here is as for the rest, and an empty list is nobody.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailChanges {
+    pub from: Option<Mailbox>,
+    pub to: Option<Vec<Mailbox>>,
+    pub cc: Option<Vec<Mailbox>>,
+    pub bcc: Option<Vec<Mailbox>>,
+    pub reply_to: Option<Vec<Mailbox>>,
+}
+
+/// Who an email is from and who gets it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct People {
+    pub from: Mailbox,
+    pub to: Vec<Mailbox>,
+    pub cc: Vec<Mailbox>,
+    /// Never in what the others get.
+    pub bcc: Vec<Mailbox>,
+    pub reply_to: Vec<Mailbox>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,29 +222,58 @@ impl<S> TelegramConfig<S> {
 const MAX_RECIPIENTS: usize = 50;
 
 impl<S> EmailConfig<S> {
-    fn validate(&self) -> Result<(), &'static str> {
-        let recipients = self.to.len() + self.cc.len() + self.bcc.len();
-        if recipients == 0 || recipients > MAX_RECIPIENTS {
-            return Err("`to`, `cc` and `bcc` need from 1 to 50 addresses in all");
+    pub fn people(&self, nature: Nature) -> People {
+        let changes = self.natures.get(&nature).cloned().unwrap_or_default();
+        let or = |changed: Option<Vec<Mailbox>>, all: &Vec<Mailbox>| {
+            changed.unwrap_or_else(|| all.clone())
+        };
+        People {
+            from: changes.from.unwrap_or_else(|| self.from.clone()),
+            to: or(changes.to, &self.to),
+            cc: or(changes.cc, &self.cc),
+            bcc: or(changes.bcc, &self.bcc),
+            reply_to: or(changes.reply_to, &self.reply_to),
         }
-        if self.to.is_empty() && self.resend.is_some() {
-            return Err("`resend` needs an address in `to`, even with others in `bcc`");
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for nature in Nature::ALL {
+            let People { to, cc, bcc, .. } = self.people(*nature);
+            let recipients = to.len() + cc.len() + bcc.len();
+            if recipients == 0 || recipients > MAX_RECIPIENTS {
+                return Err(format!(
+                    "`to`, `cc` and `bcc` need from 1 to 50 addresses in all, and for {nature} \
+                     there are {recipients}"
+                ));
+            }
+            if to.is_empty() && self.resend.is_some() {
+                return Err(format!(
+                    "`resend` needs an address in `to`, even with others in `bcc`, and for \
+                     {nature} there is none"
+                ));
+            }
         }
         if self.smtp.is_some() == self.resend.is_some() {
-            return Err("`email` needs exactly one of `smtp` or `resend`");
+            return Err("`email` needs exactly one of `smtp` or `resend`".to_owned());
         }
         if let Some(smtp) = &self.smtp {
             if smtp.username.is_some() != smtp.password.is_some() {
-                return Err("`smtp` needs both `username` and `password`, or neither");
+                return Err("`smtp` needs both `username` and `password`, or neither".to_owned());
             }
             if smtp.password.is_some() && smtp.security == Security::None {
-                return Err("`smtp` would send the password in the clear: use another `security`");
+                return Err(
+                    "`smtp` would send the password in the clear: use another `security`"
+                        .to_owned(),
+                );
             }
         }
         Ok(())
     }
 
-    fn try_map<T, E>(self, mut read: impl FnMut(S) -> Result<T, E>) -> Result<EmailConfig<T>, E> {
+    pub fn try_map<T, E>(
+        self,
+        mut read: impl FnMut(S) -> Result<T, E>,
+    ) -> Result<EmailConfig<T>, E> {
         let smtp = match self.smtp {
             Some(smtp) => Some(SmtpConfig {
                 host: smtp.host,
@@ -243,6 +297,7 @@ impl<S> EmailConfig<S> {
             cc: self.cc,
             bcc: self.bcc,
             reply_to: self.reply_to,
+            natures: self.natures,
             smtp,
             resend,
         })

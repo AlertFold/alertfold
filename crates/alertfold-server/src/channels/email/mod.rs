@@ -6,17 +6,18 @@
 mod resend;
 mod smtp;
 
-use alertfold_sdk::Severity;
+use std::collections::BTreeMap;
+
+use alertfold_sdk::{Nature, Severity};
 use askama::Template;
 use async_trait::async_trait;
-use lettre::message::Mailbox;
 use sha2::{Digest, Sha256};
 
 use self::{resend::Resend, smtp::Smtp};
 use super::{Channel, ChannelError};
 use crate::{
     incident::{Incident, Status},
-    settings::EmailConfig,
+    settings::{EmailConfig, People},
 };
 
 /// Longer ones are cut in every inbox.
@@ -53,19 +54,10 @@ impl Letter {
     }
 }
 
-/// Who it is from and who gets it.
-#[derive(Clone)]
-struct People {
-    from: Mailbox,
-    to: Vec<Mailbox>,
-    cc: Vec<Mailbox>,
-    /// Never in what the others get.
-    bcc: Vec<Mailbox>,
-    reply_to: Vec<Mailbox>,
-}
-
 pub struct Email {
-    people: People,
+    people: BTreeMap<Nature, People>,
+    /// The same for all the emails of an incident, also if its nature changes.
+    domain: String,
     sender: Box<dyn Sender>,
 }
 
@@ -94,18 +86,18 @@ impl Email {
             _ => return Err("`email` needs exactly one of `smtp` or `resend`".to_owned()),
         };
         Ok(Self {
-            people: People {
-                from: config.from.clone(),
-                to: config.to.clone(),
-                cc: config.cc.clone(),
-                bcc: config.bcc.clone(),
-                reply_to: config.reply_to.clone(),
-            },
+            people: Nature::ALL
+                .iter()
+                .map(|&nature| (nature, config.people(nature)))
+                .collect(),
+            domain: config.from.email.domain().to_owned(),
             sender,
         })
     }
 
     fn letter(&self, incident: &Incident) -> Result<Letter, String> {
+        let people = self.people.get(&incident.nature);
+        let people = people.ok_or("nobody gets this nature")?;
         let state = state(incident);
         let since = incident
             .first_seen
@@ -131,7 +123,7 @@ impl Email {
             "<alertfold.{}.{}@{}>",
             incident.id,
             incident.first_seen.as_millisecond(),
-            self.people.from.email.domain()
+            self.domain
         );
         // With the last time, or one that got better and then worse again would
         // be taken for the first.
@@ -148,7 +140,7 @@ impl Email {
             cc,
             bcc,
             reply_to,
-        } = &self.people;
+        } = people;
         for list in [std::slice::from_ref(from), to, cc, bcc, reply_to] {
             for person in list {
                 hash.update(person.to_string().as_bytes());
@@ -158,7 +150,7 @@ impl Email {
         }
         let key = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         Ok(Letter {
-            people: self.people.clone(),
+            people: people.clone(),
             subject,
             text,
             html,
@@ -233,8 +225,9 @@ fn color(incident: &Incident) -> &'static str {
 mod tests {
     use std::str::FromStr;
 
-    use alertfold_sdk::{Link, Nature};
+    use alertfold_sdk::Link;
     use jiff::Timestamp;
+    use lettre::message::Mailbox;
 
     use super::*;
 
@@ -282,8 +275,13 @@ mod tests {
     }
 
     fn letter_to(people: People, incident: &Incident) -> Letter {
-        let sender = Box::new(Nobody);
-        Email { people, sender }.letter(incident).unwrap()
+        Email {
+            domain: people.from.email.domain().to_owned(),
+            people: [(incident.nature, people)].into(),
+            sender: Box::new(Nobody),
+        }
+        .letter(incident)
+        .unwrap()
     }
 
     pub fn letter(incident: &Incident) -> Letter {
@@ -343,6 +341,46 @@ mod tests {
         let mut other = start.clone();
         other.id = 8;
         assert_ne!(letter(&other).thread, first.thread);
+    }
+
+    #[test]
+    fn a_nature_changes_only_what_it_says() {
+        let config: EmailConfig<String> = toml::from_str(
+            r#"
+            from = "Alerts <alerts@example.com>"
+            to = ["ops@example.com"]
+            bcc = ["archive@example.com"]
+            smtp = { host = "a.example" }
+            [natures.security]
+            from = "Security <security@sec.example.com>"
+            to = ["one@example.com", "two@example.com"]
+            [natures.update]
+            bcc = []
+            "#,
+        )
+        .unwrap();
+        let general = config.people(Nature::Outage);
+        assert_eq!(general.from.to_string(), "Alerts <alerts@example.com>");
+        let security = config.people(Nature::Security);
+        assert_eq!(security.from.email.to_string(), "security@sec.example.com");
+        assert_eq!(security.to.len(), 2);
+        assert_eq!(security.bcc, general.bcc);
+        let update = config.people(Nature::Update);
+        assert_eq!((update.to, update.bcc), (general.to, vec![]));
+
+        let sent = Email::new(
+            crate::channels::http_client().unwrap(),
+            &config
+                .try_map(|secret| Ok::<_, String>(secret.as_str().into()))
+                .unwrap(),
+        )
+        .unwrap();
+        let mut incident = incident();
+        let outage = sent.letter(&incident).unwrap();
+        incident.nature = Nature::Security;
+        let changed = sent.letter(&incident).unwrap();
+        assert_eq!(changed.people, security);
+        assert_eq!(changed.thread, outage.thread);
     }
 
     #[test]

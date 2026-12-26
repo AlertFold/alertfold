@@ -95,6 +95,8 @@ secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 # bcc = ["audit@example.com", "archive@example.com"]
 # Who gets the answers, if it is not `from`.
 # reply_to = ["team@example.com"]
+# For some natures, only what is different: the rest stays as above.
+# natures.security = { from = "Security <security@example.com>", to = ["sec@example.com"] }
 # One of the two. With any mail server:
 # [destinations.email.smtp]
 # host = "smtp.example.com"
