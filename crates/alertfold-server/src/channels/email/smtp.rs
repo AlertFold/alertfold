@@ -57,17 +57,28 @@ impl Sender for Smtp {
 }
 
 fn message(letter: &Letter) -> Result<Message, lettre::error::Error> {
+    let people = &letter.people;
     let mut builder = Message::builder()
-        .from(letter.from.clone())
+        .from(people.from.clone())
         .subject(&letter.subject)
         // One of its own, from the domain that sends.
         .message_id(Some(format!(
             "<{}@{}>",
             &letter.key[..32],
-            letter.from.email.domain()
+            people.from.email.domain()
         )));
-    for to in &letter.to {
+    for to in &people.to {
         builder = builder.to(to.clone());
+    }
+    for cc in &people.cc {
+        builder = builder.cc(cc.clone());
+    }
+    // Only tells the server: it is taken out of the message.
+    for bcc in &people.bcc {
+        builder = builder.bcc(bcc.clone());
+    }
+    for reply_to in &people.reply_to {
+        builder = builder.reply_to(reply_to.clone());
     }
     for (name, value) in letter.headers() {
         let name = HeaderName::new_from_ascii_str(name);
@@ -149,6 +160,11 @@ mod tests {
             "MAIL FROM:<alerts@example.com>",
             "RCPT TO:<a@example.com>",
             "RCPT TO:<b@example.com>",
+            "RCPT TO:<c@example.com>",
+            "RCPT TO:<d@example.com>",
+            "RCPT TO:<e@example.com>",
+            "Cc: c@example.com",
+            "Reply-To: team@example.com",
             "Subject: [outage] Shop is <down>",
             &format!("In-Reply-To: {thread}"),
             &format!("References: {thread}"),
@@ -157,8 +173,30 @@ mod tests {
         ] {
             assert!(told.contains(expected), "{expected}\n{told}");
         }
+        let (_, message) = told.split_once("DATA\n").unwrap();
+        for hidden in ["Bcc", "d@example.com", "e@example.com", "Eve"] {
+            assert!(!message.contains(hidden), "{hidden}\n{message}");
+        }
         // Mail programs show the last one that they can.
         assert!(told.find("text/plain").unwrap() < told.find("text/html").unwrap());
+    }
+
+    #[tokio::test]
+    async fn everybody_can_be_hidden() {
+        let (port, told) = server("250 ok").await;
+        let mut letter = letter(&incident());
+        let people = &mut letter.people;
+        people.to.clear();
+        people.cc.clear();
+        people.reply_to.extend(people.bcc.first().cloned());
+        let smtp = smtp(port, Security::None);
+        smtp.send(&letter).await.unwrap();
+        drop(smtp);
+        let told = told.await.unwrap();
+        assert_eq!(told.matches("RCPT TO:").count(), 2, "{told}");
+        let (_, message) = told.split_once("DATA\n").unwrap();
+        assert!(message.contains("Reply-To: team@example.com, d@example.com"));
+        assert!(!message.contains("e@example.com>"), "{message}");
     }
 
     #[tokio::test]

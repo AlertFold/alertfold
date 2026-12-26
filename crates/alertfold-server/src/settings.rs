@@ -99,8 +99,17 @@ pub struct WebhookConfig<S = Secret> {
 pub struct EmailConfig<S = Secret> {
     /// "alerts@example.com" or "Alertfold <alerts@example.com>".
     pub from: Mailbox,
-    /// All of them in the same email, so they see each other.
+    /// These and the ones in `cc` see each other.
+    #[serde(default)]
     pub to: Vec<Mailbox>,
+    #[serde(default)]
+    pub cc: Vec<Mailbox>,
+    /// Nobody sees these.
+    #[serde(default)]
+    pub bcc: Vec<Mailbox>,
+    /// Who gets the answers, if it is not `from`.
+    #[serde(default)]
+    pub reply_to: Vec<Mailbox>,
     pub smtp: Option<SmtpConfig<S>>,
     pub resend: Option<ResendConfig<S>>,
 }
@@ -184,13 +193,17 @@ impl<S> TelegramConfig<S> {
     }
 }
 
-/// As many as Resend takes, and more than a list should have.
+/// As many as Resend takes in `to`.
 const MAX_RECIPIENTS: usize = 50;
 
 impl<S> EmailConfig<S> {
     fn validate(&self) -> Result<(), &'static str> {
-        if self.to.is_empty() || self.to.len() > MAX_RECIPIENTS {
-            return Err("`to` needs from 1 to 50 addresses");
+        let recipients = self.to.len() + self.cc.len() + self.bcc.len();
+        if recipients == 0 || recipients > MAX_RECIPIENTS {
+            return Err("`to`, `cc` and `bcc` need from 1 to 50 addresses in all");
+        }
+        if self.to.is_empty() && self.resend.is_some() {
+            return Err("`resend` needs an address in `to`, even with others in `bcc`");
         }
         if self.smtp.is_some() == self.resend.is_some() {
             return Err("`email` needs exactly one of `smtp` or `resend`");
@@ -227,6 +240,9 @@ impl<S> EmailConfig<S> {
         Ok(EmailConfig {
             from: self.from,
             to: self.to,
+            cc: self.cc,
+            bcc: self.bcc,
+            reply_to: self.reply_to,
             smtp,
             resend,
         })

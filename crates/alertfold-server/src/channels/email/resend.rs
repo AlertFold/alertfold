@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
+use lettre::message::Mailbox;
 use reqwest::{
     StatusCode,
     header::{RETRY_AFTER, USER_AGENT},
@@ -47,15 +48,25 @@ impl Resend {
 #[async_trait]
 impl Sender for Resend {
     async fn send(&self, letter: &Letter) -> Result<(), ChannelError> {
-        let to: Vec<_> = letter.to.iter().map(ToString::to_string).collect();
-        let body = json!({
-            "from": letter.from.to_string(),
-            "to": to,
+        let list = |people: &[Mailbox]| people.iter().map(Mailbox::to_string).collect::<Vec<_>>();
+        let people = &letter.people;
+        let mut body = json!({
+            "from": people.from.to_string(),
+            "to": list(&people.to),
             "subject": letter.subject,
             "text": letter.text,
             "html": letter.html,
             "headers": BTreeMap::from(letter.headers()),
         });
+        for (name, people) in [
+            ("cc", &people.cc),
+            ("bcc", &people.bcc),
+            ("reply_to", &people.reply_to),
+        ] {
+            if !people.is_empty() {
+                body[name] = list(people).into();
+            }
+        }
         let response = self
             .http
             .post(format!("{}/emails", self.api_url))
@@ -136,6 +147,9 @@ mod tests {
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["from"], "Alertfold <alerts@example.com>");
         assert_eq!(body["to"], json!(["a@example.com", "Bea <b@example.com>"]));
+        assert_eq!(body["cc"], json!(["c@example.com"]));
+        assert_eq!(body["bcc"], json!(["d@example.com", "Eve <e@example.com>"]));
+        assert_eq!(body["reply_to"], json!(["team@example.com"]));
         assert_eq!(body["subject"], "[outage] Shop is <down>");
         assert_eq!(body["headers"]["References"], expected.thread);
         assert!(body["text"].is_string() && body["html"].is_string());

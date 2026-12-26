@@ -104,8 +104,12 @@ api_key = { env = "ALERTFOLD_RESEND_KEY" }
   with a route what is worth one.
 - SMTP uses STARTTLS on port 587. For TLS from the start, on port 465, set
   `security = "tls"`. Without encryption nothing is sent, unless `security = "none"`.
-- All the addresses in `to` get the same email and see each other. For separate
-  ones, add another destination.
+- Everything about who is up to you: `from`, with or without a name, and lists of
+  addresses in `to`, `cc`, `bcc` and `reply_to`. Those in `to` and `cc` see each
+  other, and **nobody sees those in `bcc`**. There can be 50 in all.
+- With SMTP, `to` can be left out to have everybody in `bcc`. Resend needs at least
+  one address in `to`.
+- To send some alerts to other people, add another destination and its route.
 - To keep them out of the spam folder, the domain of `from` needs SPF, DKIM and
   DMARC. Whoever sends your email says how.
 

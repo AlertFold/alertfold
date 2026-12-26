@@ -30,8 +30,7 @@ trait Sender: Send + Sync {
 }
 
 struct Letter {
-    from: Mailbox,
-    to: Vec<Mailbox>,
+    people: People,
     subject: String,
     text: String,
     html: String,
@@ -54,9 +53,19 @@ impl Letter {
     }
 }
 
-pub struct Email {
+/// Who it is from and who gets it.
+#[derive(Clone)]
+struct People {
     from: Mailbox,
     to: Vec<Mailbox>,
+    cc: Vec<Mailbox>,
+    /// Never in what the others get.
+    bcc: Vec<Mailbox>,
+    reply_to: Vec<Mailbox>,
+}
+
+pub struct Email {
+    people: People,
     sender: Box<dyn Sender>,
 }
 
@@ -85,8 +94,13 @@ impl Email {
             _ => return Err("`email` needs exactly one of `smtp` or `resend`".to_owned()),
         };
         Ok(Self {
-            from: config.from.clone(),
-            to: config.to.clone(),
+            people: People {
+                from: config.from.clone(),
+                to: config.to.clone(),
+                cc: config.cc.clone(),
+                bcc: config.bcc.clone(),
+                reply_to: config.reply_to.clone(),
+            },
             sender,
         })
     }
@@ -117,7 +131,7 @@ impl Email {
             "<alertfold.{}.{}@{}>",
             incident.id,
             incident.first_seen.as_millisecond(),
-            self.from.email.domain()
+            self.people.from.email.domain()
         );
         // With the last time, or one that got better and then worse again would
         // be taken for the first.
@@ -127,10 +141,24 @@ impl Email {
             hash.update(part.as_bytes());
             hash.update([0]);
         }
+        // Two destinations may tell the same to different people.
+        let People {
+            from,
+            to,
+            cc,
+            bcc,
+            reply_to,
+        } = &self.people;
+        for list in [std::slice::from_ref(from), to, cc, bcc, reply_to] {
+            for person in list {
+                hash.update(person.to_string().as_bytes());
+                hash.update([0]);
+            }
+            hash.update([1]);
+        }
         let key = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         Ok(Letter {
-            from: self.from.clone(),
-            to: self.to.clone(),
+            people: self.people.clone(),
             subject,
             text,
             html,
@@ -242,15 +270,24 @@ mod tests {
         }
     }
 
-    pub fn letter(incident: &Incident) -> Letter {
+    fn people() -> People {
         let address = |text| Mailbox::from_str(text).unwrap();
-        Email {
+        People {
             from: address("Alertfold <alerts@example.com>"),
             to: vec![address("a@example.com"), address("Bea <b@example.com>")],
-            sender: Box::new(Nobody),
+            cc: vec![address("c@example.com")],
+            bcc: vec![address("d@example.com"), address("Eve <e@example.com>")],
+            reply_to: vec![address("team@example.com")],
         }
-        .letter(incident)
-        .unwrap()
+    }
+
+    fn letter_to(people: People, incident: &Incident) -> Letter {
+        let sender = Box::new(Nobody);
+        Email { people, sender }.letter(incident).unwrap()
+    }
+
+    pub fn letter(incident: &Incident) -> Letter {
+        letter_to(people(), incident)
     }
 
     #[test]
@@ -315,5 +352,8 @@ mod tests {
         let mut later = first.clone();
         later.last_seen = Timestamp::from_second(1_800_000_060).unwrap();
         assert_ne!(letter(&later).key, letter(&first).key);
+        let mut others = people();
+        others.cc.append(&mut others.bcc);
+        assert_ne!(letter_to(others, &first).key, letter(&first).key);
     }
 }

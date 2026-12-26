@@ -184,6 +184,10 @@ mod tests {
         let cases = [
             (&email("to = [\"nobody\"]") as &str, "to"),
             (&email("to = []\nsmtp = { host = \"a\" }"), "from 1 to 50"),
+            (
+                &email("bcc = [\"b@example.com\"]\nresend = { api_key = { env = \"X\" } }"),
+                "address in `to`",
+            ),
             (&email(to), "exactly one of `smtp`"),
             (&smtp("username = \"a\""), "or neither"),
             (
