@@ -120,8 +120,17 @@ impl Telegram {
         if let Some(topic) = self.recall(&key).await? {
             return Ok(Some(topic));
         }
-        let body = json!({"chat_id": chat, "name": topic_name(nature)});
-        match self.bot.call("createForumTopic", &body).await {
+        let (name, icon) = topic_look(nature);
+        let body = json!({"chat_id": chat, "name": name, "icon_custom_emoji_id": icon});
+        let created = match self.bot.call("createForumTopic", &body).await {
+            // Telegram may stop offering an icon. The topic matters more.
+            Err(Refusal::Said(_)) => {
+                let body = json!({"chat_id": chat, "name": name});
+                self.bot.call("createForumTopic", &body).await
+            }
+            result => result,
+        };
+        match created {
             Ok(result) => {
                 let topic = result["message_thread_id"].as_i64();
                 self.remember(&key, topic).await?;
@@ -232,14 +241,23 @@ fn no_topic(why: &str) -> bool {
     why.contains("thread not found") || why.contains("topic_deleted")
 }
 
-fn topic_name(nature: Nature) -> &'static str {
+/// The name of a topic and its icon, which has to be one of those that
+/// `getForumTopicIconStickers` gives.
+/// The sidebar of a private chat breaks a name of more than ten letters.
+fn topic_look(nature: Nature) -> (&'static str, &'static str) {
     match nature {
-        Nature::Outage => "🔴 Outages",
-        Nature::Degradation => "🟠 Degradation",
-        Nature::Security => "🛡️ Security",
-        Nature::Vulnerability => "🐞 Vulnerabilities",
-        Nature::Update => "📦 Updates",
-        Nature::Task => "💾 Tasks",
+        // 🔥
+        Nature::Outage => ("Outages", "5312241539987020022"),
+        // 📉
+        Nature::Degradation => ("Degraded", "5350713563512052787"),
+        // 👮
+        Nature::Security => ("Security", "5377494501373780436"),
+        // 🦠
+        Nature::Vulnerability => ("CVEs", "5312424913615723286"),
+        // 🔝
+        Nature::Update => ("Updates", "5418085807791545980"),
+        // 📆
+        Nature::Task => ("Tasks", "5433614043006903194"),
     }
 }
 
@@ -429,7 +447,7 @@ mod tests {
     async fn without_topics_it_still_sends() {
         let server = MockServer::start().await;
         let no = refused("Bad Request: the chat is not a forum");
-        answer(&server, "createForumTopic", json!({}), 400, no, 1).await;
+        answer(&server, "createForumTopic", json!({}), 400, no, 2).await;
         answer(
             &server,
             "sendMessage",
@@ -439,6 +457,20 @@ mod tests {
             1,
         )
         .await;
+        telegram(&server.uri(), "").send(&incident()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_topic_without_its_icon_is_better_than_none() {
+        let server = MockServer::start().await;
+        let icon = json!({"name": "Outages", "icon_custom_emoji_id": "5312241539987020022"});
+        let no = refused("Bad Request: no such icon");
+        answer(&server, "createForumTopic", icon, 400, no, 1).await;
+        let topic = json!({"ok": true, "result": {"message_thread_id": 7}});
+        let plain = json!({"name": "Outages"});
+        answer(&server, "createForumTopic", plain, 200, topic, 1).await;
+        let body = json!({"message_thread_id": 7});
+        answer(&server, "sendMessage", body, 200, sent(1), 1).await;
         telegram(&server.uri(), "").send(&incident()).await.unwrap();
     }
 
