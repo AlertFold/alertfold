@@ -61,7 +61,7 @@ bot that something else already reads, write the `chat_id` in the configuration.
 
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
-it there instead. Only `/telegram/` needs to be public.
+it there instead. See [Hardening](#hardening).
 
 ## Connect your tools
 
@@ -80,6 +80,21 @@ curl https://alerts.example.com/api/v1/events \
 ```
 
 In Rust, there is [`alertfold-sdk`](crates/alertfold-sdk).
+
+## Hardening
+
+If you use `webhook_url`:
+
+- Make only `/telegram/` public, and keep the page and `/api/` on your own
+  network if your tools are there too.
+- Let only Telegram reach `/telegram/`. It sends from `149.154.160.0/20` and
+  `91.108.4.0/22`; check
+  [the ranges it publishes](https://core.telegram.org/bots/webhooks#an-open-port),
+  as they can change. Behind a CDN, filter there or by the visitor's real
+  address, because your proxy only sees the CDN's.
+
+This is an extra layer: requests without the secret that only Telegram and
+Alertfold know are refused anyway.
 
 ## Do not let it be your only alarm
 
