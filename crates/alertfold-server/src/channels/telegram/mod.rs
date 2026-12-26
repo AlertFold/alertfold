@@ -26,6 +26,7 @@ pub struct Telegram {
     bot: Bot,
     /// `None` until somebody links a chat, which is then in the store.
     chat_id: Option<i64>,
+    webhook_url: Option<String>,
     create_topics: bool,
     topics: BTreeMap<Nature, i64>,
     sound_from: Severity,
@@ -53,6 +54,7 @@ impl Telegram {
         Self {
             bot: Bot::new(http, &config.api_url, token),
             chat_id: config.chat_id,
+            webhook_url: config.webhook_url.clone(),
             create_topics: config.create_topics,
             topics: config.topics.clone(),
             sound_from: config.sound_from,

@@ -60,6 +60,13 @@ create_topics = true
 # Anything less severe arrives without a sound.
 sound_from = "critical"
 
+# Another chat with the same bot, such as a group for the team. Link each one
+# with its own link, and use the routes to choose what goes to each.
+# [[destinations]]
+# name = "team"
+# [destinations.telegram]
+# token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
+
 [[destinations]]
 name = "archive"
 [destinations.webhook]

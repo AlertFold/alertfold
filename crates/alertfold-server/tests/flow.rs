@@ -309,13 +309,13 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
     assert_eq!(started[1].0, "setWebhook");
     assert_eq!(started[1].1["url"], "https://alerts.example/telegram/ops");
     let secret = started[1].1["secret_token"].as_str().unwrap();
-    let link = loop {
-        if let Some(link) = onboarding::link(&store, "ops").await.unwrap() {
-            break link;
+    let links = loop {
+        if let Some(links) = onboarding::links(&store, "ops").await.unwrap() {
+            break links;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let code = link.split_once("start=").unwrap().1;
+    let code = links.you.split_once("start=").unwrap().1;
     let update = json!({"update_id": 1, "message": {
         "chat": {"id": 5, "type": "private"}, "text": format!("/start {code}"),
     }});

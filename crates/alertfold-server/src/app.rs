@@ -17,7 +17,7 @@ use crate::{
         Channel, http_client,
         telegram::{
             Telegram,
-            onboarding::{Inbox, Onboarding},
+            onboarding::{self, Inbox, Listener},
         },
         webhook::Webhook,
     },
@@ -36,7 +36,7 @@ pub struct App {
     tokens: Vec<Hash>,
     password: Option<Hash>,
     bells: Vec<Arc<Notify>>,
-    /// By destination, for those whose bot has a webhook.
+    /// By the name in the address, for the bots that have a webhook.
     inboxes: HashMap<String, Inbox>,
 }
 
@@ -65,19 +65,12 @@ impl App {
         };
 
         let http = http_client()?;
-        let (mut workers, mut onboardings) = (Vec::new(), Vec::new());
-        let mut inboxes = HashMap::new();
+        let (mut workers, mut telegrams) = (Vec::new(), Vec::new());
         for destination in &config.destinations {
             let bell: Arc<Notify> = Arc::default();
             let channel: Arc<dyn Channel> = match channel(destination, &http, &store)? {
                 Built::Telegram(telegram) => {
-                    if let Some(mut onboarding) = Onboarding::new(&telegram, &bell) {
-                        if let Some(url) = webhook_url(destination) {
-                            let inbox = onboarding.with_webhook(url);
-                            inboxes.insert(destination.name.clone(), inbox);
-                        }
-                        onboardings.push(onboarding);
-                    }
+                    telegrams.push((Arc::clone(&telegram), Arc::clone(&bell)));
                     telegram
                 }
                 Built::Webhook(webhook) => webhook,
@@ -90,6 +83,11 @@ impl App {
                 bell,
             });
         }
+        let mut listeners = onboarding::listeners(&telegrams)?;
+        let inboxes = listeners
+            .iter_mut()
+            .filter_map(Listener::open_webhook)
+            .collect();
         let bells = workers
             .iter()
             .map(|worker| Arc::clone(&worker.bell))
@@ -99,8 +97,8 @@ impl App {
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
         }
-        for onboarding in onboardings {
-            tasks.spawn(onboarding.run(stop.clone()));
+        for listener in listeners {
+            tasks.spawn(listener.run(stop.clone()));
         }
         tasks.spawn(prune(store.clone(), config.retention_days, stop.clone()));
         Ok((
@@ -177,9 +175,13 @@ pub fn check_secrets(config: &Config) -> Result<(), StartError> {
         password.read()?;
     }
     let (http, store) = (http_client()?, Store::in_memory()?);
+    let mut telegrams = Vec::new();
     for destination in &config.destinations {
-        channel(destination, &http, &store)?;
+        if let Built::Telegram(telegram) = channel(destination, &http, &store)? {
+            telegrams.push((telegram, Arc::default()));
+        }
     }
+    onboarding::listeners(&telegrams)?;
     Ok(())
 }
 
@@ -201,13 +203,6 @@ fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
         )));
     }
     Ok(hashes)
-}
-
-/// The address that `http::router` serves.
-fn webhook_url(destination: &Destination) -> Option<String> {
-    let base = destination.telegram.as_ref()?.webhook_url.as_ref()?;
-    let base = base.trim_end_matches('/');
-    Some(format!("{base}/telegram/{}", destination.name))
 }
 
 enum Built {

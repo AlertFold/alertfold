@@ -50,6 +50,11 @@ impl Bot {
         }
     }
 
+    /// Whether both have the same token.
+    pub fn is(&self, other: &Self) -> bool {
+        self.token.expose() == other.token.expose()
+    }
+
     pub async fn call(&self, method: &str, body: &Value) -> Result<Value, Refusal> {
         self.request(method, body, Duration::from_secs(15)).await
     }

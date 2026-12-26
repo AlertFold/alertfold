@@ -56,6 +56,14 @@ Alertfold speaks plain HTTP: put a reverse proxy with TLS in front of it.
 A link works once. To move to another chat, `alertfold unlink NAME` gives a new
 one. Alerts that arrive before there is a chat wait for it.
 
+The chat is kept under the name of the destination, so a destination that is
+renamed has to be linked again.
+
+To get the alerts yourself and in a group, or in several groups, add a
+destination for each with the same token. Each one has its own link, and the
+routes say which alerts go where: for example, all to the group and only the
+critical ones to you.
+
 Use a bot only for Alertfold: Telegram gives each message to one reader. For a
 bot that something else already reads, write the `chat_id` in the configuration.
 

@@ -2,7 +2,8 @@
 //! opens the link that Alertfold shows, and only them, links the chat they
 //! open it from.
 //!
-//! Only runs without a `chat_id`, because a bot's updates can have one reader.
+//! Only runs without a `chat_id`, and once per bot, because a bot's updates can
+//! have one reader. Several destinations can share the bot.
 
 use std::{
     sync::{
@@ -22,6 +23,7 @@ use tracing::{info, warn};
 use super::{CHAT, Telegram, api::Refusal};
 use crate::{
     channels::ChannelError,
+    config::ConfigError,
     store::{Routed, Store, StoreError},
 };
 
@@ -35,14 +37,21 @@ const WEBHOOK: &str = "webhook";
 const INBOX: usize = 100;
 const TEST_KEY: &str = "test";
 
-pub struct Onboarding {
+/// Reads what people write to a bot, for all the destinations that use it.
+pub struct Listener {
+    first: Onboarding,
+    others: Vec<Onboarding>,
+    webhook: Option<Webhook>,
+}
+
+/// Links a chat to one destination.
+struct Onboarding {
     telegram: Arc<Telegram>,
     bell: Arc<Notify>,
     /// Whether this run has shown the link.
     shown: AtomicBool,
     /// How long the test alert lasts.
     test: Duration,
-    webhook: Option<Webhook>,
 }
 
 struct Webhook {
@@ -91,26 +100,62 @@ struct Callback {
     message: Option<Message>,
 }
 
-impl Onboarding {
-    /// `None` if the chat is in the configuration.
-    pub fn new(telegram: &Arc<Telegram>, bell: &Arc<Notify>) -> Option<Self> {
-        telegram.chat_id.is_none().then(|| Self {
+/// One listener per bot, for the destinations whose chat is not in the
+/// configuration.
+pub fn listeners(
+    destinations: &[(Arc<Telegram>, Arc<Notify>)],
+) -> Result<Vec<Listener>, ConfigError> {
+    let mut listeners: Vec<Listener> = Vec::new();
+    for (telegram, bell) in destinations {
+        if telegram.chat_id.is_some() {
+            continue;
+        }
+        let onboarding = Onboarding {
             telegram: Arc::clone(telegram),
             bell: Arc::clone(bell),
             shown: AtomicBool::new(false),
             test: Duration::from_secs(4),
-            webhook: None,
-        })
-    }
-
-    /// Waits for Telegram to send the updates, instead of asking for them.
-    pub fn with_webhook(&mut self, url: String) -> Inbox {
-        let (sender, updates) = mpsc::channel(INBOX);
-        self.webhook = Some(Webhook { url, updates });
-        Inbox {
-            secret: self.telegram.bot.webhook_secret(),
-            updates: sender,
+        };
+        let same_bot = |listener: &&mut Listener| listener.first.telegram.bot.is(&telegram.bot);
+        let Some(listener) = listeners.iter_mut().find(same_bot) else {
+            listeners.push(Listener {
+                first: onboarding,
+                others: Vec::new(),
+                webhook: None,
+            });
+            continue;
+        };
+        let first = &listener.first.telegram;
+        if first.webhook_url != telegram.webhook_url {
+            return Err(ConfigError::Invalid(format!(
+                "destinations {:?} and {:?} use the same bot, so they need the same `webhook_url`",
+                first.destination, telegram.destination
+            )));
         }
+        listener.others.push(onboarding);
+    }
+    Ok(listeners)
+}
+
+impl Listener {
+    /// If Telegram is to send the updates, the name that goes in the address and
+    /// where to leave them.
+    pub fn open_webhook(&mut self) -> Option<(String, Inbox)> {
+        let telegram = &self.first.telegram;
+        let base = telegram.webhook_url.as_ref()?.trim_end_matches('/');
+        let name = telegram.destination.clone();
+        let (sender, updates) = mpsc::channel(INBOX);
+        // The address that `http::router` serves.
+        let url = format!("{base}/telegram/{name}");
+        self.webhook = Some(Webhook { url, updates });
+        let secret = telegram.bot.webhook_secret();
+        Some((
+            name,
+            Inbox {
+                secret,
+                updates: sender,
+            },
+        ))
     }
 
     pub async fn run(mut self, mut stop: watch::Receiver<bool>) {
@@ -123,7 +168,7 @@ impl Onboarding {
                         ChannelError::Wait(wait) => wait,
                         _ => Duration::from_secs(15),
                     };
-                    let destination = &self.telegram.destination;
+                    let destination = &self.first.telegram.destination;
                     warn!(destination, %error, "cannot listen to the Telegram bot");
                     tokio::time::sleep(wait).await;
                 }
@@ -135,26 +180,33 @@ impl Onboarding {
         }
     }
 
+    fn all(&self) -> impl Iterator<Item = &Onboarding> {
+        std::iter::once(&self.first).chain(&self.others)
+    }
+
     /// Until something fails.
     async fn listen(
         &self,
         offset: &mut i64,
         mut webhook: Option<&mut Webhook>,
     ) -> Result<(), ChannelError> {
-        let me = self.telegram.bot.call("getMe", &json!({})).await?;
+        let bot = &self.first.telegram.bot;
+        let me = bot.call("getMe", &json!({})).await?;
         let me: Me = serde_json::from_value(me)
             .map_err(|_| ChannelError::Failed("Telegram did not say who the bot is".to_owned()))?;
         self.choose(webhook.as_ref().map(|webhook| webhook.url.as_str()))
             .await?;
         loop {
-            self.announce(&me).await?;
+            for onboarding in self.all() {
+                onboarding.announce(&me).await?;
+            }
             let updates = match &mut webhook {
                 Some(webhook) => tokio::time::timeout(POLL, webhook.updates.recv())
                     .await
                     .unwrap_or_default()
                     .into_iter()
                     .collect(),
-                None => self.telegram.bot.updates(*offset, POLL).await?,
+                None => bot.updates(*offset, POLL).await?,
             };
             for update in updates {
                 // First of all, so one that fails is not read for ever.
@@ -169,19 +221,101 @@ impl Onboarding {
     /// Tells Telegram how the updates get here: it refuses to be asked for them
     /// while it has an address.
     async fn choose(&self, url: Option<&str>) -> Result<(), ChannelError> {
-        let telegram = &self.telegram;
+        let bot = &self.first.telegram.bot;
         if let Some(url) = url {
-            telegram.bot.set_webhook(url).await?;
-            return telegram.write(WEBHOOK, Some(url.to_owned())).await;
+            bot.set_webhook(url).await?;
+            return self
+                .first
+                .telegram
+                .write(WEBHOOK, Some(url.to_owned()))
+                .await;
         }
-        // Only the one that was set here: another could be in use.
-        if telegram.read(WEBHOOK).await?.is_some() {
-            telegram.bot.call("deleteWebhook", &json!({})).await?;
-            telegram.write(WEBHOOK, None).await?;
+        // Only one that was set here: another could be in use. Which of the
+        // destinations was the first may have changed since.
+        for Onboarding { telegram, .. } in self.all() {
+            if telegram.read(WEBHOOK).await?.is_some() {
+                bot.call("deleteWebhook", &json!({})).await?;
+                telegram.write(WEBHOOK, None).await?;
+            }
         }
         Ok(())
     }
 
+    async fn handle(&self, me: &Me, update: Update) -> Result<(), ChannelError> {
+        if let Some(callback) = update.callback_query {
+            let answer = json!({"callback_query_id": callback.id});
+            // Too late to answer is no reason to stop.
+            let bot = &self.first.telegram.bot;
+            let _ = bot.call("answerCallbackQuery", &answer).await;
+            let Some(message) = callback.message else {
+                return Ok(());
+            };
+            return match self.linked_to(message.chat.id).await? {
+                Some(linked) if callback.data.as_deref() == Some(TEST_KEY) => linked.test().await,
+                _ => Ok(()),
+            };
+        }
+        let Some(message) = update.message else {
+            return Ok(());
+        };
+        let linked = self.linked_to(message.chat.id).await?;
+        if let Some(to) = message.migrate_to_chat_id {
+            return match linked {
+                Some(linked) => linked.telegram.moved(message.chat.id, to).await,
+                None => Ok(()),
+            };
+        }
+        let (chat, Some(text)) = (message.chat, message.text) else {
+            return Ok(());
+        };
+        let mut words = text.split_whitespace();
+        let command = words.next().unwrap_or_default();
+        // In a group they come as /start@the_bot.
+        let command = match command.split_once('@') {
+            Some((command, bot)) if bot.eq_ignore_ascii_case(&me.username) => command,
+            Some(_) => return Ok(()),
+            None => command,
+        };
+        match (command, linked) {
+            // One destination per chat, or it would get everything twice.
+            ("/start", Some(linked)) => {
+                let text = format!(
+                    "This chat already gets the alerts of <b>{}</b>.",
+                    linked.telegram.destination
+                );
+                linked.say(chat.id, &text, true).await
+            }
+            ("/test", Some(linked)) => linked.test().await,
+            ("/start", None) => {
+                if let Some(code) = words.next() {
+                    for onboarding in self.all() {
+                        if onboarding.telegram.read(CODE).await?.as_deref() == Some(code) {
+                            return onboarding.link(me, &chat).await;
+                        }
+                    }
+                }
+                if chat.kind != "private" {
+                    return Ok(());
+                }
+                let text = "This is somebody's Alertfold. If it is yours, open the link that it \
+                            shows when it starts.";
+                self.first.say(chat.id, text, false).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn linked_to(&self, chat: i64) -> Result<Option<&Onboarding>, ChannelError> {
+        for onboarding in self.all() {
+            if onboarding.telegram.chat().await? == Some(chat) {
+                return Ok(Some(onboarding));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Onboarding {
     /// Shows the link, if there is no chat and it has not been shown.
     async fn announce(&self, me: &Me) -> Result<(), ChannelError> {
         let telegram = &self.telegram;
@@ -203,67 +337,13 @@ impl Onboarding {
             return Ok(());
         }
         telegram.write(LINK, Some(link.clone())).await?;
-        let group = format!(
-            "https://t.me/{}?startgroup={code}&admin=manage_topics",
-            me.username
-        );
+        let Links { you, group } = Links::new(link);
         info!(
             "\n\n  Telegram destination {:?} has no chat yet. Open one of these, once:\n\n    \
-             for you      {link}\n    for a group  {group}\n",
+             for you      {you}\n    for a group  {group}\n",
             telegram.destination
         );
         Ok(())
-    }
-
-    async fn handle(&self, me: &Me, update: Update) -> Result<(), ChannelError> {
-        if let Some(callback) = update.callback_query {
-            let answer = json!({"callback_query_id": callback.id});
-            // Too late to answer is no reason to stop.
-            let _ = self.telegram.bot.call("answerCallbackQuery", &answer).await;
-            let chat = callback.message.map(|message| message.chat.id);
-            if callback.data.as_deref() == Some(TEST_KEY) && self.is_linked(chat).await? {
-                self.test().await?;
-            }
-            return Ok(());
-        }
-        let Some(message) = update.message else {
-            return Ok(());
-        };
-        if let Some(to) = message.migrate_to_chat_id {
-            if self.is_linked(Some(message.chat.id)).await? {
-                self.telegram.moved(message.chat.id, to).await?;
-            }
-            return Ok(());
-        }
-        let (chat, Some(text)) = (message.chat, message.text) else {
-            return Ok(());
-        };
-        let mut words = text.split_whitespace();
-        let command = words.next().unwrap_or_default();
-        // In a group they come as /start@the_bot.
-        let command = match command.split_once('@') {
-            Some((command, bot)) if bot.eq_ignore_ascii_case(&me.username) => command,
-            Some(_) => return Ok(()),
-            None => command,
-        };
-        let linked = self.is_linked(Some(chat.id)).await?;
-        match (command, words.next()) {
-            ("/start", Some(code)) if self.telegram.read(CODE).await?.as_deref() == Some(code) => {
-                self.link(me, &chat).await
-            }
-            ("/start", _) if linked => self.say(chat.id, "This chat gets the alerts.", true).await,
-            ("/test", _) if linked => self.test().await,
-            ("/start", _) if chat.kind == "private" => {
-                let text = "This is somebody's Alertfold. If it is yours, open the link that it \
-                            shows when it starts.";
-                self.say(chat.id, text, false).await
-            }
-            _ => Ok(()),
-        }
-    }
-
-    async fn is_linked(&self, chat: Option<i64>) -> Result<bool, ChannelError> {
-        Ok(chat.is_some() && self.telegram.chat().await? == chat)
     }
 
     async fn link(&self, me: &Me, chat: &Chat) -> Result<(), ChannelError> {
@@ -280,20 +360,21 @@ impl Onboarding {
 
         let topics = telegram.create_topics && self.create_topics(me, chat).await;
         let text = match (topics, chat.kind.as_str()) {
-            (true, _) => "✅ <b>Linked.</b> Each kind of alert has a topic of its own here.",
-            (false, _) if !telegram.create_topics => "✅ <b>Linked.</b> The alerts will come here.",
+            (true, _) => "Each kind of alert has a topic of its own here.",
+            (false, _) if !telegram.create_topics => "The alerts will come here.",
             (false, "private") => {
-                "✅ <b>Linked.</b> The alerts will come here. To sort them into topics, turn on \
+                "The alerts will come here. To sort them into topics, turn on \
                  the topics of this bot in @BotFather."
             }
             (false, _) => {
-                "✅ <b>Linked.</b> The alerts will come here. To sort them into topics, turn on \
+                "The alerts will come here. To sort them into topics, turn on \
                  Topics in the group and make me an administrator that can manage them."
             }
         };
+        let text = format!("✅ <b>Linked to {}.</b> {text}", telegram.destination);
         // Whatever was waiting for a chat.
         telegram.store.retry_now(&telegram.destination).await?;
-        let said = self.say(chat.id, text, true).await;
+        let said = self.say(chat.id, &text, true).await;
         self.bell.notify_one();
         said
     }
@@ -372,9 +453,23 @@ impl Onboarding {
     }
 }
 
-/// The link of a destination that is waiting for a chat.
-pub async fn link(store: &Store, destination: &str) -> Result<Option<String>, StoreError> {
-    store.channel_state(destination, LINK).await
+/// Both have the same code, so only one can be used.
+pub struct Links {
+    pub you: String,
+    pub group: String,
+}
+
+impl Links {
+    fn new(you: String) -> Self {
+        let group = you.replacen("?start=", "?startgroup=", 1) + "&admin=manage_topics";
+        Self { you, group }
+    }
+}
+
+/// The links of a destination that is waiting for a chat.
+pub async fn links(store: &Store, destination: &str) -> Result<Option<Links>, StoreError> {
+    let you = store.channel_state(destination, LINK).await?;
+    Ok(you.map(Links::new))
 }
 
 /// Forgets the chat, so another one can be linked.
@@ -404,8 +499,13 @@ mod tests {
         store::Pending,
     };
 
-    /// A Telegram that accepts everything but the methods in `refuses`.
-    async fn telegram(refuses: &'static [&'static str]) -> (MockServer, Onboarding) {
+    /// A Telegram that accepts everything but the methods in `refuses`, and a
+    /// destination that uses it.
+    async fn telegram(refuses: &'static [&'static str]) -> (MockServer, Listener) {
+        shared(refuses, &["me"]).await
+    }
+
+    async fn shared(refuses: &'static [&'static str], names: &[&str]) -> (MockServer, Listener) {
         let server = MockServer::start().await;
         let ids = Mutex::new(100);
         Mock::given(any())
@@ -433,20 +533,30 @@ mod tests {
             server.uri()
         ))
         .unwrap();
-        let telegram = Arc::new(Telegram::new(
+        let store = Store::in_memory().unwrap();
+        let destinations: Vec<_> = names
+            .iter()
+            .map(|name| {
+                (
+                    Arc::new(build(&config, "1:x", &store, name)),
+                    Arc::default(),
+                )
+            })
+            .collect();
+        let mut listeners = listeners(&destinations).unwrap();
+        assert_eq!(listeners.len(), 1);
+        let mut listener = listeners.remove(0);
+        listener.first.test = Duration::ZERO;
+        (server, listener)
+    }
+
+    fn build(config: &TelegramConfig, token: &str, store: &Store, name: &str) -> Telegram {
+        Telegram::new(
             http_client().unwrap(),
-            &config,
-            Secret::from("1:x"),
-            Store::in_memory().unwrap(),
-            "me".into(),
-        ));
-        let onboarding = Onboarding::new(&telegram, &Arc::default()).unwrap();
-        (
-            server,
-            Onboarding {
-                test: Duration::ZERO,
-                ..onboarding
-            },
+            config,
+            Secret::from(token),
+            store.clone(),
+            name.into(),
         )
     }
 
@@ -457,7 +567,7 @@ mod tests {
         }
     }
 
-    impl Onboarding {
+    impl Listener {
         async fn write(&self, chat: i64, kind: &str, text: &str) {
             let update = json!({"update_id": 1, "message": {
                 "message_id": 1, "chat": {"id": chat, "type": kind}, "text": text,
@@ -466,7 +576,9 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
 
+    impl Onboarding {
         async fn code(&self) -> String {
             self.announce(&me()).await.unwrap();
             self.telegram.read(CODE).await.unwrap().unwrap()
@@ -493,17 +605,21 @@ mod tests {
 
     #[tokio::test]
     async fn the_link_links_a_private_chat_with_its_topics() {
-        let (server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
-        let Telegram { store, .. } = &*onboarding.telegram;
-        let shown = link(store, "me").await.unwrap().unwrap();
-        assert_eq!(shown, format!("https://t.me/the_bot?start={code}"));
+        let (server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
+        let Telegram { store, .. } = &*listener.first.telegram;
+        let shown = links(store, "me").await.unwrap().unwrap();
+        assert_eq!(shown.you, format!("https://t.me/the_bot?start={code}"));
+        assert_eq!(
+            shown.group,
+            format!("https://t.me/the_bot?startgroup={code}&admin=manage_topics")
+        );
 
-        onboarding
+        listener
             .write(5, "private", &format!("/start {code}"))
             .await;
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), Some(5));
-        assert_eq!(link(store, "me").await.unwrap(), None);
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(5));
+        assert!(links(store, "me").await.unwrap().is_none());
         let calls = calls(&server).await;
         assert_eq!(calls[0].0, "setMySettings");
         assert_eq!(calls[0].1["has_topics_enabled"], true);
@@ -520,31 +636,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_code_works_once_and_a_guess_never() {
-        let (_server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
-        onboarding.write(6, "private", "/start").await;
-        onboarding.write(6, "private", "/start 0123").await;
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), None);
+        let (_server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
+        listener.write(6, "private", "/start").await;
+        listener.write(6, "private", "/start 0123").await;
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), None);
         for chat in [5, 6] {
-            onboarding
+            listener
                 .write(chat, "private", &format!("/start {code}"))
                 .await;
         }
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), Some(5));
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(5));
     }
 
     #[tokio::test]
     async fn links_a_group_that_has_no_topics() {
-        let (server, onboarding) = telegram(&["createForumTopic"]).await;
-        let code = onboarding.code().await;
-        onboarding
+        let (server, listener) = telegram(&["createForumTopic"]).await;
+        let code = listener.first.code().await;
+        listener
             .write(-7, "group", &format!("/start@other_bot {code}"))
             .await;
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), None);
-        onboarding
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), None);
+        listener
             .write(-7, "group", &format!("/start@the_bot {code}"))
             .await;
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), Some(-7));
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(-7));
         let calls = calls(&server).await;
         assert!(calls.iter().all(|call| call.0 != "setMySettings"));
         let welcome = calls.last().unwrap().1["text"].as_str().unwrap().to_owned();
@@ -553,9 +669,9 @@ mod tests {
 
     #[tokio::test]
     async fn follows_a_group_whose_topics_are_turned_on() {
-        let (_server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
-        onboarding
+        let (_server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
+        listener
             .write(-7, "group", &format!("/start@the_bot {code}"))
             .await;
         let moves = |chat: i64| {
@@ -563,36 +679,36 @@ mod tests {
                                             "migrate_to_chat_id": -100}});
             serde_json::from_value::<Update>(update).unwrap()
         };
-        onboarding.handle(&me(), moves(-8)).await.unwrap();
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), Some(-7));
-        onboarding.handle(&me(), moves(-7)).await.unwrap();
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), Some(-100));
+        listener.handle(&me(), moves(-8)).await.unwrap();
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(-7));
+        listener.handle(&me(), moves(-7)).await.unwrap();
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(-100));
     }
 
     #[tokio::test]
     async fn what_was_waiting_goes_out_when_a_chat_is_linked() {
-        let (_server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
+        let (_server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
         let details = Details::new("k", Nature::Task, Severity::Info, "t");
-        onboarding.ingest(Event::Firing(details)).await.unwrap();
-        let id = onboarding.pending().await.unwrap().incident.id;
-        let store = &onboarding.telegram.store;
+        listener.first.ingest(Event::Firing(details)).await.unwrap();
+        let id = listener.first.pending().await.unwrap().incident.id;
+        let store = &listener.first.telegram.store;
         store
             .failed("me", id, "not linked".into(), Timestamp::MAX)
             .await
             .unwrap();
-        assert!(onboarding.pending().await.is_none());
-        onboarding
+        assert!(listener.first.pending().await.is_none());
+        listener
             .write(5, "private", &format!("/start {code}"))
             .await;
-        assert!(onboarding.pending().await.is_some());
+        assert!(listener.first.pending().await.is_some());
     }
 
     #[tokio::test]
     async fn only_the_linked_chat_can_send_a_test() {
-        let (_server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
-        onboarding
+        let (_server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
+        listener
             .write(5, "private", &format!("/start {code}"))
             .await;
         let press = |chat: i64| {
@@ -600,12 +716,13 @@ mod tests {
                 "message": {"chat": {"id": chat, "type": "private"}}}});
             serde_json::from_value::<Update>(update).unwrap()
         };
-        onboarding.write(6, "private", "/test").await;
-        onboarding.handle(&me(), press(6)).await.unwrap();
-        assert!(onboarding.pending().await.is_none());
-        onboarding.handle(&me(), press(5)).await.unwrap();
+        listener.write(6, "private", "/test").await;
+        listener.handle(&me(), press(6)).await.unwrap();
+        assert!(listener.first.pending().await.is_none());
+        listener.handle(&me(), press(5)).await.unwrap();
         assert!(
-            onboarding
+            listener
+                .first
                 .pending()
                 .await
                 .unwrap()
@@ -617,13 +734,13 @@ mod tests {
 
     #[tokio::test]
     async fn going_back_to_asking_removes_only_its_own_webhook() {
-        let (server, onboarding) = telegram(&[]).await;
-        onboarding.choose(None).await.unwrap();
+        let (server, listener) = telegram(&[]).await;
+        listener.choose(None).await.unwrap();
         assert!(calls(&server).await.is_empty());
         let url = "https://a.example/telegram/me";
-        onboarding.choose(Some(url)).await.unwrap();
-        onboarding.choose(None).await.unwrap();
-        onboarding.choose(None).await.unwrap();
+        listener.choose(Some(url)).await.unwrap();
+        listener.choose(None).await.unwrap();
+        listener.choose(None).await.unwrap();
         let calls = calls(&server).await;
         assert_eq!(calls.len(), 2);
         assert_eq!(
@@ -634,15 +751,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_destinations_share_a_bot_and_not_a_chat() {
+        let (server, listener) = shared(&[], &["me", "team"]).await;
+        let (me, team) = (&listener.first, &listener.others[0]);
+        let (mine, theirs) = (me.code().await, team.code().await);
+        assert_ne!(mine, theirs);
+        listener
+            .write(-7, "group", &format!("/start@the_bot {theirs}"))
+            .await;
+        assert_eq!(me.telegram.chat().await.unwrap(), None);
+        assert_eq!(team.telegram.chat().await.unwrap(), Some(-7));
+
+        // It would get everything twice.
+        listener
+            .write(-7, "group", &format!("/start@the_bot {mine}"))
+            .await;
+        assert_eq!(me.telegram.chat().await.unwrap(), None);
+        let answer = calls(&server).await.pop().unwrap().1["text"].to_string();
+        assert!(answer.contains("already gets the alerts"), "{answer}");
+
+        listener
+            .write(5, "private", &format!("/start {mine}"))
+            .await;
+        assert_eq!(me.telegram.chat().await.unwrap(), Some(5));
+        assert_eq!(team.telegram.chat().await.unwrap(), Some(-7));
+        listener.write(5, "private", "/test").await;
+        assert!(me.pending().await.is_some());
+        assert!(team.pending().await.is_none());
+    }
+
+    #[test]
+    fn there_is_a_listener_per_bot() {
+        let store = Store::in_memory().unwrap();
+        let config = |more: &str| -> TelegramConfig {
+            toml::from_str(&format!("token = {{ env = \"X\" }}\n{more}")).unwrap()
+        };
+        let add = |config: &TelegramConfig, token: &str, name: &str| {
+            (Arc::new(build(config, token, &store, name)), Arc::default())
+        };
+        let (plain, webhook) = (config(""), config("webhook_url = \"https://a.example\""));
+        let mut all = vec![
+            add(&plain, "1:x", "a"),
+            add(&plain, "2:x", "b"),
+            add(&plain, "1:x", "c"),
+            add(&config("chat_id = 1"), "3:x", "d"),
+        ];
+        assert_eq!(listeners(&all).unwrap().len(), 2);
+        all.push(add(&webhook, "1:x", "e"));
+        let error = listeners(&all).err().unwrap().to_string();
+        assert!(error.contains("the same `webhook_url`"), "{error}");
+    }
+
+    #[tokio::test]
     async fn unlinking_gives_another_code() {
-        let (_server, onboarding) = telegram(&[]).await;
-        let code = onboarding.code().await;
-        onboarding
+        let (_server, listener) = telegram(&[]).await;
+        let code = listener.first.code().await;
+        listener
             .write(5, "private", &format!("/start {code}"))
             .await;
-        let Telegram { store, .. } = &*onboarding.telegram;
+        let Telegram { store, .. } = &*listener.first.telegram;
         unlink(store, "me").await.unwrap();
-        assert_eq!(onboarding.telegram.chat().await.unwrap(), None);
-        assert_ne!(onboarding.code().await, code);
+        assert_eq!(listener.first.telegram.chat().await.unwrap(), None);
+        assert_ne!(listener.first.code().await, code);
     }
 }

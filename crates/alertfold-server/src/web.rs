@@ -15,7 +15,7 @@ use tracing::error;
 
 use crate::{
     app::App,
-    channels::telegram::onboarding,
+    channels::telegram::onboarding::{self, Links},
     incident::{Incident, Status, duration},
     store::{Filter, StoreError},
 };
@@ -69,8 +69,8 @@ struct DestinationRow {
     name: String,
     waiting: i64,
     error: Option<String>,
-    /// Whoever opens it gets the alerts.
-    link: Option<String>,
+    /// Whoever opens one gets the alerts.
+    links: Option<Links>,
 }
 
 pub async fn index(State(app): State<Arc<App>>, Query(params): Query<Params>) -> Response {
@@ -133,16 +133,16 @@ async fn page(app: &App, nature: Option<Nature>) -> Result<Page, StoreError> {
     let mut destinations = Vec::new();
     for destination in &app.config.destinations {
         let health = app.store.health(&destination.name).await?;
-        let link = if app.config.web.no_password {
+        let links = if app.config.web.no_password {
             None
         } else {
-            onboarding::link(&app.store, &destination.name).await?
+            onboarding::links(&app.store, &destination.name).await?
         };
         destinations.push(DestinationRow {
             name: destination.name.clone(),
             waiting: health.waiting,
             error: health.last_error,
-            link,
+            links,
         });
     }
 
