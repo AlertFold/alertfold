@@ -15,8 +15,8 @@ use std::{
 use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::Timestamp;
 use serde::Deserialize;
-use serde_json::json;
-use tokio::sync::{Notify, watch};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{info, warn};
 
 use super::{CHAT, Telegram, api::Refusal};
@@ -29,6 +29,10 @@ const POLL: Duration = Duration::from_secs(50);
 const CODE: &str = "code";
 /// The link to show while there is no chat.
 const LINK: &str = "link";
+/// Set while Telegram sends the updates here.
+const WEBHOOK: &str = "webhook";
+/// Updates that wait their turn. Telegram repeats those that do not fit.
+const INBOX: usize = 100;
 const TEST_KEY: &str = "test";
 
 pub struct Onboarding {
@@ -38,6 +42,18 @@ pub struct Onboarding {
     shown: AtomicBool,
     /// How long the test alert lasts.
     test: Duration,
+    webhook: Option<Webhook>,
+}
+
+struct Webhook {
+    url: String,
+    updates: mpsc::Receiver<Value>,
+}
+
+/// Where to leave the updates that Telegram sends.
+pub struct Inbox {
+    pub secret: String,
+    pub updates: mpsc::Sender<Value>,
 }
 
 #[derive(Deserialize)]
@@ -83,14 +99,26 @@ impl Onboarding {
             bell: Arc::clone(bell),
             shown: AtomicBool::new(false),
             test: Duration::from_secs(4),
+            webhook: None,
         })
     }
 
-    pub async fn run(self, mut stop: watch::Receiver<bool>) {
+    /// Waits for Telegram to send the updates, instead of asking for them.
+    pub fn with_webhook(&mut self, url: String) -> Inbox {
+        let (sender, updates) = mpsc::channel(INBOX);
+        self.webhook = Some(Webhook { url, updates });
+        Inbox {
+            secret: self.telegram.bot.webhook_secret(),
+            updates: sender,
+        }
+    }
+
+    pub async fn run(mut self, mut stop: watch::Receiver<bool>) {
         let work = async {
             let mut offset = 0;
+            let mut webhook = self.webhook.take();
             loop {
-                if let Err(error) = self.listen(&mut offset).await {
+                if let Err(error) = self.listen(&mut offset, webhook.as_mut()).await {
                     let wait = match error {
                         ChannelError::Wait(wait) => wait,
                         _ => Duration::from_secs(15),
@@ -108,13 +136,27 @@ impl Onboarding {
     }
 
     /// Until something fails.
-    async fn listen(&self, offset: &mut i64) -> Result<(), ChannelError> {
+    async fn listen(
+        &self,
+        offset: &mut i64,
+        mut webhook: Option<&mut Webhook>,
+    ) -> Result<(), ChannelError> {
         let me = self.telegram.bot.call("getMe", &json!({})).await?;
         let me: Me = serde_json::from_value(me)
             .map_err(|_| ChannelError::Failed("Telegram did not say who the bot is".to_owned()))?;
+        self.choose(webhook.as_ref().map(|webhook| webhook.url.as_str()))
+            .await?;
         loop {
             self.announce(&me).await?;
-            for update in self.telegram.bot.updates(*offset, POLL).await? {
+            let updates = match &mut webhook {
+                Some(webhook) => tokio::time::timeout(POLL, webhook.updates.recv())
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                None => self.telegram.bot.updates(*offset, POLL).await?,
+            };
+            for update in updates {
                 // First of all, so one that fails is not read for ever.
                 *offset = update["update_id"].as_i64().map_or(*offset, |id| id + 1);
                 if let Ok(update) = serde_json::from_value(update) {
@@ -122,6 +164,22 @@ impl Onboarding {
                 }
             }
         }
+    }
+
+    /// Tells Telegram how the updates get here: it refuses to be asked for them
+    /// while it has an address.
+    async fn choose(&self, url: Option<&str>) -> Result<(), ChannelError> {
+        let telegram = &self.telegram;
+        if let Some(url) = url {
+            telegram.bot.set_webhook(url).await?;
+            return telegram.write(WEBHOOK, Some(url.to_owned())).await;
+        }
+        // Only the one that was set here: another could be in use.
+        if telegram.read(WEBHOOK).await?.is_some() {
+            telegram.bot.call("deleteWebhook", &json!({})).await?;
+            telegram.write(WEBHOOK, None).await?;
+        }
+        Ok(())
     }
 
     /// Shows the link, if there is no chat and it has not been shown.
@@ -337,7 +395,6 @@ fn random_code() -> Result<String, ChannelError> {
 mod tests {
     use std::sync::Mutex;
 
-    use serde_json::Value;
     use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
 
     use super::*;
@@ -556,6 +613,24 @@ mod tests {
                 .resolved_at
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn going_back_to_asking_removes_only_its_own_webhook() {
+        let (server, onboarding) = telegram(&[]).await;
+        onboarding.choose(None).await.unwrap();
+        assert!(calls(&server).await.is_empty());
+        let url = "https://a.example/telegram/me";
+        onboarding.choose(Some(url)).await.unwrap();
+        onboarding.choose(None).await.unwrap();
+        onboarding.choose(None).await.unwrap();
+        let calls = calls(&server).await;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].0.as_str(), &calls[0].1["url"]),
+            ("setWebhook", &json!(url))
+        );
+        assert_eq!(calls[1].0, "deleteWebhook");
     }
 
     #[tokio::test]

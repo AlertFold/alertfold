@@ -74,6 +74,9 @@ pub struct TelegramConfig {
     /// Without it, Alertfold gives a link that connects the chat it is opened
     /// from.
     pub chat_id: Option<i64>,
+    /// The public address of Alertfold, for Telegram to send there what people
+    /// write to the bot. Without it, Alertfold asks for it.
+    pub webhook_url: Option<String>,
     /// Create one topic per nature. In a group, the bot needs the right to
     /// manage topics.
     #[serde(default = "yes")]
@@ -186,6 +189,22 @@ impl Config {
                     destination.name
                 ));
             }
+            let Some(telegram) = &destination.telegram else {
+                continue;
+            };
+            if let Some(url) = &telegram.webhook_url {
+                let problem = if telegram.chat_id.is_some() {
+                    "is of no use with a `chat_id`"
+                } else if !url.starts_with("https://") {
+                    "has to start with https://"
+                } else {
+                    continue;
+                };
+                return Err(format!(
+                    "destination {:?}: `webhook_url` {problem}",
+                    destination.name
+                ));
+            }
         }
         for route in &self.routes {
             known("source", &sources, route.sources.iter().flatten())?;
@@ -275,6 +294,12 @@ mod tests {
     #[test]
     fn mistakes_are_refused() {
         let open = "[web]\nno_password = true\n";
+        let telegram = |more: &str| {
+            format!(
+                "{open}[[destinations]]\nname = \"a\"\n[destinations.telegram]\n\
+                 token = {{ env = \"X\" }}\n{more}\n"
+            )
+        };
         let cases = [
             ("[web]\n", "needs either"),
             (
@@ -304,6 +329,11 @@ mod tests {
                         .repeat(2)
                 ),
                 "two sources",
+            ),
+            (&telegram("webhook_url = \"http://a.example\""), "https://"),
+            (
+                &telegram("webhook_url = \"https://a.example\"\nchat_id = 1"),
+                "of no use",
             ),
         ];
         for (text, expected) in cases {

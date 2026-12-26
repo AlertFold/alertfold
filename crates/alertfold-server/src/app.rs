@@ -1,6 +1,6 @@
 //! Puts the pieces together from the configuration.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use alertfold_sdk::Event;
 use jiff::{SignedDuration, Timestamp};
@@ -15,7 +15,10 @@ use tracing::{info, warn};
 use crate::{
     channels::{
         Channel, http_client,
-        telegram::{Telegram, onboarding::Onboarding},
+        telegram::{
+            Telegram,
+            onboarding::{Inbox, Onboarding},
+        },
         webhook::Webhook,
     },
     config::{Config, ConfigError, Destination, Secret, Source},
@@ -33,6 +36,8 @@ pub struct App {
     tokens: Vec<Hash>,
     password: Option<Hash>,
     bells: Vec<Arc<Notify>>,
+    /// By destination, for those whose bot has a webhook.
+    inboxes: HashMap<String, Inbox>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -61,11 +66,18 @@ impl App {
 
         let http = http_client()?;
         let (mut workers, mut onboardings) = (Vec::new(), Vec::new());
+        let mut inboxes = HashMap::new();
         for destination in &config.destinations {
             let bell: Arc<Notify> = Arc::default();
             let channel: Arc<dyn Channel> = match channel(destination, &http, &store)? {
                 Built::Telegram(telegram) => {
-                    onboardings.extend(Onboarding::new(&telegram, &bell));
+                    if let Some(mut onboarding) = Onboarding::new(&telegram, &bell) {
+                        if let Some(url) = webhook_url(destination) {
+                            let inbox = onboarding.with_webhook(url);
+                            inboxes.insert(destination.name.clone(), inbox);
+                        }
+                        onboardings.push(onboarding);
+                    }
                     telegram
                 }
                 Built::Webhook(webhook) => webhook,
@@ -98,6 +110,7 @@ impl App {
                 tokens,
                 password,
                 bells,
+                inboxes,
             }),
             tasks,
         ))
@@ -110,6 +123,13 @@ impl App {
             .iter()
             .position(|known| known.ct_eq(&token).into())
             .and_then(|index| self.config.sources.get(index))
+    }
+
+    /// Where the updates of a bot go, if whoever sends them is Telegram.
+    pub fn inbox(&self, destination: &str, secret: &str) -> Option<&Inbox> {
+        let inbox = self.inboxes.get(destination)?;
+        let known = hash(&inbox.secret).ct_eq(&hash(secret));
+        bool::from(known).then_some(inbox)
     }
 
     /// Whether this may see the web.
@@ -181,6 +201,13 @@ fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
         )));
     }
     Ok(hashes)
+}
+
+/// The address that `http::router` serves.
+fn webhook_url(destination: &Destination) -> Option<String> {
+    let base = destination.telegram.as_ref()?.webhook_url.as_ref()?;
+    let base = base.trim_end_matches('/');
+    Some(format!("{base}/telegram/{}", destination.name))
 }
 
 enum Built {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,6 +23,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/style.css", get(web::style))
         .route("/healthz", get(healthz))
         .route("/api/v1/events", post(events))
+        .route("/telegram/{destination}", post(telegram))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(security_headers))
         .with_state(app)
@@ -51,6 +52,29 @@ async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
             error!(source = source.name, %error, "cannot keep an event");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
+    }
+}
+
+/// What people write to a bot that has a webhook.
+async fn telegram(
+    State(app): State<Arc<App>>,
+    Path(destination): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let secret = headers
+        .get("x-telegram-bot-api-secret-token")
+        .and_then(|secret| secret.to_str().ok());
+    let Some(inbox) = secret.and_then(|secret| app.inbox(&destination, secret)) else {
+        return StatusCode::UNAUTHORIZED;
+    };
+    let Ok(update) = serde_json::from_slice(&body) else {
+        return StatusCode::UNPROCESSABLE_ENTITY;
+    };
+    // Telegram tries again if there is no room.
+    match inbox.updates.try_send(update) {
+        Ok(()) => StatusCode::OK,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 

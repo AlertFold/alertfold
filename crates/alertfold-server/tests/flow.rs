@@ -4,7 +4,7 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use alertfold::{app::App, config::Config, http, store::Store};
+use alertfold::{app::App, channels::telegram::onboarding, config::Config, http, store::Store};
 use alertfold_sdk::{Client, Details, Event, Nature, Severity};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
@@ -269,4 +269,74 @@ async fn a_token_only_does_what_it_may() {
     // Another kind of source's token does not read this format.
     let error = send(GATUS_TOKEN, Nature::Task).await.unwrap_err();
     assert!(error.contains("422"), "{error}");
+}
+
+#[tokio::test]
+async fn a_bot_with_a_webhook_is_linked_through_it() {
+    let telegram = MockServer::start().await;
+    let result = json!({"username": "the_bot", "message_id": 1, "message_thread_id": 1});
+    Mock::given(path_regex(".*"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result})),
+        )
+        .mount(&telegram)
+        .await;
+    let token = TempFile::new("webhook-bot", "1:bot");
+    let config = Config::parse(&format!(
+        r#"
+        [web]
+        no_password = true
+        [[destinations]]
+        name = "ops"
+        [destinations.telegram]
+        token = {{ file = '{}' }}
+        webhook_url = "https://alerts.example/"
+        create_topics = false
+        api_url = "{}"
+        "#,
+        token.0.display(),
+        telegram.uri(),
+    ))
+    .unwrap();
+    let (_stop, stopped) = watch::channel(false);
+    let store = Store::in_memory().unwrap();
+    let (app, _tasks) = App::start(config, store.clone(), &stopped).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
+
+    let started = calls(&telegram, 2).await;
+    assert_eq!(started[1].0, "setWebhook");
+    assert_eq!(started[1].1["url"], "https://alerts.example/telegram/ops");
+    let secret = started[1].1["secret_token"].as_str().unwrap();
+    let link = loop {
+        if let Some(link) = onboarding::link(&store, "ops").await.unwrap() {
+            break link;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let code = link.split_once("start=").unwrap().1;
+    let update = json!({"update_id": 1, "message": {
+        "chat": {"id": 5, "type": "private"}, "text": format!("/start {code}"),
+    }});
+    let post = async |destination: &str, secret: &str| {
+        let request =
+            reqwest::Client::new().post(format!("http://{address}/telegram/{destination}"));
+        let request = request.header("X-Telegram-Bot-Api-Secret-Token", secret);
+        request
+            .json(&update)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(post("ops", "wrong").await, 401);
+    assert_eq!(post("other", secret).await, 401);
+    assert_eq!(post("ops", secret).await, 200);
+    let welcome = &calls(&telegram, 3).await[2];
+    assert_eq!(
+        (welcome.0.as_str(), &welcome.1["chat_id"]),
+        ("sendMessage", &json!(5))
+    );
 }

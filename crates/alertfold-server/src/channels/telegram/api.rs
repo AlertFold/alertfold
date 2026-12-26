@@ -2,10 +2,15 @@
 
 use std::time::Duration;
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::Sha256;
 
 use crate::{channels::ChannelError, config::Secret};
+
+/// The only updates that are of use here.
+const UPDATES: [&str; 2] = ["message", "callback_query"];
 
 pub struct Bot {
     http: reqwest::Client,
@@ -51,10 +56,10 @@ impl Bot {
 
     /// What happened since `offset`, waiting for something to happen.
     pub async fn updates(&self, offset: i64, wait: Duration) -> Result<Vec<Value>, Refusal> {
-        let body = serde_json::json!({
+        let body = json!({
             "offset": offset,
             "timeout": wait.as_secs(),
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": UPDATES,
         });
         match self
             .request("getUpdates", &body, wait + Duration::from_secs(10))
@@ -63,6 +68,27 @@ impl Bot {
             Value::Array(updates) => Ok(updates),
             _ => Err(ChannelError::Failed("Telegram sent no list of updates".to_owned()).into()),
         }
+    }
+
+    /// Has Telegram send the updates to an address, which ends `updates`.
+    pub async fn set_webhook(&self, url: &str) -> Result<(), Refusal> {
+        let body = json!({
+            "url": url,
+            "secret_token": self.webhook_secret(),
+            "allowed_updates": UPDATES,
+        });
+        self.call("setWebhook", &body).await.map(|_| ())
+    }
+
+    /// What Telegram adds to each update to show that it is Telegram. Comes
+    /// from the token, so there is no other secret to configure.
+    pub fn webhook_secret(&self) -> String {
+        #[expect(clippy::expect_used, reason = "HMAC takes a key of any length")]
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(self.token.expose().as_bytes()).expect("any length");
+        mac.update(b"alertfold telegram webhook");
+        let bytes = mac.finalize().into_bytes();
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     async fn request(

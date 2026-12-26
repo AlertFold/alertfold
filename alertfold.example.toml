@@ -47,6 +47,10 @@ token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
 # alerts yourself and one for a group. The first chat that uses one is linked.
 # With a chat_id it goes there, and nothing reads the bot's messages.
 # chat_id = -1001234567890
+# To have Telegram send what people write to the bot, instead of asking for it.
+# The public address of Alertfold, on port 443, 80, 88 or 8443; the path is
+# /telegram/NAME. Not with a chat_id.
+# webhook_url = "https://alerts.example.com"
 # One topic per nature. A private chat needs nothing. A group needs Topics
 # turned on, and the bot as an administrator that can manage them. Until then
 # all goes to General.

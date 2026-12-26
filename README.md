@@ -59,6 +59,10 @@ one. Alerts that arrive before there is a chat wait for it.
 Use a bot only for Alertfold: Telegram gives each message to one reader. For a
 bot that something else already reads, write the `chat_id` in the configuration.
 
+Alertfold asks Telegram for what people write to the bot, so it can run where
+nobody can reach it. If it has a public address, `webhook_url` has Telegram send
+it there instead. Only `/telegram/` needs to be public.
+
 ## Connect your tools
 
 [docs/sources.md](docs/sources.md) has the configuration for each one. For
