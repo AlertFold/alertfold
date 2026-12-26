@@ -55,6 +55,13 @@ Say what an alert is with a label in its rule:
 Without a `nature` label it is the `nature` of the source, if it has one, and
 otherwise an outage if it is critical and degradation if not.
 
+Some rules find something that happened, such as a login, and not a problem that
+lasts. Their end only means that time passed. With the label `once: "true"` they
+are a notice, which is never resolved, and the next time is a new one.
+
+The link to Prometheus is only there if it opens from outside: start it with
+`--web.external-url=https://prometheus.example.com`.
+
 ## Gatus (`kind = "gatus"`)
 
 ```yaml
