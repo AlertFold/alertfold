@@ -23,6 +23,8 @@ pub struct Worker {
     pub store: Store,
     pub destination: String,
     pub channel: Arc<dyn Channel>,
+    /// The address of the page.
+    pub page: Option<String>,
     /// Rung when there may be something new.
     pub bell: Arc<Notify>,
 }
@@ -98,12 +100,14 @@ impl Worker {
     /// Returns the messages there are now about the incident.
     async fn deliver(&self, pending: &Pending) -> Result<Vec<String>, ChannelError> {
         let mut refs = Vec::new();
+        let mut incident = pending.incident.clone();
+        incident.link_to_page(self.page.as_deref());
         match plan(pending, self.channel.can_edit()) {
             Plan::Nothing => return Ok(pending.refs.clone()),
             Plan::Send => refs.clone_from(&pending.refs),
             Plan::Edit => {
                 for message in &pending.refs {
-                    match self.channel.edit(message, &pending.incident).await {
+                    match self.channel.edit(message, &incident).await {
                         Ok(()) => refs.push(message.clone()),
                         Err(ChannelError::Gone) => {}
                         Err(error) => return Err(error),
@@ -114,7 +118,7 @@ impl Worker {
                 }
             }
         }
-        refs.push(self.channel.send(&pending.incident).await?);
+        refs.push(self.channel.send(&incident).await?);
         Ok(refs)
     }
 }
@@ -199,6 +203,7 @@ mod tests {
             store: Store::in_memory().unwrap(),
             destination: "ops".into(),
             channel: Arc::new(fake.clone()),
+            page: None,
             bell: Arc::default(),
         }
     }

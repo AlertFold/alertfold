@@ -75,6 +75,7 @@ async fn start(test: &str, webhook_status: u16) -> Running {
     let config = Config::parse(&format!(
         r#"
         [web]
+        url = "https://alerts.example.com/"
         password = {{ file = '{web}' }}
         [[sources]]
         name = "script"
@@ -186,8 +187,16 @@ async fn a_problem_is_one_message_that_ends_resolved() {
             .contains("Resolved after")
     );
 
+    // Both take whoever reads them to the alert in the page.
+    let link = "https://alerts.example.com/#alert-1";
+    for message in [&before[1], &after[2]] {
+        assert!(message.1["text"].as_str().unwrap().contains(link));
+    }
+    assert!(running.page().await.contains("id=\"alert-1\""));
+
     // It cannot edit, so it gets the end as another request.
     let hook = calls(&running.webhook, 2).await;
+    assert_eq!(hook[1].1["links"][0]["url"], link);
     assert_eq!(hook[1].1["status"], "resolved");
     assert_eq!(hook[1].1["count"], 2);
 }

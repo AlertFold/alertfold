@@ -45,6 +45,16 @@ pub struct Incident {
 }
 
 impl Incident {
+    /// Adds the link to it in the page, if it is known where that is.
+    pub fn link_to_page(&mut self, page: Option<&str>) {
+        if let Some(page) = page {
+            self.links.push(Link {
+                title: "Alertfold".to_owned(),
+                url: format!("{}/#alert-{}", page.trim_end_matches('/'), self.id),
+            });
+        }
+    }
+
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
         self.resolved_at

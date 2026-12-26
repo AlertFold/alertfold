@@ -1,5 +1,5 @@
 {%- macro card(row) -%}
-<li class="card {{ row.tone }}">
+<li class="card {{ row.tone }}" id="alert-{{ row.incident.id }}">
   <div class="head">
     <strong>{{ row.incident.title }}</strong>
     <time title="{{ row.exact }}">{{ row.when }}</time>

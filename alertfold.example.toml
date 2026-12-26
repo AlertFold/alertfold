@@ -7,6 +7,8 @@ database = "alertfold.db"
 retention_days = 90
 
 [web]
+# Where you open the page. With it, each message links to its alert there.
+# url = "https://alerts.example.com"
 # Or no_password = true, if something else protects it: see "Hardening" in the
 # README.
 username = "admin"

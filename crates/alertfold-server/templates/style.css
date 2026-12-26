@@ -133,3 +133,4 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 .problem:empty { display: none; }
 #config { font: .85rem/1.5 ui-monospace, monospace; }
 .only { display: block; margin: .5rem 0; }
+.card:target { outline: 2px solid var(--info); }

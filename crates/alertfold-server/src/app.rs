@@ -88,6 +88,7 @@ impl App {
                 store,
                 destination,
                 channel,
+                page: config.web.url.clone(),
                 bell,
             });
         }

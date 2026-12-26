@@ -29,6 +29,8 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Web {
+    /// Where people open the page. With it, each message links to its alert.
+    pub url: Option<String>,
     #[serde(default = "default_username")]
     pub username: String,
     pub password: Option<SecretRef>,
@@ -173,6 +175,11 @@ impl Config {
         if self.web.password.is_some() == self.web.no_password {
             return Err("[web] needs either `password` or `no_password = true`".to_owned());
         }
+        if let Some(url) = &self.web.url
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Err("[web] `url` has to start with https:// or http://".to_owned());
+        }
         let sources = names("source", self.sources.iter().map(|s| &s.name))?;
         let destinations = names("destination", self.destinations.iter().map(|d| &d.name))?;
 
@@ -314,6 +321,10 @@ mod tests {
                 "needs either",
             ),
             (&format!("{open}typo = 1\n"), "unknown field"),
+            (
+                &format!("{open}url = \"a.example\"\n"),
+                "https:// or http://",
+            ),
             (
                 &format!("{open}[[destinations]]\nname = \"a\"\n"),
                 "exactly one",

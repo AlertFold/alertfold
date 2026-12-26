@@ -206,6 +206,14 @@ async fn prepare(
             }
         },
     };
+    incident.link_to_page(app.config.web.url.as_deref());
+    if incident.links.is_empty() && given.incident.is_none() {
+        // To see what links look like.
+        incident.links.push(Link {
+            title: "Example link".to_owned(),
+            url: "https://example.com".to_owned(),
+        });
+    }
     incident.status = given.status;
     incident.resolved_at = match given.status {
         Status::Resolved => incident.resolved_at.or(Some(Timestamp::now())),
@@ -249,10 +257,7 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         summary: summary.to_owned(),
         service: Some(service.to_owned()),
         labels: [("team".to_owned(), "platform".to_owned())].into(),
-        links: vec![Link {
-            title: "Dashboard".to_owned(),
-            url: "https://example.com/dashboard".to_owned(),
-        }],
+        links: Vec::new(),
         count: 3,
         first_seen,
         last_seen: now,
