@@ -4,7 +4,7 @@
 use alertfold_sdk::{Details, Event, Nature, Severity};
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, name_and_tag};
 
 #[derive(Deserialize)]
 struct Payload {
@@ -61,21 +61,6 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         }
     }
     Ok(vec![Event::Notice(details.clamp())])
-}
-
-/// "docker.io/library/nginx:1.30" is "nginx" and "1.30".
-fn name_and_tag(image: &str) -> (&str, &str) {
-    let (name, tag) = match image.rsplit_once(':') {
-        // The colon of a port: registry:5000/name.
-        Some((_, tag)) if tag.contains('/') => (image, ""),
-        Some(both) => both,
-        None => (image, ""),
-    };
-    let name = match name.split_once('/') {
-        Some((registry, path)) if registry.contains(['.', ':']) || registry == "localhost" => path,
-        _ => name,
-    };
-    (name.strip_prefix("library/").unwrap_or(name), tag)
 }
 
 /// Whether a tag is always the same version, such as v1.2.3 or 1.2.3-alpine, and

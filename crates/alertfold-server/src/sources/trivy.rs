@@ -1,0 +1,381 @@
+//! Reports of Trivy: the vulnerabilities of a container image, and which of them
+//! go away with an update.
+
+use std::{cmp::Reverse, collections::BTreeMap};
+
+use alertfold_sdk::{Details, Event, Nature, Severity};
+use serde::Deserialize;
+
+use super::{SourceError, name_and_tag};
+
+/// How many vulnerabilities a message names.
+const NAMED: usize = 10;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Payload {
+    /// What runs, next to what could run instead. Without an update there is
+    /// nothing to do about it.
+    Compared {
+        current: Report,
+        update: Option<Report>,
+    },
+    Alone(Report),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Report {
+    artifact_name: String,
+    /// Not there when nothing was found.
+    #[serde(default)]
+    results: Option<Vec<Found>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Found {
+    #[serde(default)]
+    vulnerabilities: Option<Vec<Vulnerability>>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Vulnerability {
+    #[serde(rename = "VulnerabilityID")]
+    id: String,
+    #[serde(default)]
+    pkg_name: String,
+    #[serde(default)]
+    fixed_version: String,
+    #[serde(default)]
+    severity: Level,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "PrimaryURL")]
+    url: String,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Level {
+    #[default]
+    Unknown,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Level {
+    const WORST_FIRST: [(Self, &str); 5] = [
+        (Self::Critical, "critical"),
+        (Self::High, "high"),
+        (Self::Medium, "medium"),
+        (Self::Low, "low"),
+        (Self::Unknown, "unknown"),
+    ];
+
+    fn severity(self) -> Severity {
+        match self {
+            Self::Critical => Severity::Critical,
+            Self::High => Severity::Warning,
+            _ => Severity::Info,
+        }
+    }
+}
+
+impl Report {
+    /// Each one once, though several packages may have it, the worst first.
+    fn vulnerabilities(&self) -> Vec<Vulnerability> {
+        let mut unique = BTreeMap::<&str, Vulnerability>::new();
+        for found in self
+            .results
+            .iter()
+            .flatten()
+            .filter_map(|found| found.vulnerabilities.as_ref())
+            .flatten()
+        {
+            unique
+                .entry(&found.id)
+                .and_modify(|known| {
+                    known.severity = known.severity.max(found.severity);
+                    // It is only gone when every package has it fixed.
+                    if found.fixed_version.is_empty() {
+                        known.fixed_version.clear();
+                    }
+                })
+                .or_insert_with(|| found.clone());
+        }
+        let mut all: Vec<_> = unique.into_values().collect();
+        all.sort_by_key(|vulnerability| Reverse(vulnerability.severity));
+        all
+    }
+}
+
+/// Two problems for each image: what can be fixed now, and what cannot. The
+/// second one is only information, so that a route can leave it out.
+pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
+    let nature = default.unwrap_or(Nature::Vulnerability);
+    // An untagged enum does not say what is wrong.
+    let payload = serde_json::from_slice(body).map_err(|error| {
+        if error.is_data() {
+            SourceError::Malformed("not a JSON report of Trivy".to_owned())
+        } else {
+            error.into()
+        }
+    })?;
+    let (current, update) = match payload {
+        Payload::Compared { current, update } => (current, Some(update)),
+        Payload::Alone(report) => (report, None),
+    };
+    let image = current.artifact_name.split('@').next().unwrap_or_default();
+    let (name, tag) = name_and_tag(image);
+    let what = format!("{name} {tag}");
+    let what = what.trim_end();
+    // The same image in another version is the same problem.
+    let key = image
+        .strip_suffix(tag)
+        .unwrap_or(image)
+        .trim_end_matches(':');
+
+    let left: Option<Vec<_>> = update
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(Report::vulnerabilities);
+    let (fixed, known): (Vec<_>, Vec<_>) =
+        current
+            .vulnerabilities()
+            .into_iter()
+            .partition(|found| match (&update, &left) {
+                (None, _) => !found.fixed_version.is_empty(),
+                (Some(_), Some(left)) => left.iter().all(|other| other.id != found.id),
+                (Some(_), None) => false,
+            });
+
+    let newer = update.flatten().map(|update| {
+        let image = update.artifact_name.split('@').next().unwrap_or_default();
+        name_and_tag(image).1.to_owned()
+    });
+    let title = match &newer {
+        None => format!("{what}: {} with a fix", count(&fixed)),
+        Some(newer) if newer == tag => format!("{what} was rebuilt and fixes {}", count(&fixed)),
+        Some(newer) => format!("{what}: {newer} fixes {}", count(&fixed)),
+    };
+    let severity = fixed
+        .first()
+        .map_or(Severity::Info, |worst| worst.severity.severity());
+    let without = format!("{what}: {} without a fix yet", count(&known));
+    Ok(vec![
+        event(key.to_owned(), nature, severity, title, image, &fixed),
+        event(
+            format!("{key}#known"),
+            nature,
+            Severity::Info,
+            without,
+            image,
+            &known,
+        ),
+    ])
+}
+
+fn event(
+    key: String,
+    nature: Nature,
+    severity: Severity,
+    title: String,
+    image: &str,
+    vulnerabilities: &[Vulnerability],
+) -> Event {
+    if vulnerabilities.is_empty() {
+        return Event::resolved(key);
+    }
+    let mut lines: Vec<_> = vulnerabilities
+        .iter()
+        .take(NAMED)
+        .map(|found| {
+            let about = if found.title.is_empty() {
+                &found.pkg_name
+            } else {
+                &found.title
+            };
+            format!("{} {about}", found.id).trim_end().to_owned()
+        })
+        .collect();
+    if let Some(more @ 1..) = vulnerabilities.len().checked_sub(NAMED) {
+        lines.push(format!("and {more} more"));
+    }
+    let mut details = Details::new(key, nature, severity, title)
+        .summary(lines.join("\n"))
+        .service(image);
+    for found in vulnerabilities.iter().take(3) {
+        details = details.link(&found.id, &found.url);
+    }
+    Event::Firing(details.clamp())
+}
+
+/// "2 critical and 5 high vulnerabilities".
+fn count(vulnerabilities: &[Vulnerability]) -> String {
+    let counts: Vec<_> = Level::WORST_FIRST
+        .into_iter()
+        .filter_map(|(level, name)| {
+            let count = vulnerabilities
+                .iter()
+                .filter(|found| found.severity == level)
+                .count();
+            (count > 0).then(|| format!("{count} {name}"))
+        })
+        .collect();
+    let noun = if vulnerabilities.len() == 1 {
+        "vulnerability"
+    } else {
+        "vulnerabilities"
+    };
+    match counts.split_last() {
+        Some((last, [])) => format!("{last} {noun}"),
+        Some((last, rest)) => format!("{} and {last} {noun}", rest.join(", ")),
+        None => format!("0 {noun}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// (id, severity, version with the fix)
+    fn report(image: &str, found: &[(&str, &str, &str)]) -> Value {
+        let found: Vec<_> = found
+            .iter()
+            .map(|(id, severity, fixed)| {
+                json!({"VulnerabilityID": id, "PkgName": "lib", "Severity": severity,
+                       "FixedVersion": fixed, "Title": "lib: overflow",
+                       "PrimaryURL": format!("https://example.com/{id}")})
+            })
+            .collect();
+        json!({"SchemaVersion": 2, "ArtifactName": image, "ArtifactType": "container_image",
+               "Results": [{"Target": "os"}, {"Target": "app", "Vulnerabilities": found}]})
+    }
+
+    fn told(body: &Value) -> [Event; 2] {
+        parse(body.to_string().as_bytes(), None)
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+
+    fn firing(event: &Event) -> &Details {
+        let Event::Firing(details) = event else {
+            panic!("{event:?}")
+        };
+        details
+    }
+
+    #[test]
+    fn tells_what_an_update_fixes() {
+        let current = report(
+            "n8nio/n8n:3.7.5@sha256:abc",
+            &[
+                ("CVE-1", "HIGH", "2"),
+                ("CVE-2", "CRITICAL", ""),
+                ("CVE-3", "HIGH", "2"),
+            ],
+        );
+        // The library of CVE-3 has a fix, but the update does not have it.
+        let update = report(
+            "n8nio/n8n:3.8.2",
+            &[("CVE-3", "HIGH", "2"), ("CVE-4", "HIGH", "")],
+        );
+        let [fixed, known] = told(&json!({"current": current, "update": update}));
+        let fixed = firing(&fixed);
+        assert_eq!(
+            fixed.title,
+            "n8nio/n8n 3.7.5: 3.8.2 fixes 1 critical and 1 high vulnerabilities"
+        );
+        assert_eq!(fixed.summary, "CVE-2 lib: overflow\nCVE-1 lib: overflow");
+        assert_eq!(
+            (fixed.key.as_str(), fixed.severity),
+            ("n8nio/n8n", Severity::Critical)
+        );
+        assert_eq!(fixed.nature, Nature::Vulnerability);
+        assert_eq!(fixed.links.len(), 2);
+        let known = firing(&known);
+        assert_eq!(
+            known.title,
+            "n8nio/n8n 3.7.5: 1 high vulnerability without a fix yet"
+        );
+        assert_eq!(
+            (known.key.as_str(), known.severity),
+            ("n8nio/n8n#known", Severity::Info)
+        );
+    }
+
+    #[test]
+    fn an_update_that_fixes_nothing_is_not_an_alert() {
+        let image = report("reg:5000/a:1.0.0", &[("CVE-1", "CRITICAL", "2")]);
+        for update in [image.clone(), Value::Null] {
+            let [fixed, known] = told(&json!({"current": image, "update": update}));
+            assert_eq!(fixed, Event::resolved("reg:5000/a"));
+            assert_eq!(firing(&known).severity, Severity::Info);
+        }
+    }
+
+    #[test]
+    fn it_ends_with_the_update() {
+        let [fixed, known] = told(&json!({"ArtifactName": "nginx:1.30.9"}));
+        assert_eq!(fixed, Event::resolved("nginx"));
+        assert_eq!(known, Event::resolved("nginx#known"));
+    }
+
+    #[test]
+    fn a_report_alone_goes_by_the_fixed_version() {
+        let [fixed, known] = told(&report(
+            "nginx:1.30.9",
+            &[("CVE-1", "HIGH", "2"), ("CVE-2", "LOW", "")],
+        ));
+        assert_eq!(
+            firing(&fixed).title,
+            "nginx 1.30.9: 1 high vulnerability with a fix"
+        );
+        assert_eq!(firing(&fixed).severity, Severity::Warning);
+        assert_eq!(
+            firing(&known).title,
+            "nginx 1.30.9: 1 low vulnerability without a fix yet"
+        );
+    }
+
+    #[test]
+    fn says_when_it_is_a_rebuild() {
+        let current = report("nginx:1.30.9", &[("CVE-1", "HIGH", "2")]);
+        let update = report("nginx:1.30.9@sha256:new", &[]);
+        let [fixed, _] = told(&json!({"current": current, "update": update}));
+        assert_eq!(
+            firing(&fixed).title,
+            "nginx 1.30.9 was rebuilt and fixes 1 high vulnerability"
+        );
+    }
+
+    #[test]
+    fn counts_each_one_once_and_names_the_first() {
+        let found: Vec<_> = (0..12).map(|n| format!("CVE-{n}")).collect();
+        let mut all: Vec<_> = found.iter().map(|id| (id.as_str(), "HIGH", "2")).collect();
+        all.extend(all.clone());
+        let [fixed, _] = told(&report("a:1.0.0", &all));
+        let fixed = firing(&fixed);
+        assert_eq!(fixed.title, "a 1.0.0: 12 high vulnerabilities with a fix");
+        assert!(fixed.summary.ends_with("\nand 2 more"), "{}", fixed.summary);
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_report() {
+        for body in ["{}", "[]", r#"{"current": {}}"#] {
+            assert_eq!(
+                parse(body.as_bytes(), None),
+                Err(SourceError::Malformed(
+                    "not a JSON report of Trivy".to_owned()
+                ))
+            );
+        }
+    }
+}
