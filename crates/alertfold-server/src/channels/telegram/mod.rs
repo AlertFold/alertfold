@@ -3,24 +3,28 @@
 
 mod api;
 pub mod onboarding;
+pub mod template;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 
 use alertfold_sdk::{Nature, Severity};
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::{Value, json};
 use tracing::warn;
 
-use self::api::{Bot, Refusal};
+use self::{
+    api::{Bot, Refusal},
+    template::Template,
+};
 use super::{Channel, ChannelError};
 use crate::{
     config::{Secret, TelegramConfig},
-    incident::{Incident, Status},
+    incident::Incident,
     store::{Store, StoreError},
 };
-
-/// Telegram takes 4096, counted after reading the HTML.
-const MAX_SUMMARY: usize = 2_500;
 
 pub struct Telegram {
     bot: Bot,
@@ -30,6 +34,10 @@ pub struct Telegram {
     create_topics: bool,
     topics: BTreeMap<Nature, i64>,
     sound_from: Severity,
+    template: Option<Template>,
+    templates: BTreeMap<Nature, Template>,
+    /// Why the last message about a nature could not use its template.
+    problems: Mutex<BTreeMap<Nature, String>>,
     store: Store,
     destination: String,
 }
@@ -58,6 +66,9 @@ impl Telegram {
             create_topics: config.create_topics,
             topics: config.topics.clone(),
             sound_from: config.sound_from,
+            template: config.template.clone(),
+            templates: config.templates.clone(),
+            problems: Mutex::default(),
             store,
             destination,
         }
@@ -146,11 +157,90 @@ impl Telegram {
         }
     }
 
-    async fn try_send(&self, chat: i64, incident: &Incident) -> Result<String, Refusal> {
+    /// The template of the configuration for a nature.
+    fn own_template(&self, nature: Nature) -> Option<&Template> {
+        self.templates.get(&nature).or(self.template.as_ref())
+    }
+
+    fn message(&self, incident: &Incident) -> Message {
+        let Some(template) = self.own_template(incident.nature) else {
+            return Message::standard(incident);
+        };
+        match template.render(incident) {
+            Ok(text) => Message { text, own: true },
+            Err(why) => {
+                self.blame(incident.nature, Some(why));
+                Message::standard(incident)
+            }
+        }
+    }
+
+    /// Writes down what is wrong with the template of a nature, if anything.
+    fn blame(&self, nature: Nature, why: Option<String>) {
+        let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
+        match why {
+            Some(why) => {
+                warn!(destination = self.destination, %nature, "cannot use the template: {why}");
+                problems.insert(nature, why);
+            }
+            None => {
+                problems.remove(&nature);
+            }
+        }
+    }
+
+    /// Sends or edits a message. One that Telegram does not understand because
+    /// of its template goes with the standard one: no alert is lost to a typo.
+    async fn say(
+        &self,
+        call: &str,
+        body: &mut Value,
+        incident: &Incident,
+        message: &Message,
+    ) -> Result<Value, Refusal> {
+        body["text"] = message.text.as_str().into();
+        match self.bot.call(call, body).await {
+            Err(Refusal::Said(why)) if message.own && is_about_the_text(&why) => {
+                self.blame(incident.nature, Some(why));
+                body["text"] = template::standard(incident).into();
+                self.bot.call(call, body).await
+            }
+            result => {
+                if message.own && result.is_ok() {
+                    self.blame(incident.nature, None);
+                }
+                result
+            }
+        }
+    }
+
+    async fn deliver(
+        &self,
+        incident: &Incident,
+        message: &Message,
+    ) -> Result<String, ChannelError> {
+        let chat = self
+            .chat()
+            .await?
+            .ok_or_else(|| ChannelError::Failed("it is not linked to a chat yet".to_owned()))?;
+        match self.try_send(chat, incident, message).await {
+            Err(Refusal::Moved(to)) => {
+                self.moved(chat, to).await?;
+                Ok(self.try_send(to, incident, message).await?)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    async fn try_send(
+        &self,
+        chat: i64,
+        incident: &Incident,
+        message: &Message,
+    ) -> Result<String, Refusal> {
         let topic = self.topic(chat, incident.nature).await?;
         let mut body = json!({
             "chat_id": chat,
-            "text": text(incident),
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": true},
             "disable_notification": incident.severity < self.sound_from,
@@ -158,7 +248,7 @@ impl Telegram {
         if let Some(topic) = topic {
             body["message_thread_id"] = topic.into();
         }
-        let result = match self.bot.call("sendMessage", &body).await {
+        let result = match self.say("sendMessage", &mut body, incident, message).await {
             // Somebody deleted the topic. The next message creates it again.
             Err(Refusal::Said(why)) if topic.is_some() && no_topic(&why) => {
                 warn!(destination = self.destination, nature = %incident.nature, "{why}");
@@ -166,7 +256,8 @@ impl Telegram {
                     .await?;
                 body.as_object_mut()
                     .map(|body| body.remove("message_thread_id"));
-                self.bot.call("sendMessage", &body).await?
+                self.say("sendMessage", &mut body, incident, message)
+                    .await?
             }
             result => result?,
         };
@@ -184,17 +275,7 @@ impl Channel for Telegram {
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        let chat = self
-            .chat()
-            .await?
-            .ok_or_else(|| ChannelError::Failed("it is not linked to a chat yet".to_owned()))?;
-        match self.try_send(chat, incident).await {
-            Err(Refusal::Moved(to)) => {
-                self.moved(chat, to).await?;
-                Ok(self.try_send(to, incident).await?)
-            }
-            result => Ok(result?),
-        }
+        self.deliver(incident, &self.message(incident)).await
     }
 
     async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError> {
@@ -204,14 +285,17 @@ impl Channel for Telegram {
         let Some((chat, message)) = ids else {
             return Err(ChannelError::Gone);
         };
-        let body = json!({
+        let mut body = json!({
             "chat_id": chat,
             "message_id": message,
-            "text": text(incident),
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": true},
         });
-        match self.bot.call("editMessageText", &body).await {
+        let text = self.message(incident);
+        match self
+            .say("editMessageText", &mut body, incident, &text)
+            .await
+        {
             Ok(_) => Ok(()),
             Err(Refusal::Said(why)) if why.contains("message is not modified") => Ok(()),
             Err(Refusal::Said(why))
@@ -228,6 +312,39 @@ impl Channel for Telegram {
             Err(other) => Err(other.into()),
         }
     }
+
+    fn problem(&self) -> Option<String> {
+        let problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
+        let (nature, why) = problems.first_key_value()?;
+        Some(format!("cannot use the template for {nature}: {why}"))
+    }
+}
+
+struct Message {
+    text: String,
+    /// Made with a template of the configuration.
+    own: bool,
+}
+
+impl Message {
+    fn standard(incident: &Incident) -> Self {
+        Self {
+            text: template::standard(incident),
+            own: false,
+        }
+    }
+}
+
+fn is_about_the_text(why: &str) -> bool {
+    let why = why.to_lowercase();
+    [
+        "can't parse entities",
+        "message is too long",
+        "text is empty",
+        "text must be non-empty",
+    ]
+    .iter()
+    .any(|known| why.contains(known))
 }
 
 fn moved_key(chat: i64) -> String {
@@ -263,58 +380,6 @@ fn topic_look(nature: Nature) -> (&'static str, &'static str) {
     }
 }
 
-fn text(incident: &Incident) -> String {
-    let icon = match (incident.status, incident.severity) {
-        (Status::Resolved, _) => "✅",
-        (_, Severity::Critical) => "🔴",
-        (_, Severity::Warning) => "🟠",
-        (_, Severity::Info) => "🔵",
-    };
-    let mut text = format!("{icon} <b>{}</b>", escape(&incident.title));
-    if let Some(duration) = incident.duration() {
-        text += &format!("\nResolved after {duration}");
-    }
-    let mut summary = incident.summary.trim().to_owned();
-    if let Some((end, _)) = summary.char_indices().nth(MAX_SUMMARY) {
-        summary.truncate(end);
-        summary.push('…');
-    }
-    if !summary.is_empty() {
-        text += &format!("\n{}", escape(&summary));
-    }
-    let origin: Vec<_> = incident
-        .service
-        .iter()
-        .chain([&incident.source])
-        .map(|part| escape(part))
-        .collect();
-    text += &format!("\n<i>{}</i>", origin.join(" · "));
-
-    let links: Vec<_> = incident
-        .links
-        .iter()
-        .map(|link| {
-            format!(
-                "<a href=\"{}\">{}</a>",
-                escape(&link.url),
-                escape(&link.title)
-            )
-        })
-        .collect();
-    // Links can be long, and what they add is little: they go if they do not fit.
-    if !links.is_empty() && links.iter().map(String::len).sum::<usize>() < 4_000 {
-        text += &format!("\n{}", links.join(" · "));
-    }
-    text
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -328,6 +393,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::incident::Status;
 
     const TOKEN: &str = "123:very-secret";
 
@@ -393,22 +459,49 @@ mod tests {
         json!({"ok": false, "error_code": 400, "description": description})
     }
 
-    #[test]
-    fn the_text_is_escaped() {
-        assert_eq!(
-            text(&incident()),
-            "🔴 <b>Web &lt;1&gt; is failing</b>\na &amp; b\n<i>web · gatus</i>\n\
-             <a href=\"https://example.com/?a=1&amp;b=2\">Go</a>"
+    #[tokio::test]
+    async fn each_nature_can_have_its_template() {
+        let server = MockServer::start().await;
+        for text in ["general", "for tasks"] {
+            answer(
+                &server,
+                "sendMessage",
+                json!({"text": text}),
+                200,
+                sent(1),
+                1,
+            )
+            .await;
+        }
+        let telegram = telegram(
+            &server.uri(),
+            "create_topics = false\ntemplate = \"general\"\ntemplates.task = \"for tasks\"",
         );
+        for nature in [Nature::Outage, Nature::Task] {
+            let incident = Incident {
+                nature,
+                ..incident()
+            };
+            telegram.send(&incident).await.unwrap();
+        }
     }
 
-    #[test]
-    fn a_long_summary_fits() {
-        let long = Incident {
-            summary: "é".repeat(8_000),
-            ..incident()
-        };
-        assert!(text(&long).chars().count() < 4_096);
+    #[tokio::test]
+    async fn a_bad_template_does_not_lose_the_alert() {
+        // Refused by Telegram, or before asking it.
+        for (template, refusals) in [("{{ title }}", 1), ("{{ title / 2 }}", 0)] {
+            let server = MockServer::start().await;
+            if refusals > 0 {
+                let no = refused("Bad Request: can't parse entities: whatever");
+                answer(&server, "sendMessage", json!({}), 400, no, refusals).await;
+            }
+            let body = json!({"text": template::standard(&incident())});
+            answer(&server, "sendMessage", body, 200, sent(1), 1).await;
+            let extra = format!("create_topics = false\ntemplate = \"{template}\"");
+            let telegram = telegram(&server.uri(), &extra);
+            telegram.send(&incident()).await.unwrap();
+            assert!(telegram.problem().unwrap().contains("outage"));
+        }
     }
 
     #[tokio::test]

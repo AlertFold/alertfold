@@ -131,7 +131,7 @@ async fn page(app: &App, nature: Option<Nature>) -> Result<Page, StoreError> {
         });
     }
     let mut destinations = Vec::new();
-    for destination in &app.config.destinations {
+    for (destination, channel) in app.config.destinations.iter().zip(&app.channels) {
         let health = app.store.health(&destination.name).await?;
         let links = if app.config.web.no_password {
             None
@@ -141,7 +141,7 @@ async fn page(app: &App, nature: Option<Nature>) -> Result<Page, StoreError> {
         destinations.push(DestinationRow {
             name: destination.name.clone(),
             waiting: health.waiting,
-            error: health.last_error,
+            error: health.last_error.or_else(|| channel.problem()),
             links,
         });
     }

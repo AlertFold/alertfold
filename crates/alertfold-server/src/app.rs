@@ -36,6 +36,8 @@ pub struct App {
     tokens: Vec<Hash>,
     password: Option<Hash>,
     bells: Vec<Arc<Notify>>,
+    /// One per destination, in the same order.
+    pub channels: Vec<Arc<dyn Channel>>,
     /// By the name in the address, for the bots that have a webhook.
     inboxes: HashMap<String, Inbox>,
 }
@@ -93,6 +95,11 @@ impl App {
             .map(|worker| Arc::clone(&worker.bell))
             .collect();
 
+        let channels = workers
+            .iter()
+            .map(|worker| Arc::clone(&worker.channel))
+            .collect();
+
         let mut tasks = JoinSet::new();
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
@@ -108,6 +115,7 @@ impl App {
                 tokens,
                 password,
                 bells,
+                channels,
                 inboxes,
             }),
             tasks,

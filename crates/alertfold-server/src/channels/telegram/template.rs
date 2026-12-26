@@ -1,0 +1,380 @@
+//! What a message says. Anybody can write their own, so nothing that is wrong
+//! with one may stop an alert: see `Telegram::say`.
+
+use std::fmt;
+
+use alertfold_sdk::{Link, Severity};
+use minijinja::{
+    AutoEscape, Environment, Error, ErrorKind, Output, State, UndefinedBehavior, Value,
+    value::Serde,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::incident::{Incident, Status};
+
+/// The one there is without any in the configuration, and what the playground
+/// starts with.
+pub const STANDARD: &str = r#"{{ icon }} <b>{{ title }}</b>
+{%- if duration %}
+Resolved after {{ duration }}
+{%- endif %}
+{%- if summary %}
+{{ summary }}
+{%- endif %}
+<i>{% if service %}{{ service }} · {% endif %}{{ source }}</i>
+{%- if links %}
+{% for link in links %}{% if not loop.first %} · {% endif %}<a href="{{ link.url }}">{{ link.title }}</a>{% endfor %}
+{%- endif %}"#;
+
+/// Telegram counts after reading the HTML, in UTF-16.
+const MAX_MESSAGE: usize = 4_096;
+/// Leaves room for the rest.
+const MAX_SUMMARY: usize = 2_500;
+const MAX_LINKS: usize = 4_000;
+/// Steps, so that no template can go on for ever.
+const FUEL: u64 = 20_000;
+const NAME: &str = "message";
+
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Template(Environment<'static>);
+
+impl fmt::Debug for Template {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Template(..)")
+    }
+}
+
+/// What a template can use.
+#[derive(Serialize)]
+struct Variables<'a> {
+    #[serde(flatten)]
+    incident: &'a Incident,
+    icon: &'static str,
+    /// How long it lasted, once resolved.
+    duration: Option<String>,
+}
+
+pub const VARIABLES: [&str; 16] = [
+    "count",
+    "duration",
+    "first_seen",
+    "icon",
+    "id",
+    "labels",
+    "last_seen",
+    "links",
+    "nature",
+    "resolved_at",
+    "service",
+    "severity",
+    "source",
+    "status",
+    "summary",
+    "title",
+];
+
+impl TryFrom<String> for Template {
+    type Error = String;
+
+    fn try_from(source: String) -> Result<Self, String> {
+        let mut environment = Environment::new();
+        environment.set_auto_escape_callback(|_| AutoEscape::Html);
+        environment.set_formatter(write);
+        // A label that an alert does not have is empty.
+        environment.set_undefined_behavior(UndefinedBehavior::Lenient);
+        environment.set_fuel(Some(FUEL));
+        environment
+            .add_template_owned(NAME, source)
+            .map_err(|error| explain(&error))?;
+        let unknown = environment
+            .get_template(NAME)
+            .map_err(|error| explain(&error))?
+            .undeclared_variables(false)
+            .into_iter()
+            .filter(|name| {
+                !VARIABLES.contains(&name.as_str())
+                    && !environment.globals().any(|(global, _)| global == name)
+            })
+            .min();
+        match unknown {
+            Some(name) => Err(format!(
+                "there is no variable called {name:?}: there are {}",
+                VARIABLES.join(", ")
+            )),
+            None => Ok(Self(environment)),
+        }
+    }
+}
+
+impl Template {
+    /// A message that Telegram should take, or what is wrong with it.
+    pub fn render(&self, incident: &Incident) -> Result<String, String> {
+        let mut short = incident.clone();
+        short.summary = shorten(incident.summary.trim());
+        // They can be long, and add little.
+        let length = |link: &Link| link.url.len() + link.title.len();
+        if short.links.iter().map(length).sum::<usize>() > MAX_LINKS {
+            short.links.clear();
+        }
+        let variables = Variables {
+            icon: icon(incident),
+            duration: incident.duration(),
+            incident: &short,
+        };
+        let text = self
+            .0
+            .get_template(NAME)
+            .and_then(|template| template.render(Value::from(Serde(&variables))))
+            .map_err(|error| explain(&error))?;
+        let text = text.trim();
+        check(text)?;
+        Ok(text.to_owned())
+    }
+}
+
+/// Never fails, whatever the incident.
+pub fn standard(incident: &Incident) -> String {
+    Template::try_from(STANDARD.to_owned())
+        .and_then(|template| template.render(incident))
+        .unwrap_or_else(|_| {
+            let title: String = incident.title.chars().take(MAX_SUMMARY).collect();
+            format!("{} <b>{}</b>", icon(incident), escape(&title))
+        })
+}
+
+fn icon(incident: &Incident) -> &'static str {
+    match (incident.status, incident.severity) {
+        (Status::Resolved, _) => "✅",
+        (_, Severity::Critical) => "🔴",
+        (_, Severity::Warning) => "🟠",
+        (_, Severity::Info) => "🔵",
+    }
+}
+
+fn shorten(summary: &str) -> String {
+    match summary.char_indices().nth(MAX_SUMMARY) {
+        Some((end, _)) => format!("{}…", &summary[..end]),
+        None => summary.to_owned(),
+    }
+}
+
+/// Writes a value of the alert, which must not be read as HTML.
+fn write(out: &mut Output<'_>, _: &mut State<'_, '_>, value: &Value) -> Result<(), Error> {
+    if value.is_none() || value.is_undefined() {
+        return Ok(());
+    }
+    let text = value.to_string();
+    let text = if value.is_safe() { text } else { escape(&text) };
+    out.write_str(&text)
+        .map_err(|_| Error::from(ErrorKind::WriteFailure))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn explain(error: &Error) -> String {
+    if error.kind() == ErrorKind::OutOfFuel {
+        return "it does too much for a message".to_owned();
+    }
+    let line = error.line().map(|line| format!("line {line}: "));
+    format!("{}{error}", line.unwrap_or_default())
+        .replace(&format!(" (in {NAME}:{})", error.line().unwrap_or(0)), "")
+}
+
+/// The HTML that Telegram reads: https://core.telegram.org/bots/api#html-style
+fn check(text: &str) -> Result<(), String> {
+    let mut open: Vec<&str> = Vec::new();
+    let mut visible = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        visible += &rest[..start];
+        let inside = &rest[start + 1..];
+        let end = inside
+            .find('>')
+            .ok_or("a < has no >: write it as &lt; if it is not a tag")?;
+        let tag = &inside[..end];
+        rest = &inside[end + 1..];
+        if let Some(name) = tag.strip_prefix('/') {
+            match open.pop() {
+                Some(last) if last == name => continue,
+                Some(last) => return Err(format!("</{name}> comes before </{last}>")),
+                None => return Err(format!("</{name}> closes nothing")),
+            }
+        }
+        let (name, attribute) = tag.split_once(' ').unwrap_or((tag, ""));
+        if !allowed(name, attribute.trim()) {
+            return Err(format!("Telegram does not take <{tag}>"));
+        }
+        open.push(name);
+    }
+    visible += rest;
+    if let Some(name) = open.pop() {
+        return Err(format!("<{name}> is not closed"));
+    }
+    let visible = ["&lt;", "&gt;", "&quot;", "&amp;"]
+        .iter()
+        .fold(visible, |text, entity| text.replace(entity, "&"));
+    if visible.trim().is_empty() {
+        return Err("the message is empty".to_owned());
+    }
+    match visible.encode_utf16().count() {
+        length if length > MAX_MESSAGE => Err(format!(
+            "the message has {length} characters, and Telegram takes {MAX_MESSAGE}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn allowed(tag: &str, attribute: &str) -> bool {
+    let value = |name: &str| {
+        attribute
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix("=\""))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .filter(|value| !value.contains('"'))
+    };
+    match tag {
+        "b" | "strong" | "i" | "em" | "u" | "ins" | "s" | "strike" | "del" | "tg-spoiler"
+        | "pre" => attribute.is_empty(),
+        "code" => attribute.is_empty() || value("class").is_some(),
+        "blockquote" => attribute.is_empty() || attribute == "expandable",
+        "span" => value("class") == Some("tg-spoiler"),
+        "tg-emoji" => value("emoji-id").is_some(),
+        "a" => value("href").is_some(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use alertfold_sdk::Nature;
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn incident() -> Incident {
+        Incident {
+            id: 1,
+            source: "gatus".into(),
+            status: Status::Open,
+            nature: Nature::Outage,
+            severity: Severity::Critical,
+            title: "Web <1> is failing".into(),
+            summary: "a & b".into(),
+            service: Some("web".into()),
+            labels: BTreeMap::from([("team".into(), "<ops>".into())]),
+            links: vec![Link {
+                title: "Go".into(),
+                url: "https://example.com/?a=1&b=2".into(),
+            }],
+            count: 2,
+            first_seen: Timestamp::UNIX_EPOCH,
+            last_seen: Timestamp::UNIX_EPOCH,
+            resolved_at: None,
+        }
+    }
+
+    fn render(source: &str) -> Result<String, String> {
+        Template::try_from(source.to_owned())?.render(&incident())
+    }
+
+    #[test]
+    fn the_standard_one_is_escaped_and_fits() {
+        assert_eq!(
+            standard(&incident()),
+            "🔴 <b>Web &lt;1&gt; is failing</b>\na &amp; b\n<i>web · gatus</i>\n\
+             <a href=\"https://example.com/?a=1&amp;b=2\">Go</a>"
+        );
+        let resolved = Incident {
+            status: Status::Resolved,
+            resolved_at: Some(Timestamp::from_second(90).unwrap()),
+            summary: "é".repeat(8_000),
+            service: None,
+            links: vec![
+                Link {
+                    title: "Go".into(),
+                    url: "u".repeat(5_000),
+                };
+                2
+            ],
+            ..incident()
+        };
+        let text = standard(&resolved);
+        assert!(text.starts_with("✅ <b>Web &lt;1&gt; is failing</b>\nResolved after 1m\né"));
+        assert!(text.ends_with("é…\n<i>gatus</i>"));
+    }
+
+    #[test]
+    fn uses_what_the_alert_has() {
+        for (source, expected) in [
+            (
+                "{{ severity }} {{ nature }} {{ status }}",
+                "critical outage open",
+            ),
+            ("{{ labels.team }}{{ labels.other }}", "&lt;ops&gt;"),
+            ("{{ count }}{{ duration }}", "2"),
+            (
+                "{% if severity == 'critical' %}<u>now</u>{% endif %}",
+                "<u>now</u>",
+            ),
+            ("{{ title | upper }}", "WEB &lt;1&gt; IS FAILING"),
+            (
+                "<span class=\"tg-spoiler\">x</span>",
+                "<span class=\"tg-spoiler\">x</span>",
+            ),
+        ] {
+            assert_eq!(render(source).as_deref(), Ok(expected), "{source}");
+        }
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        for (source, expected) in [
+            ("{{ titel }}", "no variable called \"titel\""),
+            ("a\n{% if title %}", "line 2"),
+            ("<div>x</div>", "does not take <div>"),
+            ("<a href=\"x\" onclick=\"y\">x</a>", "does not take"),
+            ("<b>x", "<b> is not closed"),
+            ("<b><i>x</b></i>", "</b> comes before </i>"),
+            ("x</b>", "closes nothing"),
+            ("1 < 2", "has no >"),
+            ("{{ duration }}", "is empty"),
+            ("{{ 'x' * 2000000000 }}", "too much"),
+            (
+                "{% for i in range(500) %}0123456789{% endfor %}",
+                "5000 characters",
+            ),
+            (
+                "{% for i in range(9999) %}{% for j in range(9999) %}{% endfor %}{% endfor %}",
+                "too much",
+            ),
+        ] {
+            let error = render(source).unwrap_err();
+            assert!(error.contains(expected), "{source}\n{error}");
+        }
+    }
+
+    #[test]
+    fn the_list_of_variables_is_complete() {
+        let variables = Variables {
+            incident: &incident(),
+            icon: "",
+            duration: None,
+        };
+        let json = serde_json::to_value(variables).unwrap();
+        let names: BTreeSet<_> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, BTreeSet::from(VARIABLES));
+    }
+}

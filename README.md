@@ -71,6 +71,31 @@ Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
 
+### Your own messages
+
+A Telegram destination can have a `template`, and another one for some natures:
+
+```toml
+[destinations.telegram]
+token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
+template = '''
+{{ icon }} <b>{{ title }}</b>
+{% if duration %}Fixed after {{ duration }}{% else %}{{ summary }}{% endif %}
+{% if labels.team %}👥 {{ labels.team }}{% endif %}'''
+templates.update = "{{ icon }} {{ title }}"
+```
+
+- **Variables:** `icon`, `title`, `summary`, `service`, `source`, `nature`,
+  `severity` (`critical`, `warning`, `info`), `status` (`open`, `resolved`,
+  `notice`), `duration` once resolved, `count`, `labels.NAME`, `links` (each with
+  `title` and `url`), `first_seen`, `last_seen`, `resolved_at` and `id`.
+- **Syntax:** the one of [Jinja](https://docs.rs/minijinja/latest/minijinja/syntax/),
+  with [the HTML that Telegram takes](https://core.telegram.org/bots/api#html-style).
+  What comes from the alert is escaped.
+- **Mistakes:** `alertfold check` finds wrong syntax and variables that do not
+  exist. If a message still cannot be made or Telegram refuses it, the alert goes
+  out with the standard one, and the page says why.
+
 ## Connect your tools
 
 [docs/sources.md](docs/sources.md) has the configuration for each one. For

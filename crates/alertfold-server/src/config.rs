@@ -3,6 +3,8 @@ use std::{collections::BTreeMap, fmt, net::SocketAddr, path::PathBuf};
 use alertfold_sdk::{Nature, Severity};
 use serde::Deserialize;
 
+use crate::channels::telegram::template::Template;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -87,6 +89,11 @@ pub struct TelegramConfig {
     /// Anything less severe arrives without a sound.
     #[serde(default = "default_sound_from")]
     pub sound_from: Severity,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
     #[serde(default = "default_telegram_api")]
     pub api_url: String,
 }
@@ -331,6 +338,11 @@ mod tests {
                 "two sources",
             ),
             (&telegram("webhook_url = \"http://a.example\""), "https://"),
+            (
+                &telegram("template = \"{{ titel }}\""),
+                "no variable called",
+            ),
+            (&telegram("templates.task = \"{% if %}\""), "syntax error"),
             (
                 &telegram("webhook_url = \"https://a.example\"\nchat_id = 1"),
                 "of no use",

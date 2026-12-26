@@ -17,6 +17,7 @@ base64 = "0.22"
 getrandom = "0.4"
 hmac = "0.13"
 jiff = { version = "1", features = ["serde"] }
+minijinja = { version = "3", default-features = false, features = ["builtins", "fuel", "macros", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

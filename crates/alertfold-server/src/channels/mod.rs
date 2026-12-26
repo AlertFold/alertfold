@@ -23,6 +23,11 @@ pub trait Channel: Send + Sync {
     /// Changes a message to what the incident is now. It has to be safe to
     /// repeat.
     async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError>;
+
+    /// Something to fix in its configuration, although the alerts arrive.
+    fn problem(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
