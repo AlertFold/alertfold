@@ -20,7 +20,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, anything that can `POST` JSON | Trivy |
 | **Destinations** | Telegram, webhook | Slack, Discord, email |
-| **Web** | Read only | Acknowledge, silence, OIDC |
+| **Web** | What is going on, a playground for messages | Acknowledge, silence, OIDC |
 
 ## Try it
 
@@ -96,6 +96,10 @@ templates.update = "{{ icon }} {{ title }}"
   exist. If a message still cannot be made or Telegram refuses it, the alert goes
   out with the standard one, and the page says why.
 
+**`/playground`** shows how a message looks while you write its template, with an
+example or a real alert, and sends a test to the destination you choose. It saves
+nothing: it gives you what to copy to the configuration.
+
 ## Connect your tools
 
 [docs/sources.md](docs/sources.md) has the configuration for each one. For
@@ -115,6 +119,29 @@ curl https://alerts.example.com/api/v1/events \
 In Rust, there is [`alertfold-sdk`](crates/alertfold-sdk).
 
 ## Hardening
+
+### Protect the page
+
+Whoever opens the page can read every alert and send tests from the playground.
+How to protect it is up to you. Some ways, which can be combined:
+
+| | How | Good for |
+|---|---|---|
+| **Single sign-on (SSO)** with forward authentication | The reverse proxy asks an identity provider about each visit, and sends whoever has not signed in to its login page. With Traefik ([`ForwardAuth`](https://doc.traefik.io/traefik/middlewares/http/forwardauth/)), Caddy ([`forward_auth`](https://caddyserver.com/docs/caddyfile/directives/forward_auth)) or nginx ([`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)), and [authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/), [Authelia](https://www.authelia.com/integration/proxies/introduction/) or [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) | Teams: each person has their own account, and two-factor authentication if the provider has it |
+| **HTTP Basic authentication** | `password` in `[web]`, with nothing else to install | One person or a few. Use a long random password, and always HTTPS |
+| **Private network (VPN)** | Do not publish the page: reach it through WireGuard, Tailscale or similar | When nobody outside needs it |
+| **IP allowlist** | The proxy only lets some addresses in, as Traefik's [`IPAllowList`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/) | An extra layer in an office with a fixed address |
+
+With a proxy that asks for a login:
+
+- Leave out `/api/v1/events`, `/healthz` and `/telegram/`: tools cannot sign in.
+  The first and the last have secrets of their own.
+- Protect everything else, `/playground/` included, and not only `/`.
+- Let nothing reach Alertfold without going through the proxy, or it can skip the
+  login. That includes other containers on the same network. If you cannot, set a
+  `password` as well.
+
+### The Telegram webhook
 
 If you use `webhook_url`:
 

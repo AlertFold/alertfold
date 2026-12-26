@@ -29,7 +29,8 @@
 <body>
 <header>
   <a class="name" href="/">alertfold</a>
-  <span class="state {{ worst }}">{% if open_total == 0 %}All quiet{% else %}{{ open_total }} open{% endif %}</span>
+  <nav><a href="/playground">Playground</a>
+  <span class="state {{ worst }}">{% if open_total == 0 %}All quiet{% else %}{{ open_total }} open{% endif %}</span></nav>
 </header>
 <main>
   <nav aria-label="Filter by nature">

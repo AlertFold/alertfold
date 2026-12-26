@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Playground · Alertfold</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/playground.js" defer></script>
+</head>
+<body>
+<header>
+  <a class="name" href="/">alertfold</a>
+  <span>Playground</span>
+</header>
+<main>
+  {% if destinations.is_empty() %}
+  <p class="empty">Add a destination to the configuration to try its messages.</p>
+  {% else %}
+  <noscript><p class="empty">This page needs JavaScript.</p></noscript>
+  <form id="playground">
+    <fieldset class="choices">
+      <label>Destination
+        <select name="destination">{% for name in destinations %}<option>{{ name }}</option>{% endfor %}</select>
+      </label>
+      <label>Alert
+        <select name="incident">
+          <option value="">An example</option>
+          {% if !real.is_empty() %}
+          <optgroup label="Real ones">
+            {% for incident in real %}<option value="{{ incident.id }}" data-status="{{ incident.status.as_str() }}">{{ incident.title }}</option>{% endfor %}
+          </optgroup>
+          {% endif %}
+        </select>
+      </label>
+      <label>Kind
+        <select name="nature">{% for (name, title) in natures %}<option value="{{ name }}">{{ title }}</option>{% endfor %}</select>
+      </label>
+      <label>Severity
+        <select name="severity"><option value="critical">Critical</option><option value="warning">Warning</option><option value="info">Info</option></select>
+      </label>
+      <label>Status
+        <select name="status"><option value="open">Open</option><option value="resolved">Resolved</option><option value="notice">Notice</option></select>
+      </label>
+    </fieldset>
+
+    <div class="bench">
+      <section>
+        <h2><label for="template">Template</label></h2>
+        <textarea id="template" name="template" rows="14" spellcheck="false" aria-describedby="problem"></textarea>
+        <p id="untouchable" class="empty" hidden>This destination gets the alert as JSON: it has no template.</p>
+        <p class="variables">{% for name in variables %}<code>{{ name }}</code> {% endfor %}</p>
+        <button type="button" id="reset">Back to the one in use</button>
+      </section>
+      <section>
+        <h2>Message</h2>
+        <div id="message" class="message" aria-live="polite"></div>
+        <p id="problem" class="problem" role="alert"></p>
+        <button type="submit" id="send">Send a test</button>
+        <span id="result" role="status"></span>
+      </section>
+    </div>
+
+    <section id="keep">
+      <h2>To keep it</h2>
+      <p class="empty">Nothing is saved here. Copy this to the <code>[destinations.telegram]</code> of <code id="owner"></code> and restart Alertfold.</p>
+      <label class="only"><input type="checkbox" id="only"> Only for this kind of alert</label>
+      <pre id="config" tabindex="0"></pre>
+      <button type="button" id="copy">Copy</button>
+    </section>
+  </form>
+  {% endif %}
+</main>
+</body>
+</html>

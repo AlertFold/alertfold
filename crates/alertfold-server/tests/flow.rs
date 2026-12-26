@@ -252,6 +252,85 @@ async fn the_page_needs_the_password_and_escapes_what_it_shows() {
 }
 
 #[tokio::test]
+async fn the_playground_shows_a_message_and_sends_it() {
+    let running = start("playground", 200).await;
+    let http = reqwest::Client::new();
+    let post = async |path: &str, change: Value| {
+        let mut body = json!({"destination": "ops", "incident": null, "nature": "task",
+                              "severity": "info", "status": "open", "template": null});
+        for (key, value) in change.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let request = http.post(running.url(path)).json(&body);
+        let request = request.basic_auth("admin", Some("web-password"));
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.text().await.unwrap())
+    };
+    let preview = async |change: Value| {
+        let (status, body) = post("/playground/preview", change).await;
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+
+    let standard = preview(json!({})).await;
+    let text = standard["text"].as_str().unwrap();
+    assert!(text.starts_with("🔵 <b>Backup failed</b>\nThe disk is full &amp;"));
+    let mine =
+        preview(json!({"template": "{{ title }} {{ duration }}", "status": "resolved"})).await;
+    assert_eq!(mine["text"], "Backup failed 12m");
+    let wrong = preview(json!({"template": "{{ titel }}"})).await;
+    assert!(wrong["error"].as_str().unwrap().contains("titel"));
+    let hook = preview(json!({"destination": "hook"})).await;
+    assert_eq!(hook["template"], Value::Null);
+    assert!(
+        hook["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"nature\": \"task\"")
+    );
+
+    // Looking sends nothing.
+    calls(&running.telegram, 0).await;
+    let (status, _) = post(
+        "/playground/send",
+        json!({"template": "<b>{{ title }}</b>"}),
+    )
+    .await;
+    assert_eq!(status, 204);
+    let sent = calls(&running.telegram, 2).await;
+    assert_eq!(sent[1].1["text"], "🧪 <i>Test</i>\n<b>Backup failed</b>");
+    assert_eq!(post("/playground/send", json!({})).await.0, 429);
+    assert_eq!(
+        post("/playground/send", json!({"destination": "x"}))
+            .await
+            .0,
+        404
+    );
+    assert!(running.page().await.contains("All quiet"));
+}
+
+#[tokio::test]
+async fn the_playground_is_not_for_other_websites_or_strangers() {
+    let running = start("strangers", 200).await;
+    let body = json!({"destination": "ops", "nature": "task", "severity": "info",
+                      "status": "open"});
+    for path in ["/playground/preview", "/playground/send"] {
+        let request = || reqwest::Client::new().post(running.url(path));
+        let stranger = request().json(&body).send().await.unwrap();
+        assert_eq!(stranger.status(), 401);
+        let known = || request().basic_auth("admin", Some("web-password"));
+        let other = known().header("sec-fetch-site", "cross-site").json(&body);
+        assert_eq!(other.send().await.unwrap().status(), 403);
+        // What a form of another website can send without asking.
+        let form = known().header("content-type", "text/plain");
+        let form = form.body(body.to_string()).send().await.unwrap();
+        assert_eq!(form.status(), 415);
+    }
+    calls(&running.telegram, 0).await;
+}
+
+#[tokio::test]
 async fn a_token_only_does_what_it_may() {
     let running = start("tokens", 200).await;
     let send = async |token: &str, nature| {

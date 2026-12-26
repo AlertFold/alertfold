@@ -318,6 +318,40 @@ impl Channel for Telegram {
         let (nature, why) = problems.first_key_value()?;
         Some(format!("cannot use the template for {nature}: {why}"))
     }
+
+    fn template(&self, nature: Nature) -> Option<&str> {
+        Some(
+            self.own_template(nature)
+                .map_or(template::STANDARD, Template::source),
+        )
+    }
+
+    fn preview(&self, incident: &Incident, template: Option<&str>) -> Result<String, String> {
+        match template {
+            Some(template) => Template::try_from(template.to_owned())?.render(incident),
+            None => match self.own_template(incident.nature) {
+                Some(template) => template.render(incident),
+                None => Ok(template::standard(incident)),
+            },
+        }
+    }
+
+    async fn send_test(
+        &self,
+        incident: &Incident,
+        template: Option<&str>,
+    ) -> Result<(), ChannelError> {
+        let text = self
+            .preview(incident, template)
+            .map_err(ChannelError::Failed)?;
+        // Whoever tries a template wants to know what is wrong, not to get
+        // another message.
+        let message = Message {
+            text: format!("🧪 <i>Test</i>\n{text}"),
+            own: false,
+        };
+        self.deliver(incident, &message).await.map(|_| ())
+    }
 }
 
 struct Message {

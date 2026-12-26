@@ -11,6 +11,7 @@ pub mod channels;
 pub mod config;
 pub mod http;
 pub mod incident;
+pub mod playground;
 pub mod routing;
 pub mod sources;
 pub mod store;

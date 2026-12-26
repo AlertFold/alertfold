@@ -288,6 +288,18 @@ impl Store {
         .await
     }
 
+    pub async fn incident(&self, id: i64) -> Result<Option<Incident>> {
+        self.run(move |t| {
+            Ok(t.query_row(
+                "SELECT * FROM incidents WHERE id = ?1",
+                params![id],
+                incident,
+            )
+            .optional()?)
+        })
+        .await
+    }
+
     pub async fn health(&self, destination: &str) -> Result<Health> {
         let destination = destination.to_owned();
         self.run(move |t| {

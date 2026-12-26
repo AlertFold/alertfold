@@ -12,15 +12,19 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use tracing::{error, warn};
 
-use crate::{app::App, sources, sources::SourceError, web};
+use crate::{app::App, playground, sources, sources::SourceError, web};
 
 const MAX_BODY: usize = 1024 * 1024;
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(web::index))
+        .route("/playground", get(playground::index))
+        .route("/playground/preview", post(playground::preview))
+        .route("/playground/send", post(playground::send))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), password))
         .route("/style.css", get(web::style))
+        .route("/playground.js", get(playground::script))
         .route("/healthz", get(healthz))
         .route("/api/v1/events", post(events))
         .route("/telegram/{destination}", post(telegram))
@@ -123,7 +127,10 @@ async fn security_headers(mut response: Response) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
     ] {
-        headers.insert(name, HeaderValue::from_static(value));
+        // The playground has a policy of its own.
+        headers
+            .entry(name)
+            .or_insert(HeaderValue::from_static(value));
     }
     response
 }

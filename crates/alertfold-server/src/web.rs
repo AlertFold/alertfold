@@ -191,7 +191,7 @@ fn worst<'a>(incidents: impl Iterator<Item = &'a Incident>) -> &'static str {
         .map_or("none", Severity::as_str)
 }
 
-fn title(nature: Nature) -> &'static str {
+pub fn title(nature: Nature) -> &'static str {
     match nature {
         Nature::Outage => "Outages",
         Nature::Degradation => "Degradation",

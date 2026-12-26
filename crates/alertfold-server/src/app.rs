@@ -1,6 +1,10 @@
 //! Puts the pieces together from the configuration.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use alertfold_sdk::Event;
 use jiff::{SignedDuration, Timestamp};
@@ -38,6 +42,8 @@ pub struct App {
     bells: Vec<Arc<Notify>>,
     /// One per destination, in the same order.
     pub channels: Vec<Arc<dyn Channel>>,
+    /// When the playground last sent something.
+    pub last_test: Mutex<Option<Instant>>,
     /// By the name in the address, for the bots that have a webhook.
     inboxes: HashMap<String, Inbox>,
 }
@@ -116,6 +122,7 @@ impl App {
                 password,
                 bells,
                 channels,
+                last_test: Mutex::default(),
                 inboxes,
             }),
             tasks,

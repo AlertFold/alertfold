@@ -6,6 +6,7 @@ pub mod webhook;
 
 use std::time::Duration;
 
+use alertfold_sdk::Nature;
 use async_trait::async_trait;
 
 use crate::incident::Incident;
@@ -27,6 +28,24 @@ pub trait Channel: Send + Sync {
     /// Something to fix in its configuration, although the alerts arrive.
     fn problem(&self) -> Option<String> {
         None
+    }
+
+    /// The template of its messages about a nature, if it has them.
+    fn template(&self, _: Nature) -> Option<&str> {
+        None
+    }
+
+    /// What `send` would tell, with another template if it has them, or what is
+    /// wrong with it.
+    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
+        serde_json::to_string_pretty(incident).map_err(|error| error.to_string())
+    }
+
+    /// Sends what `preview` shows, marked as a test.
+    async fn send_test(&self, incident: &Incident, _: Option<&str>) -> Result<(), ChannelError> {
+        let mut incident = incident.clone();
+        incident.title = format!("Test: {}", incident.title);
+        self.send(&incident).await.map(|_| ())
     }
 }
 

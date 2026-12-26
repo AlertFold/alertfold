@@ -32,7 +32,7 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 .state { color: var(--tone); font-weight: 600; }
 .state.none { color: var(--resolved); }
 
-nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem; }
+main nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem; }
 .tile {
   padding: .6rem .8rem;
   border: 1px solid var(--line);
@@ -89,3 +89,47 @@ dd { margin: 0; color: var(--soft); }
 dd.error, dd.link { flex-basis: 100%; }
 dd.error { color: var(--critical); }
 dd.link a { color: var(--info); }
+
+header nav { display: flex; gap: 1rem; }
+header nav a { color: var(--soft); }
+[hidden] { display: none !important; }
+fieldset { margin: 0; padding: 0; border: 0; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+.choices label { display: grid; gap: .2rem; min-width: 0; color: var(--soft); font-size: .85rem; }
+select, textarea, button {
+  max-width: 100%;
+  padding: .45rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+select { width: 100%; font-size: .95rem; }
+select:disabled, button:disabled { opacity: .5; }
+button { cursor: pointer; }
+button:hover:enabled { border-color: var(--soft); }
+#send { border-color: var(--text); font-weight: 600; }
+:is(select, textarea, button, pre, input):focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0 2rem; }
+.bench section { min-width: 0; }
+textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-monospace, monospace; }
+.variables { color: var(--soft); font-size: .8rem; }
+.message, #config {
+  margin: 0 0 .75rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message { min-height: 6rem; }
+.message.old { opacity: .45; }
+.message a { color: var(--info); }
+.message blockquote { margin: 0; padding-left: .75rem; border-left: 3px solid var(--info); }
+.message tg-spoiler, .message .tg-spoiler { background: var(--line); }
+.problem { margin: 0 0 .75rem; color: var(--critical); overflow-wrap: anywhere; }
+.problem:empty { display: none; }
+#config { font: .85rem/1.5 ui-monospace, monospace; }
+.only { display: block; margin: .5rem 0; }

@@ -37,7 +37,10 @@ const NAME: &str = "message";
 
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
-pub struct Template(Environment<'static>);
+pub struct Template {
+    source: String,
+    environment: Environment<'static>,
+}
 
 impl fmt::Debug for Template {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -85,7 +88,7 @@ impl TryFrom<String> for Template {
         environment.set_undefined_behavior(UndefinedBehavior::Lenient);
         environment.set_fuel(Some(FUEL));
         environment
-            .add_template_owned(NAME, source)
+            .add_template_owned(NAME, source.clone())
             .map_err(|error| explain(&error))?;
         let unknown = environment
             .get_template(NAME)
@@ -102,12 +105,19 @@ impl TryFrom<String> for Template {
                 "there is no variable called {name:?}: there are {}",
                 VARIABLES.join(", ")
             )),
-            None => Ok(Self(environment)),
+            None => Ok(Self {
+                source,
+                environment,
+            }),
         }
     }
 }
 
 impl Template {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// A message that Telegram should take, or what is wrong with it.
     pub fn render(&self, incident: &Incident) -> Result<String, String> {
         let mut short = incident.clone();
@@ -123,7 +133,7 @@ impl Template {
             incident: &short,
         };
         let text = self
-            .0
+            .environment
             .get_template(NAME)
             .and_then(|template| template.render(Value::from(Serde(&variables))))
             .map_err(|error| explain(&error))?;
