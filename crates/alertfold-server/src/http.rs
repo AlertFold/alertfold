@@ -21,6 +21,7 @@ const MAX_EVENTS: usize = 16 * 1024 * 1024;
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(web::index))
+        .route("/alerts/{id}", get(web::alert))
         .route("/playground", get(playground::index))
         .route("/playground/preview", post(playground::preview))
         .route("/playground/send", post(playground::send))

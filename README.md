@@ -157,8 +157,9 @@ example or a real alert, and sends a test to the destination you choose. It save
 nothing: it gives you what to copy to the configuration.
 
 Set `url` in `[web]` to the address where you open the page, and each message
-will link to its alert there. Alertfold cannot find it out: when it sends an alert,
-nobody is visiting the page.
+will link to the page of its alert, `/alerts/2`, which is there until the alert is
+deleted. Alertfold cannot find the address out: when it sends an alert, nobody is
+visiting the page.
 
 ## Connect your tools
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use alertfold_sdk::{Nature, Severity};
 use askama::Template;
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
@@ -51,6 +51,13 @@ struct Page {
     recent_shown: usize,
     recent_count: usize,
     destinations: Vec<DestinationRow>,
+}
+
+#[derive(Template)]
+#[template(path = "alert.html")]
+struct AlertPage {
+    row: Option<Row>,
+    retention_days: u32,
 }
 
 /// One of the things to filter by.
@@ -100,7 +107,28 @@ struct DestinationRow {
 }
 
 pub async fn index(State(app): State<Arc<App>>, Query(params): Query<Params>) -> Response {
-    let html = match page(&app, params).await {
+    show(StatusCode::OK, page(&app, params).await)
+}
+
+/// One alert, however old it is.
+pub async fn alert(State(app): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    let found = match id.parse() {
+        Ok(id) => app.store.incident(id).await,
+        Err(_) => Ok(None),
+    };
+    let status = match found {
+        Ok(None) => StatusCode::NOT_FOUND,
+        _ => StatusCode::OK,
+    };
+    let page = found.map(|incident| AlertPage {
+        row: incident.map(|incident| row(incident, Timestamp::now())),
+        retention_days: app.settings.retention_days,
+    });
+    show(status, page)
+}
+
+fn show(status: StatusCode, page: Result<impl Template, StoreError>) -> Response {
+    let html = match page {
         Ok(page) => page.render().map_err(|e| e.to_string()),
         Err(error) => Err(error.to_string()),
     };
@@ -110,7 +138,7 @@ pub async fn index(State(app): State<Arc<App>>, Query(params): Query<Params>) ->
                 (header::CACHE_CONTROL, "no-store"),
                 (header::CONTENT_SECURITY_POLICY, POLICY),
             ];
-            (headers, Html(html)).into_response()
+            (status, headers, Html(html)).into_response()
         }
         Err(error) => {
             error!(error, "cannot show the page");

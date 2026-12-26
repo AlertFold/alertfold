@@ -1,25 +1,14 @@
+{%- import "alert_parts.html" as parts -%}
 {%- macro alert(row) -%}
 <li class="alert {{ row.tone }}" id="alert-{{ row.incident.id }}">
   <div class="head">
     <h4><a href="#alert-{{ row.incident.id }}">{{ row.title }}</a></h4>
     <time title="{{ row.last }}">{{ row.when }}</time>
   </div>
-  {% if !row.incident.summary.is_empty() %}<p>{{ row.incident.summary }}</p>{% endif %}
-  <div class="meta">
-    {% if let Some(lasted) = row.lasted %}<span class="tone">Resolved after {{ lasted }}</span><span>{{ row.incident.severity }}</span>{% else %}<span class="tone">{{ row.incident.severity }}</span>{% endif %}
-    <span>{{ row.nature }}</span>
-    <span>{{ row.incident.source }}</span>
-    {% if let Some(service) = row.service %}<span>{{ service }}</span>{% endif %}
-    {% if row.incident.count > 1 %}<span>{{ row.incident.count }} reports</span>{% endif %}
-    {% for link in row.incident.links %}<a href="{{ link.url }}" rel="noopener noreferrer">{{ link.title }}</a>{% endfor %}
-  </div>
+  {% call parts::text(row) %}{% endcall %}
   <div class="more">
-    <dl>
-      <div><dt>First seen</dt><dd>{{ row.first }}</dd></div>
-      <div><dt>Last seen</dt><dd>{{ row.last }}</dd></div>
-      {% if let Some(service) = row.incident.service %}<div><dt>Service</dt><dd>{{ service }}</dd></div>{% endif %}
-      {% for (name, value) in row.incident.labels %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endfor %}
-    </dl>
+    {% call parts::facts(row) %}{% endcall %}
+    <a href="/alerts/{{ row.incident.id }}">Open on its own</a>
     <a href="#folded">Fold</a>
   </div>
 </li>
