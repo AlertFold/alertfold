@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::incident::{Incident, Status};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// After this many failures, about a day, a delivery waits for the next change
 /// of its incident.
@@ -88,6 +88,7 @@ impl Store {
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }
+            1 => upgrade(&mut connection)?,
             SCHEMA_VERSION => {}
             newer => return Err(StoreError::Newer(newer)),
         }
@@ -385,6 +386,51 @@ impl Store {
         })
         .await
     }
+}
+
+/// Rebuilds the tables of a database from before the first release, after
+/// leaving a copy of it next to it.
+fn upgrade(connection: &mut Connection) -> Result<()> {
+    if let Some(path) = connection.path().filter(|path| !path.is_empty()) {
+        let copy = format!("{path}.v1");
+        if !Path::new(&copy).exists() {
+            connection.execute("VACUUM INTO ?1", [copy])?;
+        }
+    }
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(
+        "DROP INDEX incidents_live; DROP INDEX incidents_recent;
+         ALTER TABLE incidents RENAME TO old_incidents;
+         ALTER TABLE deliveries RENAME TO old_deliveries;
+         ALTER TABLE channel_state RENAME TO old_channel_state;
+         ALTER TABLE source_activity RENAME TO old_source_activity;",
+    )?;
+    transaction.execute_batch(include_str!("schema.sql"))?;
+    for (table, columns) in [
+        (
+            "incidents",
+            "id, source, key, status, nature, severity, title, summary, service, labels, links,
+             count, revision, first_seen, last_seen, resolved_at",
+        ),
+        (
+            "deliveries",
+            "incident_id, destination, revision, status, severity, refs, attempts,
+             next_attempt_at, last_error",
+        ),
+        ("channel_state", "destination, key, value"),
+        ("source_activity", "source, last_event_at"),
+    ] {
+        transaction.execute_batch(&format!(
+            "INSERT INTO {table} ({columns}) SELECT {columns} FROM old_{table};"
+        ))?;
+    }
+    transaction.execute_batch(
+        "DROP TABLE old_deliveries; DROP TABLE old_incidents;
+         DROP TABLE old_channel_state; DROP TABLE old_source_activity;",
+    )?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
 }
 
 struct Place<'a> {
@@ -754,5 +800,46 @@ mod tests {
         assert_eq!(count(filter(None, Some(Severity::Warning))).await, 1);
         assert_eq!(count(filter(Some(Nature::Outage), None)).await, 2);
         assert_eq!(count(filter(Some(Nature::Task), None)).await, 0);
+    }
+
+    #[tokio::test]
+    async fn an_old_database_keeps_everything() {
+        let name = format!("alertfold-{}-upgrade.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let copy = path.with_extension("db.v1");
+        let store = Store::open(&path).unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        let first = pending(&store, 0).await.unwrap();
+        let refs = vec!["m1".into()];
+        store.delivered("ops", &first, refs).await.unwrap();
+        store
+            .set_channel_state("ops", "chat", Some("7".into()))
+            .await
+            .unwrap();
+        store
+            .run(|t| {
+                t.execute_batch("ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert!(copy.exists());
+        let chat = store.channel_state("ops", "chat").await.unwrap();
+        assert_eq!(chat.as_deref(), Some("7"));
+        assert_eq!(store.last_event("test").await.unwrap(), Some(at(0)));
+        assert!(pending(&store, 1).await.is_none());
+        // It is still the same incident, with its message.
+        send(&store, Event::resolved("db"), 1).await;
+        let end = pending(&store, 1).await.unwrap();
+        assert_eq!((end.incident.id, end.refs), (1, vec!["m1".to_owned()]));
+
+        drop(store);
+        drop(Store::open(&path).unwrap());
+        for end in ["db", "db.v1", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(end));
+        }
     }
 }
