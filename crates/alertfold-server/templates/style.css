@@ -138,8 +138,8 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 .alert { padding: .6rem 1rem .6rem 2.1rem; scroll-margin-top: 1rem; }
 .alert + .alert { border-top: 1px solid var(--line); }
 .head { display: flex; justify-content: space-between; gap: 1rem; }
-.head h4 { position: relative; margin: 0; font-size: 1rem; font-weight: 600; }
-.head h4::before {
+.head :is(h1, h4) { position: relative; margin: 0; font-size: 1rem; font-weight: 600; }
+.head :is(h1, h4)::before {
   content: "";
   position: absolute;
   top: .45rem;
@@ -151,7 +151,7 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 }
 .head h4 a { color: inherit; text-decoration: none; }
 .head h4 a:hover { text-decoration: underline; }
-.head h4, .alert p, .meta, dd { overflow-wrap: anywhere; }
+.head :is(h1, h4), .alert p, .meta, dd { overflow-wrap: anywhere; }
 .head time { flex: none; color: var(--soft); font-size: .85rem; line-height: 1.5rem; }
 .alert p {
   display: -webkit-box;
@@ -173,8 +173,9 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 
 /* The one in the address is unfolded, and stays so when the page refreshes. */
 .alert:target { background: color-mix(in srgb, var(--tone) 9%, var(--card)); }
-.alert:target p { display: block; }
-.alert:target .more { display: block; }
+.alert:is(:target, .alone) :is(p, .more) { display: block; }
+.more > a { margin-right: .9rem; }
+h1 { font-size: 1.25rem; }
 
 @media (max-width: 52rem) {
   .board main { grid-template: "facets" "alerts" "wiring" / minmax(0, 1fr); }

@@ -200,11 +200,11 @@ async fn a_problem_is_one_message_that_ends_resolved() {
     );
 
     // Both take whoever reads them to the alert in the page.
-    let link = "https://alerts.example.com/#alert-1";
+    let link = "https://alerts.example.com/alerts/1";
     for message in [&before[1], &after[2]] {
         assert!(message.1["text"].as_str().unwrap().contains(link));
     }
-    assert!(running.page().await.contains("id=\"alert-1\""));
+    assert!(running.page_at("/alerts/1").await.contains("Backup failed"));
 
     // It cannot edit, so it gets the end as another request.
     let hook = calls(&running.webhook, 2).await;
@@ -250,6 +250,7 @@ async fn the_page_needs_the_password_and_escapes_what_it_shows() {
     let http = reqwest::Client::new();
     for request in [
         http.get(running.url("/")),
+        http.get(running.url("/alerts/1")),
         http.get(running.url("/"))
             .basic_auth("admin", Some("wrong")),
         http.get(running.url("/"))
@@ -270,6 +271,13 @@ async fn the_page_needs_the_password_and_escapes_what_it_shows() {
     let page = running.page().await;
     assert!(page.contains("Backup failed") && page.contains("1 open"));
     assert!(!page.contains("<disk full>"));
+    let page = running.page_at("/alerts/1").await;
+    assert!(page.contains("Backup failed") && !page.contains("<disk full>"));
+    for nothing in ["/alerts/2", "/alerts/x"] {
+        let request = http.get(running.url(nothing));
+        let request = request.basic_auth("admin", Some("web-password"));
+        assert_eq!(request.send().await.unwrap().status(), 404);
+    }
 }
 
 #[tokio::test]
