@@ -2,7 +2,9 @@
 //! opens the link that Alertfold shows, and only them, links the chat they
 //! open it from.
 //!
-//! Only runs without a `chat_id`, and once per bot, because a bot's updates can
+//! It also does what the buttons of the messages say.
+//!
+//! Only runs without a `chat_id` or with buttons, and once per bot, because a bot's updates can
 //! have one reader. Several destinations can share the bot.
 
 use std::{
@@ -20,11 +22,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tracing::{info, warn};
 
-use super::{CHAT, Telegram, api::Refusal};
+use super::{CHAT, Telegram, api::Refusal, buttons};
 use crate::{
     channels::ChannelError,
     config::ConfigError,
-    store::{Routed, Store, StoreError},
+    store::{Action, Routed, Store, StoreError},
 };
 
 const POLL: Duration = Duration::from_secs(50);
@@ -36,12 +38,15 @@ const WEBHOOK: &str = "webhook";
 /// Updates that wait their turn. Telegram repeats those that do not fit.
 const INBOX: usize = 100;
 const TEST_KEY: &str = "test";
+const MAX_NAME: usize = 64;
 
 /// Reads what people write to a bot, for all the destinations that use it.
 pub struct Listener {
     first: Onboarding,
     others: Vec<Onboarding>,
     webhook: Option<Webhook>,
+    /// Of every destination: an alert can be in several.
+    bells: Vec<Arc<Notify>>,
 }
 
 /// Links a chat to one destination.
@@ -98,16 +103,37 @@ struct Callback {
     id: String,
     data: Option<String>,
     message: Option<Message>,
+    from: User,
+}
+
+#[derive(Deserialize)]
+struct User {
+    first_name: String,
+    #[serde(default)]
+    last_name: String,
+}
+
+impl User {
+    fn name(&self) -> String {
+        let name = format!("{} {}", self.first_name, self.last_name);
+        let name: String = name.trim().chars().take(MAX_NAME).collect();
+        if name.is_empty() {
+            "Somebody".to_owned()
+        } else {
+            name
+        }
+    }
 }
 
 /// One listener per bot, for the destinations whose chat is not in the
-/// configuration.
+/// configuration or that have buttons.
 pub fn listeners(
     destinations: &[(Arc<Telegram>, Arc<Notify>)],
+    bells: &[Arc<Notify>],
 ) -> Result<Vec<Listener>, ConfigError> {
     let mut listeners: Vec<Listener> = Vec::new();
     for (telegram, bell) in destinations {
-        if telegram.chat_id.is_some() {
+        if !telegram.listens {
             continue;
         }
         let onboarding = Onboarding {
@@ -122,6 +148,7 @@ pub fn listeners(
                 first: onboarding,
                 others: Vec::new(),
                 webhook: None,
+                bells: bells.to_vec(),
             });
             continue;
         };
@@ -243,17 +270,7 @@ impl Listener {
 
     async fn handle(&self, me: &Me, update: Update) -> Result<(), ChannelError> {
         if let Some(callback) = update.callback_query {
-            let answer = json!({"callback_query_id": callback.id});
-            // Too late to answer is no reason to stop.
-            let bot = &self.first.telegram.bot;
-            let _ = bot.call("answerCallbackQuery", &answer).await;
-            let Some(message) = callback.message else {
-                return Ok(());
-            };
-            return match self.linked_to(message.chat.id).await? {
-                Some(linked) if callback.data.as_deref() == Some(TEST_KEY) => linked.test().await,
-                _ => Ok(()),
-            };
+            return self.press(callback).await;
         }
         let Some(message) = update.message else {
             return Ok(());
@@ -303,6 +320,61 @@ impl Listener {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Somebody pressed a button. Whoever is in the chat can.
+    async fn press(&self, callback: Callback) -> Result<(), ChannelError> {
+        let data = callback.data.as_deref().unwrap_or_default();
+        let linked = match &callback.message {
+            Some(message) => self.linked_to(message.chat.id).await?,
+            None => None,
+        };
+        let mut answer = json!({"callback_query_id": callback.id});
+        if let (Some(message), Some((incident, action))) = (&callback.message, buttons::read(data))
+            && linked.is_some()
+        {
+            let who = callback.from.name();
+            let done = self.act(message.chat.id, incident, action, &who).await?;
+            answer["text"] = if done {
+                buttons::answer(action)
+            } else {
+                "This alert has ended"
+            }
+            .into();
+        }
+        // Too late to answer is no reason to stop.
+        let bot = &self.first.telegram.bot;
+        let _ = bot.call("answerCallbackQuery", &answer).await;
+        match linked {
+            Some(linked) if data == TEST_KEY => linked.test().await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Several destinations can have the same chat, if it is in the
+    /// configuration. False if none of them has that incident open.
+    async fn act(
+        &self,
+        chat: i64,
+        incident: i64,
+        action: Action,
+        who: &str,
+    ) -> Result<bool, ChannelError> {
+        for Onboarding { telegram, .. } in self.all() {
+            let Telegram {
+                store, destination, ..
+            } = &**telegram;
+            if !telegram.buttons || telegram.chat().await? != Some(chat) {
+                continue;
+            }
+            let now = Timestamp::now();
+            if store.act(destination, incident, action, who, now).await? {
+                info!(destination, incident, ?action, who, "a button was pressed");
+                self.bells.iter().for_each(|bell| bell.notify_one());
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn linked_to(&self, chat: i64) -> Result<Option<&Onboarding>, ChannelError> {
@@ -539,7 +611,11 @@ mod tests {
                 )
             })
             .collect();
-        let mut listeners = listeners(&destinations).unwrap();
+        let bells: Vec<_> = destinations
+            .iter()
+            .map(|(_, bell)| Arc::clone(bell))
+            .collect();
+        let mut listeners = listeners(&destinations, &bells).unwrap();
         assert_eq!(listeners.len(), 1);
         let mut listener = listeners.remove(0);
         listener.first.test = Duration::ZERO;
@@ -701,6 +777,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_chat_that_has_an_alert_can_silence_it() {
+        let (server, listener) = shared(&[], &["me", "ops"]).await;
+        for (chat, onboarding) in [(5, &listener.first), (6, &listener.others[0])] {
+            let code = onboarding.code().await;
+            let text = format!("/start {code}");
+            listener.write(chat, "private", &text).await;
+        }
+        let details = Details::new("db", Nature::Outage, Severity::Warning, "db is down");
+        listener.first.ingest(Event::Firing(details)).await.unwrap();
+        let press = |chat: i64, data: &str| {
+            let update = json!({"callback_query": {"id": "1", "data": data,
+                "from": {"first_name": "Ana", "last_name": "<Gil>"},
+                "message": {"chat": {"id": chat, "type": "private"}}}});
+            serde_json::from_value::<Update>(update).unwrap()
+        };
+        let store = &listener.first.telegram.store;
+        for (chat, data) in [(6, "ack:1"), (7, "ack:1"), (5, "ack:2"), (5, "silence:1:9")] {
+            listener.handle(&me(), press(chat, data)).await.unwrap();
+        }
+        let incident = store.incident(1).await.unwrap().unwrap();
+        assert_eq!((incident.acknowledged_by, incident.silenced), (None, None));
+
+        for data in ["ack:1", "silence:1"] {
+            listener.handle(&me(), press(5, data)).await.unwrap();
+        }
+        let incident = store.incident(1).await.unwrap().unwrap();
+        assert_eq!(incident.acknowledged_by.as_deref(), Some("Ana <Gil>"));
+        assert_eq!(incident.silenced.unwrap().by, "Ana <Gil>");
+        let answers: Vec<_> = calls(&server)
+            .await
+            .into_iter()
+            .filter(|(call, _)| call == "answerCallbackQuery")
+            .map(|(_, body)| body["text"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        let ended = "This alert has ended";
+        let silenced = "Silenced until it ends. If it gets worse, it will tell";
+        assert_eq!(answers, [ended, "", ended, "", "You are on it", silenced]);
+    }
+
+    #[tokio::test]
     async fn only_the_linked_chat_can_send_a_test() {
         let (_server, listener) = telegram(&[]).await;
         let code = listener.first.code().await;
@@ -709,7 +825,7 @@ mod tests {
             .await;
         let press = |chat: i64| {
             let update = json!({"callback_query": {"id": "1", "data": "test",
-                "message": {"chat": {"id": chat, "type": "private"}}}});
+                "from": {"first_name": "Ana"}, "message": {"chat": {"id": chat, "type": "private"}}}});
             serde_json::from_value::<Update>(update).unwrap()
         };
         listener.write(6, "private", "/test").await;
@@ -790,9 +906,9 @@ mod tests {
             add(&plain, "1:x", "c"),
             add(&config("chat_id = 1"), "3:x", "d"),
         ];
-        assert_eq!(listeners(&all).unwrap().len(), 2);
+        assert_eq!(listeners(&all, &[]).unwrap().len(), 2);
         all.push(add(&webhook, "1:x", "e"));
-        let error = listeners(&all).err().unwrap().to_string();
+        let error = listeners(&all, &[]).err().unwrap().to_string();
         assert!(error.contains("the same `webhook_url`"), "{error}");
     }
 

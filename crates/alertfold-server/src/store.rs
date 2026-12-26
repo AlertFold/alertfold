@@ -7,13 +7,15 @@ use std::{
 };
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::de::DeserializeOwned;
 
-use crate::incident::{Incident, Status};
+use crate::incident::{Incident, Silence, Status};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA: &str = include_str!("schema.sql");
+const SILENCES: &str = include_str!("silences.sql");
+const SCHEMA_VERSION: i64 = 3;
 
 /// After this many failures, about a day, a delivery waits for the next change
 /// of its incident.
@@ -61,6 +63,16 @@ pub struct Filter {
     pub source: Option<String>,
 }
 
+/// What somebody does about an incident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Acknowledge,
+    Release,
+    /// For some seconds, or until it ends.
+    Silence(Option<i64>),
+    Unsilence,
+}
+
 /// How many incidents are alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tally {
@@ -95,11 +107,13 @@ impl Store {
         match version {
             0 => {
                 let transaction = connection.transaction()?;
-                transaction.execute_batch(include_str!("schema.sql"))?;
+                transaction.execute_batch(SCHEMA)?;
+                transaction.execute_batch(SILENCES)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }
-            1 => upgrade(&mut connection)?,
+            1 => upgrade_1(&mut connection)?,
+            2 => upgrade_2(&mut connection)?,
             SCHEMA_VERSION => {}
             newer => return Err(StoreError::Newer(newer)),
         }
@@ -184,9 +198,98 @@ impl Store {
                 now,
             };
             for id in &closed {
-                at.revive(t, *id)?;
+                at.ended(t, *id)?;
             }
             Ok(closed.len())
+        })
+        .await
+    }
+
+    /// What somebody does about an open incident, from a destination that has it.
+    /// False if there is no such incident.
+    pub async fn act(
+        &self,
+        destination: &str,
+        id: i64,
+        action: Action,
+        who: &str,
+        now: Timestamp,
+    ) -> Result<bool> {
+        let (destination, who) = (destination.to_owned(), who.to_owned());
+        self.run(move |t| {
+            let source: Option<String> = t
+                .query_row(
+                    "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND EXISTS (
+                         SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2)",
+                    params![id, destination],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(source) = source else {
+                return Ok(false);
+            };
+            match action {
+                Action::Acknowledge | Action::Release => {
+                    let who = (action == Action::Acknowledge).then_some(who);
+                    t.execute(
+                        "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
+                        params![id, who],
+                    )?;
+                }
+                Action::Silence(seconds) => {
+                    let until = seconds
+                        .and_then(|s| now.checked_add(SignedDuration::from_secs(s)).ok())
+                        .map(Timestamp::as_millisecond);
+                    t.execute(
+                        "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
+                         SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
+                        params![id, until, who],
+                    )?;
+                }
+                Action::Unsilence => {
+                    t.execute(
+                        "DELETE FROM silences WHERE (source, key) IN (
+                             SELECT source, key FROM incidents WHERE id = ?1)",
+                        params![id],
+                    )?;
+                }
+            }
+            t.execute(
+                "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
+                params![id],
+            )?;
+            let at = Place {
+                source: &source,
+                now: now.as_millisecond(),
+            };
+            at.revive(t, id)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Ends the silences whose time is over. What is still going on is told again,
+    /// as if it was new.
+    pub async fn wake(&self, now: Timestamp) -> Result<usize> {
+        self.run(move |t| {
+            let now = now.as_millisecond();
+            let open = t
+                .prepare("SELECT id FROM known_incidents WHERE silenced_until <= ?1")?
+                .query_map(params![now], |row| row.get(0))?
+                .collect::<std::result::Result<Vec<i64>, _>>()?;
+            for id in open {
+                t.execute(
+                    "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
+                    params![id],
+                )?;
+                t.execute(
+                    "UPDATE deliveries SET status = NULL, severity = NULL, attempts = 0,
+                            next_attempt_at = ?2
+                     WHERE incident_id = ?1",
+                    params![id, now],
+                )?;
+            }
+            Ok(t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?)
         })
         .await
     }
@@ -199,9 +302,10 @@ impl Store {
                 .query_row(
                     "SELECT i.*, d.attempts, d.status AS told_status, d.severity AS told_severity,
                             d.refs
-                     FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                     FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                      WHERE d.destination = ?1 AND d.revision < i.revision
                        AND d.attempts < ?2 AND d.next_attempt_at <= ?3
+                       AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                      ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
                     params![destination, MAX_ATTEMPTS, now.as_millisecond()],
@@ -229,9 +333,10 @@ impl Store {
         self.run(move |t| {
             let next: Option<i64> = t.query_row(
                 "SELECT min(d.next_attempt_at)
-                 FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                 FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.destination = ?1 AND d.revision < i.revision
-                   AND d.attempts < ?2",
+                   AND d.attempts < ?2
+                   AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
                 params![destination, MAX_ATTEMPTS],
                 |row| row.get(0),
             )?;
@@ -307,7 +412,7 @@ impl Store {
     pub async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
         self.run(move |t| {
             let mut statement = t.prepare(
-                "SELECT * FROM incidents
+                "SELECT * FROM known_incidents
                  WHERE (status = 'open') = ?1
                    AND (?2 IS NULL OR nature = ?2)
                    AND (?3 IS NULL OR severity = ?3)
@@ -358,7 +463,7 @@ impl Store {
     pub async fn incident(&self, id: i64) -> Result<Option<Incident>> {
         self.run(move |t| {
             Ok(t.query_row(
-                "SELECT * FROM incidents WHERE id = ?1",
+                "SELECT * FROM known_incidents WHERE id = ?1",
                 params![id],
                 incident,
             )
@@ -372,8 +477,9 @@ impl Store {
         self.run(move |t| {
             let health = t.query_row(
                 "SELECT count(*), max(d.last_error)
-                 FROM deliveries d JOIN incidents i ON i.id = d.incident_id
-                 WHERE d.destination = ?1 AND d.revision < i.revision",
+                 FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                 WHERE d.destination = ?1 AND d.revision < i.revision
+                   AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
                 params![destination],
                 |row| {
                     Ok(Health {
@@ -454,15 +560,33 @@ impl Store {
     }
 }
 
-/// Rebuilds the tables of a database from before the first release, after
-/// leaving a copy of it next to it.
-fn upgrade(connection: &mut Connection) -> Result<()> {
+/// Leaves a copy of the database next to it: an older Alertfold does not open
+/// one that was upgraded.
+fn copy(connection: &Connection, version: i64) -> Result<()> {
     if let Some(path) = connection.path().filter(|path| !path.is_empty()) {
-        let copy = format!("{path}.v1");
+        let copy = format!("{path}.v{version}");
         if !Path::new(&copy).exists() {
             connection.execute("VACUUM INTO ?1", [copy])?;
         }
     }
+    Ok(())
+}
+
+/// Adds what people do about an incident.
+fn upgrade_2(connection: &mut Connection) -> Result<()> {
+    copy(connection, 2)?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch("ALTER TABLE incidents ADD acknowledged_by TEXT;")?;
+    transaction.execute_batch(SILENCES)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Rebuilds the tables of a database from before the first release, after
+/// leaving a copy of it next to it.
+fn upgrade_1(connection: &mut Connection) -> Result<()> {
+    copy(connection, 1)?;
     let transaction = connection.transaction()?;
     transaction.execute_batch(
         "DROP INDEX incidents_live; DROP INDEX incidents_recent;
@@ -471,7 +595,8 @@ fn upgrade(connection: &mut Connection) -> Result<()> {
          ALTER TABLE channel_state RENAME TO old_channel_state;
          ALTER TABLE source_activity RENAME TO old_source_activity;",
     )?;
-    transaction.execute_batch(include_str!("schema.sql"))?;
+    transaction.execute_batch(SCHEMA)?;
+    transaction.execute_batch(SILENCES)?;
     for (table, columns) in [
         (
             "incidents",
@@ -565,7 +690,24 @@ impl Place<'_> {
                 |row| row.get(0),
             )
             .optional()?;
-        id.map_or(Ok(()), |id| self.revive(t, id))
+        id.map_or(Ok(()), |id| self.ended(t, id))
+    }
+
+    /// Whoever was not told of it because of a silence does not hear of its end.
+    fn ended(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.execute(
+            "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND EXISTS (
+                 SELECT 1 FROM incidents i JOIN silences s ON s.source = i.source AND s.key = i.key
+                 WHERE i.id = ?1
+                   AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity))",
+            params![id],
+        )?;
+        t.execute(
+            "DELETE FROM silences WHERE until IS NULL
+                 AND (source, key) IN (SELECT source, key FROM incidents WHERE id = ?1)",
+            params![id],
+        )?;
+        self.revive(t, id)
     }
 
     /// Gives deliveries that were given up on another chance.
@@ -598,6 +740,17 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
             .get::<_, Option<i64>>("resolved_at")?
             .map(time)
             .transpose()?,
+        acknowledged_by: row.get("acknowledged_by")?,
+        silenced: match row.get("silenced_by")? {
+            Some(by) => Some(Silence {
+                by,
+                until: row
+                    .get::<_, Option<i64>>("silenced_until")?
+                    .map(time)
+                    .transpose()?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -933,6 +1086,124 @@ mod tests {
         assert_eq!(tallies.len(), 3);
     }
 
+    async fn act(store: &Store, id: i64, action: Action, second: i64) -> bool {
+        store
+            .act("ops", id, action, "Ana", at(second))
+            .await
+            .unwrap()
+    }
+
+    async fn told(store: &Store, second: i64) -> Option<Pending> {
+        let next = pending(store, second).await?;
+        store
+            .delivered("ops", &next, vec!["m1".into()])
+            .await
+            .unwrap();
+        Some(next)
+    }
+
+    #[tokio::test]
+    async fn only_an_open_incident_of_the_destination_can_be_acted_on() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+        let other = store.act("other", 1, Action::Acknowledge, "Eve", at(1));
+        assert!(!other.await.unwrap());
+        assert!(!act(&store, 2, Action::Acknowledge, 1).await);
+
+        assert!(act(&store, 1, Action::Acknowledge, 1).await);
+        let next = told(&store, 1).await.unwrap().incident;
+        assert_eq!(next.acknowledged_by.as_deref(), Some("Ana"));
+        assert!(act(&store, 1, Action::Release, 2).await);
+        let next = told(&store, 2).await.unwrap().incident;
+        assert_eq!(next.acknowledged_by, None);
+
+        send(&store, Event::resolved("db"), 3).await;
+        assert!(!act(&store, 1, Action::Acknowledge, 4).await);
+    }
+
+    #[tokio::test]
+    async fn a_silenced_problem_that_comes_back_is_told_when_the_silence_ends() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+        act(&store, 1, Action::Silence(Some(3_600)), 1).await;
+        let silence = told(&store, 1).await.unwrap().incident.silenced.unwrap();
+        assert_eq!(
+            (silence.by.as_str(), silence.until),
+            ("Ana", Some(at(3_601)))
+        );
+        send(&store, Event::resolved("db"), 2).await;
+        assert_eq!(
+            told(&store, 2).await.unwrap().incident.status,
+            Status::Resolved
+        );
+
+        // Again and gone: nobody hears of either.
+        send(&store, Event::Firing(details("db", Severity::Warning)), 3).await;
+        assert!(pending(&store, 3).await.is_none());
+        assert_eq!(store.health("ops").await.unwrap().waiting, 0);
+        send(&store, Event::resolved("db"), 4).await;
+        assert!(pending(&store, 4).await.is_none());
+
+        // Again, and still there when the silence ends.
+        send(&store, Event::Firing(details("db", Severity::Warning)), 5).await;
+        assert_eq!(store.wake(at(3_600)).await.unwrap(), 0);
+        assert!(pending(&store, 3_600).await.is_none());
+        assert_eq!(store.wake(at(3_601)).await.unwrap(), 1);
+        let next = told(&store, 3_601).await.unwrap();
+        assert_eq!((next.told, next.incident.silenced), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_silence_does_not_hide_what_gets_worse() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+        act(&store, 1, Action::Silence(None), 1).await;
+        told(&store, 1).await.unwrap();
+        send(&store, Event::Firing(details("db", Severity::Critical)), 2).await;
+        assert_eq!(told(&store, 2).await.unwrap().incident.silenced, None);
+
+        // Until it ends means that the next time it is told.
+        act(&store, 1, Action::Silence(None), 3).await;
+        assert!(told(&store, 3).await.unwrap().incident.silenced.is_some());
+        send(&store, Event::resolved("db"), 4).await;
+        told(&store, 4).await.unwrap();
+        send(&store, Event::Firing(details("db", Severity::Critical)), 5).await;
+        assert_eq!(told(&store, 5).await.unwrap().incident.silenced, None);
+    }
+
+    #[tokio::test]
+    async fn the_database_from_before_the_buttons_is_upgraded() {
+        let name = format!("alertfold-{}-buttons.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let store = Store::open(&path).unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+        store
+            .run(|t| {
+                t.execute_batch(
+                    "DROP VIEW known_incidents; DROP TABLE silences;
+                     ALTER TABLE incidents DROP acknowledged_by; PRAGMA user_version = 2;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert!(path.with_extension("db.v2").exists());
+        assert!(pending(&store, 1).await.is_none());
+        assert!(act(&store, 1, Action::Acknowledge, 1).await);
+        assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
+        drop(store);
+        for end in ["db", "db.v2", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(end));
+        }
+    }
+
     #[tokio::test]
     async fn an_old_database_keeps_everything() {
         let name = format!("alertfold-{}-upgrade.db", std::process::id());
@@ -949,7 +1220,10 @@ mod tests {
             .unwrap();
         store
             .run(|t| {
-                t.execute_batch("ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;")?;
+                t.execute_batch(
+                    "DROP VIEW known_incidents; DROP TABLE silences;
+                     ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;",
+                )?;
                 Ok(())
             })
             .await

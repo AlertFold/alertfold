@@ -15,7 +15,10 @@ use tracing::error;
 
 use crate::{
     app::App,
-    channels::telegram::onboarding::{self, Links},
+    channels::telegram::{
+        buttons::silenced,
+        onboarding::{self, Links},
+    },
     incident::{Incident, Status, duration},
     store::{Filter, StoreError, Tally},
 };
@@ -96,6 +99,7 @@ struct Row {
     first: String,
     last: String,
     ended: Option<String>,
+    silenced: Option<String>,
 }
 
 struct DestinationRow {
@@ -365,6 +369,7 @@ fn row(incident: Incident, now: Timestamp) -> Row {
         when: ago(at, now),
         first: exact(incident.first_seen),
         last: exact(incident.last_seen),
+        silenced: incident.silenced.as_ref().map(silenced),
         ended: match (incident.quiet(), incident.duration()) {
             (Some(quiet), _) => Some(format!("Closed: no news of it for {quiet}")),
             (None, duration) => duration.map(|duration| format!("Resolved after {duration}")),

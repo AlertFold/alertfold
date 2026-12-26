@@ -2,6 +2,7 @@
 //! topics.
 
 mod api;
+pub mod buttons;
 pub mod onboarding;
 pub mod template;
 
@@ -31,6 +32,8 @@ pub struct Telegram {
     /// `None` until somebody links a chat, which is then in the store.
     chat_id: Option<i64>,
     webhook_url: Option<String>,
+    listens: bool,
+    buttons: bool,
     create_topics: bool,
     topics: BTreeMap<Nature, i64>,
     sound_from: Severity,
@@ -63,6 +66,8 @@ impl Telegram {
             bot: Bot::new(http, &config.api_url, token),
             chat_id: config.chat_id,
             webhook_url: config.webhook_url.clone(),
+            listens: config.listens(),
+            buttons: config.buttons.unwrap_or(config.chat_id.is_none()),
             create_topics: config.create_topics,
             topics: config.topics.clone(),
             sound_from: config.sound_from,
@@ -163,15 +168,21 @@ impl Telegram {
     }
 
     fn message(&self, incident: &Incident) -> Message {
-        let Some(template) = self.own_template(incident.nature) else {
-            return Message::standard(incident);
+        let (text, own) = match self.own_template(incident.nature) {
+            Some(template) => match template.render(incident) {
+                Ok(text) => (buttons::with_state(text, incident), true),
+                Err(why) => {
+                    self.blame(incident.nature, Some(why));
+                    (standard(incident), false)
+                }
+            },
+            None => (standard(incident), false),
         };
-        match template.render(incident) {
-            Ok(text) => Message { text, own: true },
-            Err(why) => {
-                self.blame(incident.nature, Some(why));
-                Message::standard(incident)
-            }
+        let keyboard = self.buttons.then(|| buttons::keyboard(incident)).flatten();
+        Message {
+            text,
+            own,
+            keyboard,
         }
     }
 
@@ -199,10 +210,14 @@ impl Telegram {
         message: &Message,
     ) -> Result<Value, Refusal> {
         body["text"] = message.text.as_str().into();
+        // Without it, the ones there were go away.
+        if let Some(keyboard) = &message.keyboard {
+            body["reply_markup"] = keyboard.clone();
+        }
         match self.bot.call(call, body).await {
             Err(Refusal::Said(why)) if message.own && is_about_the_text(&why) => {
                 self.blame(incident.nature, Some(why));
-                body["text"] = template::standard(incident).into();
+                body["text"] = standard(incident).into();
                 self.bot.call(call, body).await
             }
             result => {
@@ -349,6 +364,7 @@ impl Channel for Telegram {
         let message = Message {
             text: format!("🧪 <i>Test</i>\n{text}"),
             own: false,
+            keyboard: None,
         };
         self.deliver(incident, &message).await.map(|_| ())
     }
@@ -358,15 +374,11 @@ struct Message {
     text: String,
     /// Made with a template of the configuration.
     own: bool,
+    keyboard: Option<Value>,
 }
 
-impl Message {
-    fn standard(incident: &Incident) -> Self {
-        Self {
-            text: template::standard(incident),
-            own: false,
-        }
-    }
+fn standard(incident: &Incident) -> String {
+    buttons::with_state(template::standard(incident), incident)
 }
 
 fn is_about_the_text(why: &str) -> bool {
@@ -450,6 +462,8 @@ mod tests {
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,
+            acknowledged_by: None,
+            silenced: None,
         }
     }
 
@@ -463,6 +477,46 @@ mod tests {
             Store::in_memory().unwrap(),
             "ops".into(),
         )
+    }
+
+    #[test]
+    fn buttons_and_who_did_what_are_in_the_message() {
+        let mut incident = incident();
+        // Nobody would read what they send.
+        let without = telegram("http://unused", "").message(&incident);
+        assert_eq!(without.keyboard, None);
+
+        let telegram = telegram(
+            "http://unused",
+            "buttons = true\ntemplate = \"{{ title }}\"",
+        );
+        let texts = |incident: &Incident| -> Vec<String> {
+            let rows = telegram.message(incident).keyboard.unwrap_or_default();
+            let rows = rows["inline_keyboard"].as_array().cloned();
+            rows.iter()
+                .flatten()
+                .flat_map(|row| row.as_array().unwrap())
+                .map(|button| button["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            texts(&incident),
+            ["✋ I'm on it", "🔕 1 hour", "🔕 1 day", "🔕 Until it ends"]
+        );
+        incident.acknowledged_by = Some("Ana <Gil>".into());
+        incident.silenced = Some(crate::incident::Silence {
+            by: "Bo".into(),
+            until: Some(Timestamp::UNIX_EPOCH),
+        });
+        assert_eq!(texts(&incident), ["↩️ Release", "🔔 Unsilence"]);
+        assert_eq!(
+            telegram.message(&incident).text,
+            "Web &lt;1&gt; is failing\n✋ Ana &lt;Gil&gt; is on it\n\
+             🔕 Silenced by Bo until Jan 1, 00:00 UTC"
+        );
+        incident.status = Status::Resolved;
+        assert_eq!(telegram.message(&incident).text, "Web &lt;1&gt; is failing");
+        assert!(texts(&incident).is_empty());
     }
 
     async fn answer(

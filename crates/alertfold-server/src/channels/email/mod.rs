@@ -262,6 +262,8 @@ mod tests {
             first_seen: at(0),
             last_seen: at(0),
             resolved_at: None,
+            acknowledged_by: None,
+            silenced: None,
         }
     }
 

@@ -63,7 +63,8 @@ struct Variables<'a> {
     quiet: Option<String>,
 }
 
-pub const VARIABLES: [&str; 17] = [
+pub const VARIABLES: [&str; 19] = [
+    "acknowledged_by",
     "count",
     "duration",
     "first_seen",
@@ -77,6 +78,7 @@ pub const VARIABLES: [&str; 17] = [
     "resolved_at",
     "service",
     "severity",
+    "silenced",
     "source",
     "status",
     "summary",
@@ -188,7 +190,7 @@ fn write(out: &mut Output<'_>, _: &mut State<'_, '_>, value: &Value) -> Result<(
         .map_err(|_| Error::from(ErrorKind::WriteFailure))
 }
 
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -296,6 +298,8 @@ mod tests {
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,
+            acknowledged_by: None,
+            silenced: None,
         }
     }
 

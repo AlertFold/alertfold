@@ -44,6 +44,17 @@ pub struct Incident {
     pub first_seen: Timestamp,
     pub last_seen: Timestamp,
     pub resolved_at: Option<Timestamp>,
+    /// Who said that they are on it.
+    pub acknowledged_by: Option<String>,
+    pub silenced: Option<Silence>,
+}
+
+/// Somebody does not want to hear about it for now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Silence {
+    pub by: String,
+    /// Without one, until it ends.
+    pub until: Option<Timestamp>,
 }
 
 impl Incident {
