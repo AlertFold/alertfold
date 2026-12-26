@@ -35,6 +35,9 @@ pub struct Source<S = Secret> {
     pub allowed_natures: Option<Vec<Nature>>,
     /// The only destinations its incidents may reach, whatever the routes say.
     pub allowed_destinations: Option<Vec<String>>,
+    /// Closes an alert that the source has not repeated for this long, if it is
+    /// still sending others. Only for one that repeats what is going on.
+    pub stale_after_hours: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -324,6 +327,12 @@ impl<S> Settings<S> {
         let destinations = names("destination", self.destinations.iter().map(|d| &d.name))?;
 
         for source in &self.sources {
+            if source.stale_after_hours == Some(0) {
+                return Err(format!(
+                    "source {:?}: `stale_after_hours` is at least 1",
+                    source.name
+                ));
+            }
             if source.allowed_natures.is_some() && source.kind != SourceKind::Events {
                 return Err(format!(
                     "source {:?}: `allowed_natures` is only for kind = \"events\"",
@@ -389,6 +398,7 @@ impl<S> Settings<S> {
                 nature: source.nature,
                 allowed_natures: source.allowed_natures,
                 allowed_destinations: source.allowed_destinations,
+                stale_after_hours: source.stale_after_hours,
             });
         }
         let mut destinations = Vec::new();

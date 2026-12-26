@@ -213,7 +213,7 @@ async fn prepare(
     }
     incident.status = given.status;
     incident.resolved_at = match given.status {
-        Status::Resolved => incident.resolved_at.or(Some(Timestamp::now())),
+        Status::Resolved => incident.resolved_at.or(Some(incident.last_seen)),
         Status::Open | Status::Notice => None,
     };
     Ok((Arc::clone(channel), incident))

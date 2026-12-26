@@ -15,6 +15,8 @@ CREATE TABLE incidents (
     revision INTEGER NOT NULL DEFAULT 1,
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
+    -- After last_seen if its source stopped repeating it, and never said that it
+    -- ended.
     resolved_at INTEGER
 ) STRICT;
 -- One open incident and one notice per problem.

@@ -202,9 +202,10 @@ fn subject(incident: &Incident) -> String {
 
 fn state(incident: &Incident) -> String {
     match (incident.status, incident.severity) {
-        (Status::Resolved, _) => match incident.duration() {
-            Some(duration) => format!("✅ Resolved after {duration}"),
-            None => "✅ Resolved".to_owned(),
+        (Status::Resolved, _) => match (incident.quiet(), incident.duration()) {
+            (Some(quiet), _) => format!("⚪ Closed: no news of it for {quiet}"),
+            (None, Some(duration)) => format!("✅ Resolved after {duration}"),
+            (None, None) => "✅ Resolved".to_owned(),
         },
         (_, Severity::Critical) => "🔴 Critical".to_owned(),
         (_, Severity::Warning) => "🟠 Warning".to_owned(),
@@ -214,6 +215,7 @@ fn state(incident: &Incident) -> String {
 
 fn color(incident: &Incident) -> &'static str {
     match (incident.status, incident.severity) {
+        (Status::Resolved, _) if incident.quiet().is_some() => "#57606a",
         (Status::Resolved, _) => "#1a7f37",
         (_, Severity::Critical) => "#cf222e",
         (_, Severity::Warning) => "#bc4c00",
@@ -327,7 +329,8 @@ mod tests {
         let start = incident();
         let mut end = start.clone();
         end.status = Status::Resolved;
-        end.resolved_at = Some(Timestamp::from_second(1_800_000_300).unwrap());
+        end.last_seen = Timestamp::from_second(1_800_000_300).unwrap();
+        end.resolved_at = Some(end.last_seen);
         let (first, last) = (letter(&start), letter(&end));
         assert_eq!(first.thread, "<alertfold.7.1800000000000@example.com>");
         assert_eq!(first.thread, last.thread);
@@ -336,6 +339,14 @@ mod tests {
             last.text.starts_with("✅ Resolved after 5m"),
             "{}",
             last.text
+        );
+
+        // Nobody said that this one ended.
+        end.last_seen = start.last_seen;
+        let quiet = letter(&end).text;
+        assert!(
+            quiet.starts_with("⚪ Closed: no news of it for 5m"),
+            "{quiet}"
         );
 
         let mut other = start.clone();

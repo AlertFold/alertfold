@@ -177,9 +177,21 @@ impl App {
                 }
             })
             .collect();
-        self.store
-            .ingest(&source.name, events, Timestamp::now())
-            .await?;
+        let now = Timestamp::now();
+        self.store.ingest(&source.name, events, now).await?;
+        // Only now that it is speaking: when a source is down all its alerts are
+        // quiet, and they are not over.
+        if let Some(hours) = source.stale_after_hours {
+            let before = now.checked_sub(SignedDuration::from_hours(i64::from(hours)));
+            let before = before.unwrap_or(Timestamp::MIN);
+            let closed = self.store.close_quiet(&source.name, before, now).await?;
+            if closed > 0 {
+                info!(
+                    source = source.name,
+                    closed, "closed what it stopped repeating"
+                );
+            }
+        }
         for bell in &self.bells {
             bell.notify_one();
         }

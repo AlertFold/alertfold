@@ -60,6 +60,25 @@ Some rules find something that happened, such as a login, and not a problem that
 lasts. Their end only means that time passed. With the label `once: "true"` they
 are a notice, which is never resolved, and the next time is a new one.
 
+An alert that ends while Alertmanager mutes it, with a silence or an
+`inhibit_rule`, is never resolved, because Alertmanager does not tell. What is
+going on is repeated every `repeat_interval`, so `stale_after_hours` in the
+source closes what is not. Make it more than twice that interval:
+
+```toml
+[[sources]]
+name = "prometheus"
+kind = "alertmanager"
+stale_after_hours = 12 # repeat_interval: 4h
+```
+
+- The message says that there is no news of it, and not that it is resolved.
+- It is closed when the source sends something else. If the source is down,
+  nothing is closed.
+- If it is still going on, the next time it is a new alert.
+
+Leave it out for a source that does not repeat, such as Gatus or Trivy.
+
 The link to Prometheus is only there if it opens from outside: start it with
 `--web.external-url=https://prometheus.example.com`.
 
@@ -154,3 +173,6 @@ severity changes and when it ends. With a `secret`, each request has:
 
 Compare the signature in constant time, and refuse a timestamp that is a few
 minutes old. The same incident may arrive twice.
+
+If its `resolved_at` is after its `last_seen`, nobody said that it ended: it was
+closed by `stale_after_hours`.
