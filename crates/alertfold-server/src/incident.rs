@@ -14,6 +14,8 @@ pub enum Status {
 }
 
 impl Status {
+    pub const ALL: &'static [Self] = &[Self::Open, Self::Resolved, Self::Notice];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",

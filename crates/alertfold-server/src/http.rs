@@ -26,6 +26,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/playground/send", post(playground::send))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), password))
         .route("/style.css", get(web::style))
+        .route("/index.js", get(web::script))
         .route("/playground.js", get(playground::script))
         .route("/healthz", get(healthz))
         .route("/api/v1/events", post(events))
@@ -132,7 +133,7 @@ async fn security_headers(mut response: Response) -> Response {
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
     ] {
-        // The playground has a policy of its own.
+        // The pages with scripts have policies of their own.
         headers
             .entry(name)
             .or_insert(HeaderValue::from_static(value));

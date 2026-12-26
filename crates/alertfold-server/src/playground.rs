@@ -75,11 +75,8 @@ pub async fn script() -> impl IntoResponse {
 async fn page(app: &App) -> Result<Page<'_>, StoreError> {
     let mut real = Vec::new();
     for open in [true, false] {
-        let filter = Filter {
-            open,
-            ..Filter::default()
-        };
-        real.extend(app.store.incidents(filter, MAX_REAL).await?);
+        let filter = Filter::default();
+        real.extend(app.store.incidents(open, filter, MAX_REAL).await?);
     }
     Ok(Page {
         destinations: app
