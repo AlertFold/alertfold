@@ -2,6 +2,8 @@
   {% if !row.incident.summary.is_empty() %}<p>{{ row.incident.summary }}</p>{% endif %}
   <div class="meta">
     {% if let Some(ended) = row.ended %}<span class="tone">{{ ended }}</span><span>{{ row.incident.severity }}</span>{% else %}<span class="tone">{{ row.incident.severity }}</span>{% endif %}
+    {% if let Some(who) = row.incident.acknowledged_by %}<span>✋ {{ who }} is on it</span>{% endif %}
+    {% if let Some(silenced) = row.silenced %}<span>🔕 {{ silenced }}</span>{% endif %}
     <span>{{ row.nature }}</span>
     <span>{{ row.incident.source }}</span>
     {% if let Some(service) = row.service %}<span>{{ service }}</span>{% endif %}

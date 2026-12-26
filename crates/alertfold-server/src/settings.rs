@@ -70,6 +70,10 @@ pub struct TelegramConfig<S = Secret> {
     /// The public address of Alertfold, for Telegram to send there what people
     /// write to the bot. Without it, Alertfold asks for it.
     pub webhook_url: Option<String>,
+    /// Buttons to acknowledge and silence an alert. They need Alertfold to read
+    /// what the bot gets, which only one program can do. By default, only
+    /// without a `chat_id`, because then it reads it anyway.
+    pub buttons: Option<bool>,
     /// Create one topic per nature. In a group, the bot needs the right to
     /// manage topics.
     #[serde(default = "yes")]
@@ -207,11 +211,17 @@ fn yes() -> bool {
 }
 
 impl<S> TelegramConfig<S> {
+    /// Whether to read what the bot gets.
+    pub fn listens(&self) -> bool {
+        self.buttons.unwrap_or(self.chat_id.is_none()) || self.chat_id.is_none()
+    }
+
     fn try_map<T, E>(self, read: impl FnOnce(S) -> Result<T, E>) -> Result<TelegramConfig<T>, E> {
         Ok(TelegramConfig {
             token: read(self.token)?,
             chat_id: self.chat_id,
             webhook_url: self.webhook_url,
+            buttons: self.buttons,
             create_topics: self.create_topics,
             topics: self.topics,
             sound_from: self.sound_from,
@@ -366,8 +376,8 @@ impl<S> Settings<S> {
                 continue;
             };
             if let Some(url) = &telegram.webhook_url {
-                let problem = if telegram.chat_id.is_some() {
-                    "is of no use with a `chat_id`"
+                let problem = if !telegram.listens() {
+                    "is of no use with a `chat_id` and without `buttons`"
                 } else if !url.starts_with("https://") {
                     "has to start with https://"
                 } else {

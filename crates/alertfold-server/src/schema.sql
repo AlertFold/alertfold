@@ -17,7 +17,8 @@ CREATE TABLE incidents (
     last_seen INTEGER NOT NULL,
     -- After last_seen if its source stopped repeating it, and never said that it
     -- ended.
-    resolved_at INTEGER
+    resolved_at INTEGER,
+    acknowledged_by TEXT
 ) STRICT;
 -- One open incident and one notice per problem.
 CREATE UNIQUE INDEX incidents_live ON incidents (source, key, status)

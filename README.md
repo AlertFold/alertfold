@@ -64,8 +64,18 @@ destination for each with the same token. Each one has its own link, and the
 routes say which alerts go where: for example, all to the group and only the
 critical ones to you.
 
+An open alert has buttons, for anyone in the chat:
+
+- **I'm on it:** every chat that has the alert, and the page, show who.
+- **🔕 1 hour, 1 day or until it ends:** nobody gets new messages about that
+  problem, even if it ends and comes back. The messages there are still change.
+  If it gets worse than it was, it tells anyway. If it is still there when the
+  time is over, it tells again.
+
 Use a bot only for Alertfold: Telegram gives each message to one reader. For a
 bot that something else already reads, write the `chat_id` in the configuration.
+Then there are no buttons, unless you set `buttons = true` because nothing else
+reads it.
 
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
@@ -141,7 +151,8 @@ templates.update = "{{ icon }} {{ title }}"
   `severity` (`critical`, `warning`, `info`), `status` (`open`, `resolved`,
   `notice`), `duration` once resolved, `quiet` if it was closed without news of
   it, `count`, `labels.NAME`, `links` (each with
-  `title` and `url`), `first_seen`, `last_seen`, `resolved_at` and `id`.
+  `title` and `url`), `first_seen`, `last_seen`, `resolved_at` and `id`. Who is
+  on it and the silence are added below.
 - **Syntax:** the one of [Jinja](https://docs.rs/minijinja/latest/minijinja/syntax/),
   with [the HTML that Telegram takes](https://core.telegram.org/bots/api#html-style).
   What comes from the alert is escaped.

@@ -259,6 +259,8 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         first_seen,
         last_seen: now,
         resolved_at: None,
+        acknowledged_by: None,
+        silenced: None,
     }
 }
 

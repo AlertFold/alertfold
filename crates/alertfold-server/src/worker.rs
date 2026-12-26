@@ -132,10 +132,14 @@ enum Wait {
 
 fn plan(pending: &Pending, can_edit: bool) -> Plan {
     let now = (pending.incident.status, pending.incident.severity);
+    let silenced = pending.incident.silenced.is_some();
     match pending.told {
+        // It ended before it was told again.
+        None if can_edit && now.0 != Status::Open && !pending.refs.is_empty() => Plan::Edit,
         None => Plan::Send,
+        Some(_) if silenced && !can_edit => Plan::Nothing,
         // Editing makes no sound, and this has to be noticed.
-        Some((_, before)) if now.0 == Status::Open && now.1 > before => Plan::Send,
+        Some((_, before)) if now.0 == Status::Open && now.1 > before && !silenced => Plan::Send,
         Some(_) if can_edit => Plan::Edit,
         Some(before) if before != now => Plan::Send,
         Some(_) => Plan::Nothing,
@@ -260,6 +264,52 @@ mod tests {
                 "send open warning",
                 "send open critical",
                 "send resolved critical"
+            ]
+        );
+    }
+
+    async fn silenced(can_edit: bool) -> Vec<String> {
+        let fake = Fake {
+            can_edit,
+            ..Fake::default()
+        };
+        let worker = worker(&fake);
+        let now = Timestamp::now();
+        report(&worker, firing(Severity::Warning, "a")).await;
+        let silence = crate::store::Action::Silence(Some(60));
+        let before = now - jiff::SignedDuration::from_secs(120);
+        let done = worker.store.act("ops", 1, silence, "Ana", before).await;
+        assert!(done.unwrap());
+        report(&worker, firing(Severity::Info, "b")).await;
+        report(&worker, firing(Severity::Warning, "c")).await;
+        fake.log.lock().unwrap().push("wake".into());
+        assert_eq!(worker.store.wake(now).await.unwrap(), 1);
+        while worker.step().await.unwrap().is_none() {}
+        report(&worker, Event::resolved("k")).await;
+        fake.log.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_silence_only_changes_the_message_there_is() {
+        assert_eq!(
+            silenced(true).await,
+            [
+                "send open warning",
+                "edit m1 open info",
+                "edit m1 open warning",
+                "wake",
+                "send open warning",
+                "edit m1 resolved warning",
+                "edit m5 resolved warning",
+            ]
+        );
+        assert_eq!(
+            silenced(false).await,
+            [
+                "send open warning",
+                "wake",
+                "send open warning",
+                "send resolved warning",
             ]
         );
     }

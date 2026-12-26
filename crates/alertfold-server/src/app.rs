@@ -94,14 +94,14 @@ impl App {
                 bell,
             });
         }
-        let mut listeners = onboarding::listeners(&telegrams)?;
+        let bells: Vec<_> = workers
+            .iter()
+            .map(|worker| Arc::clone(&worker.bell))
+            .collect();
+        let mut listeners = onboarding::listeners(&telegrams, &bells)?;
         let inboxes = listeners
             .iter_mut()
             .filter_map(Listener::open_webhook)
-            .collect();
-        let bells = workers
-            .iter()
-            .map(|worker| Arc::clone(&worker.bell))
             .collect();
 
         let channels = workers
@@ -116,6 +116,7 @@ impl App {
         for listener in listeners {
             tasks.spawn(listener.run(stop.clone()));
         }
+        tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
         tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
         Ok((
             Arc::new(Self {
@@ -210,7 +211,7 @@ pub fn check(config: &Config) -> Result<(), StartError> {
             telegrams.push((telegram, Arc::default()));
         }
     }
-    onboarding::listeners(&telegrams)?;
+    onboarding::listeners(&telegrams, &[])?;
     Ok(())
 }
 
@@ -272,6 +273,21 @@ fn channel(
 /// Comparing hashes takes the same time however much of the secret is right.
 fn hash(secret: &str) -> Hash {
     Sha256::digest(secret.as_bytes()).into()
+}
+
+/// Ends the silences on time.
+async fn wake(store: Store, bells: Vec<Arc<Notify>>, mut stop: watch::Receiver<bool>) {
+    while !*stop.borrow() {
+        match store.wake(Timestamp::now()).await {
+            Ok(0) => {}
+            Ok(_) => bells.iter().for_each(|bell| bell.notify_one()),
+            Err(error) => warn!(%error, "cannot end the silences"),
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(30)) => {}
+            _ = stop.changed() => {}
+        }
+    }
 }
 
 async fn prune(store: Store, days: u32, mut stop: watch::Receiver<bool>) {
