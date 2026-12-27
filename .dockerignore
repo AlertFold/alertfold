@@ -5,3 +5,8 @@ alertfold.toml
 .env
 web/node_modules
 crates/alertfold-server/pages
+.github
+docs
+scripts
+try
+*.md
