@@ -16,3 +16,7 @@ export const blockedNow = (count: number) =>
 /** "1 alert", "1,200 alerts". */
 export const many = (count: number, one: string, several = `${one}s`) =>
   `${count.toLocaleString()} ${count === 1 ? one : several}`
+
+/** "a", "a and b", "a, b and c". */
+export const listed = (parts: string[]) =>
+  parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`

@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use axum::http::HeaderName;
 use serde::Deserialize;
 
-use crate::settings::{Destination, Route, Secret, Settings, Source};
+use crate::settings::{Destination, Place, Route, Secret, Settings, Source};
 
 #[derive(Debug)]
 pub struct Config<S = Secret> {
@@ -42,6 +42,8 @@ struct File {
     destinations: Vec<Destination<SecretRef>>,
     #[serde(default)]
     routes: Vec<Route>,
+    #[serde(default)]
+    places: Vec<Place>,
 }
 
 /// Exactly one of `password` and `no_password` has to be set.
@@ -113,6 +115,7 @@ impl Config<SecretRef> {
             sources: file.sources,
             destinations: file.destinations,
             routes: file.routes,
+            places: file.places,
         };
         settings.validate().map_err(ConfigError::Invalid)?;
         Ok(Self {
@@ -187,6 +190,7 @@ mod tests {
         let ntfy = |more: &str| {
             format!("{open}[[destinations]]\nname = \"a\"\n[destinations.ntfy]\n{more}\n")
         };
+        let place = |more: &str| format!("{open}[[places]]\nname = \"a\"\n{more}\n");
         let email = |more: &str| {
             format!(
                 "{open}[[destinations]]\nname = \"a\"\n[destinations.email]\n\
@@ -291,6 +295,26 @@ mod tests {
                      [destinations.grouping]\n"
                 ),
                 "a webhook gets each alert",
+            ),
+            (
+                &place("latitude = 91\nlongitude = 0\nservers = [\"a\"]"),
+                "goes from -90 to 90",
+            ),
+            (
+                &place("latitude = nan\nlongitude = 0\nservers = [\"a\"]"),
+                "goes from -90 to 90",
+            ),
+            (
+                &place("latitude = 0\nlongitude = 181\nservers = [\"a\"]"),
+                "goes from -180 to 180",
+            ),
+            (
+                &place("latitude = 0\nlongitude = 0\nservers = []"),
+                "needs one at least",
+            ),
+            (
+                &place("latitude = 0\nlongitude = 0\nservers = [\"a\", \"b\", \"a\"]"),
+                "twice",
             ),
             (&ntfy("topic = \"a b\""), "from 1 to 64 letters"),
             (

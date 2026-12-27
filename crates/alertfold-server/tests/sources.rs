@@ -188,4 +188,12 @@ fn the_templates_of_the_documentation_send_the_same() {
         .map(|field| field.split_once('=').unwrap().0)
         .collect();
     assert_eq!(documented, sent);
+
+    // What it fills in is JSON, or goes between quotes.
+    let template = section("Healthchecks").split("```").nth(1).unwrap();
+    let filled = template.replace("$JSON", "{}");
+    let documented: BTreeMap<String, Value> = serde_json::from_str(&filled).unwrap();
+    let sent = read("healthchecks/2-report-failed.json");
+    let sent: BTreeMap<String, Value> = serde_json::from_str(&sent).unwrap();
+    assert!(documented.keys().eq(sent.keys()));
 }

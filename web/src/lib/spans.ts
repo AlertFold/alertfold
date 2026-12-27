@@ -1,12 +1,6 @@
 import { keys, NATURES, RANK, SEVERITIES } from './filter'
 import type { Nature, Severity, Span } from './types'
 
-export interface Segment {
-  start: number
-  end: number
-  severity: Severity
-}
-
 const startOf = (span: Span) => Date.parse(span.start)
 
 /** A notice is a moment, and what is open goes on until now. */
@@ -15,36 +9,106 @@ export function endOf(span: Span, now: number) {
   return span.status === 'open' ? now : startOf(span)
 }
 
-/**
- * Folds what is going on at once into one strip: a segment per severity for
- * those that touch, or almost. The worst ones are last, to be drawn over the rest.
- */
-export function fold(spans: Span[], from: number, to: number): Segment[] {
-  const near = (to - from) / 250
-  const folded: Segment[] = []
-  for (const severity of keys(SEVERITIES).reverse()) {
-    let last: Segment | undefined
-    const those = spans
-      .filter((span) => span.severity === severity && endOf(span, to) >= from)
-      .map((span) => ({ start: Math.max(from, startOf(span)), end: endOf(span, to) }))
-      .sort((a, b) => a.start - b.start)
-    for (const { start, end } of those) {
-      if (last && start <= last.end + near) {
-        last.end = Math.max(last.end, end)
-      } else {
-        last = { start, end, severity }
-        folded.push(last)
-      }
-    }
-  }
-  return folded
+/** What went wrong, each time that it did. */
+export interface Problem {
+  key: string
+  title: string
+  source: string
+  service: string | null
+  nature: Nature
+  /** The worst of all the times. */
+  severity: Severity
+  /** The oldest first. */
+  spans: Span[]
+  open: boolean
+  /** How long, without counting twice what overlaps. */
+  lasted: number
 }
 
-/** The ones going on at about a time, the worst first. */
-export function around(spans: Span[], at: number, near: number, now: number) {
-  return spans
-    .filter((span) => startOf(span) <= at + near && endOf(span, now) >= at - near)
-    .sort((a, b) => RANK[b.severity] - RANK[a.severity])
+/** How long at least one of them was going on, from some time on. */
+export function lasting(spans: Span[], to: number, from = -Infinity) {
+  let total = 0
+  let until = from
+  for (const span of spans.toSorted((a, b) => startOf(a) - startOf(b))) {
+    const end = endOf(span, to)
+    total += Math.max(0, end - Math.max(until, startOf(span)))
+    until = Math.max(until, end)
+  }
+  return total
+}
+
+/**
+ * One for each thing that went wrong, however many times. The worst first, and
+ * last those that never changed: they were there before, and they still are.
+ */
+export function problems(spans: Span[], from: number, to: number): Problem[] {
+  const found = new Map<string, Span[]>()
+  for (const span of spans) {
+    if (span.status === 'notice') continue
+    const key = JSON.stringify([span.source, span.service, span.title, span.nature])
+    const those = found.get(key)
+    if (those) those.push(span)
+    else found.set(key, [span])
+  }
+  const order = keys(NATURES)
+  const same = ({ open, spans }: Problem) => open && spans.length === 1 && startOf(spans[0]) < from
+  return [...found]
+    .map(([key, unordered]) => {
+      const spans = unordered.toSorted((a, b) => startOf(a) - startOf(b))
+      const { title, source, service, nature } = spans[0]
+      const severity = keys(SEVERITIES).find((one) => spans.some((span) => span.severity === one))!
+      const open = spans.some((span) => span.status === 'open')
+      return { key, title, source, service, nature, severity, spans, open, lasted: lasting(spans, to) }
+    })
+    .sort(
+      (a, b) =>
+        Number(same(a)) - Number(same(b)) ||
+        RANK[b.severity] - RANK[a.severity] ||
+        order.indexOf(a.nature) - order.indexOf(b.nature) ||
+        Number(b.open) - Number(a.open) ||
+        b.lasted - a.lasted,
+    )
+}
+
+/** Notices that are too close to be drawn apart. */
+export interface Moment {
+  at: number
+  severity: Severity
+  spans: Span[]
+}
+
+export function moments(spans: Span[], near: number): Moment[] {
+  const found: Moment[] = []
+  for (const span of spans.toSorted((a, b) => startOf(a) - startOf(b))) {
+    const last = found.at(-1)
+    if (last && startOf(span) - last.at < near) {
+      last.spans.push(span)
+      if (RANK[span.severity] > RANK[last.severity]) last.severity = span.severity
+    } else {
+      found.push({ at: startOf(span), severity: span.severity, spans: [span] })
+    }
+  }
+  return found
+}
+
+export interface Recap {
+  /** When the last one ended, if none is going on. */
+  quietSince?: number
+  /** What began or ended in this time. */
+  natures: { nature: Nature; count: number; lasted: number }[]
+}
+
+export function recap(spans: Span[], from: number, to: number): Recap {
+  const wrong = spans.filter((span) => span.status !== 'notice')
+  const changed = wrong.filter((span) => span.end || startOf(span) >= from)
+  const quiet = wrong.length > 0 && wrong.every((span) => span.end)
+  return {
+    quietSince: quiet ? Math.max(...wrong.map((span) => endOf(span, to))) : undefined,
+    natures: keys(NATURES).flatMap((nature) => {
+      const those = changed.filter((span) => span.nature === nature)
+      return those.length ? [{ nature, count: those.length, lasted: lasting(those, to, from) }] : []
+    }),
+  }
 }
 
 export interface Day {

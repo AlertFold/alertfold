@@ -157,3 +157,11 @@ destinations = ["ops"]
 natures = ["outage", "security"]
 min_severity = "critical"
 destinations = ["archive"]
+
+# ----------------------------------------------------------------- places
+# Where your servers are, for the map of CrowdSec.
+# [[places]]
+# name = "Lisbon"
+# latitude = 38.72
+# longitude = -9.14
+# servers = ["edge-1", "db-1"]
