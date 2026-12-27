@@ -10,7 +10,7 @@ retention_days = 90
 # Public URL of Alertfold, used to link messages to their alerts.
 # url = "https://alerts.example.com"
 # Use no_password = true instead of a password if something else protects the web
-# interface. See "Security" in the README.
+# interface. See docs/deployment.md.
 username = "admin"
 password = { env = "ALERTFOLD_WEB_PASSWORD" }
 # Header in which your reverse proxy sends the username.
@@ -82,14 +82,14 @@ create_topics = true
 # topics = { outage = 12, security = 15 }
 # Minimum severity that makes a sound.
 sound_from = "critical"
-# Customize the messages, for every nature or for specific ones. See "Message
-# templates" in the README.
+# Customize the messages, for every nature or for specific ones. See
+# docs/templates.md.
 # template = '''
 # {{ icon }} <b>{{ title }}</b>
 # {{ summary }}'''
 # templates.update = "{{ title }}"
-# Combine alerts that arrive close together into one message. See "Grouping
-# alerts" in the README.
+# Combine alerts that arrive close together into one message. See
+# docs/grouping.md.
 # [destinations.grouping]
 # by = ["service"]
 # window_seconds = 120
