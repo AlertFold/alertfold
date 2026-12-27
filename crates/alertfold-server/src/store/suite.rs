@@ -1041,6 +1041,8 @@ pub async fn repeats_after_a_long_outage_allow_at_most_one_early_retry<S: Store>
         }
     }
     assert!(retries <= 1, "{retries} retries in one second");
+    // It is still down, and the check of the deliveries has to say so.
+    assert!(store.stuck("ops").await.unwrap());
 }
 
 pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
