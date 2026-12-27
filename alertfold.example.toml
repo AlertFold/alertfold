@@ -96,6 +96,19 @@ name = "archive"
 url = "https://example.com/hooks/alertfold"
 secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 
+# Notifications on the phone, with ntfy.sh or a server of your own.
+# [[destinations]]
+# name = "phone"
+# [destinations.ntfy]
+# url = "https://ntfy.sh"
+# On ntfy.sh, whoever knows the topic reads it: use one that nobody can guess.
+# topic = "alerts"
+# topics = { security = "alerts-security" }
+# Only if the server asks for one.
+# token = { env = "ALERTFOLD_NTFY_TOKEN" }
+# false for an iPhone, which shows another notification for each change.
+# updates = true
+
 # An incident is a conversation: one email to open it, one for each new severity
 # and one to close it. Choose what is worth that with a route.
 # [[destinations]]

@@ -21,6 +21,7 @@ use crate::{
         Channel,
         email::Email,
         http_client,
+        ntfy::Ntfy,
         telegram::{
             Telegram,
             onboarding::{self, Inbox, Listener},
@@ -271,6 +272,9 @@ fn channel(
             webhook.url.clone(),
             webhook.secret.clone(),
         ))));
+    }
+    if let Some(ntfy) = &destination.ntfy {
+        return Ok(Built::Other(Arc::new(Ntfy::new(http, ntfy))));
     }
     if let Some(email) = &destination.email {
         let email = Email::new(http, email).map_err(|problem| {
