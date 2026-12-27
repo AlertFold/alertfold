@@ -122,6 +122,7 @@ pub enum SourceKind {
     Alertmanager,
     Gatus,
     Diun,
+    Watchtower,
     Trivy,
     Crowdsec,
     Fail2ban,

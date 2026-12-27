@@ -1,0 +1,238 @@
+{
+  "1-started.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": null,
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "Watchtower 1.26.0 using Docker API v1.44\nUsing notifications: generic\nRunning a one time update",
+      "title": "Message from Watchtower on app-1"
+    }
+  ],
+  "2-updates.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-1"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "shop",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/shop:latest\nBefore: 2.4.1",
+      "title": "shop was updated to 2.5.0"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-1"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "api",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/api:latest",
+      "title": "api can be updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-1"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "mailer",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "open",
+      "summary": "registry.example.com/acme/mailer:latest\nBefore: 2.4.1\nfailed to start container b6b69a09dcbe: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+      "title": "mailer could not be updated"
+    }
+  ],
+  "3-fixed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 2,
+      "labels": {
+        "host": "app-1"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "api",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/api:latest",
+      "title": "api can be updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-1"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "mailer",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "resolved",
+      "summary": "registry.example.com/acme/mailer:latest\nBefore: 2.4.1\nfailed to start container b6b69a09dcbe: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+      "title": "mailer could not be updated"
+    }
+  ],
+  "4-original-updates.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "edge-1"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "proxy",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/proxy:latest",
+      "title": "proxy was updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "edge-1"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "metrics",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "open",
+      "summary": "registry.example.com/acme/metrics:latest\nError response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH: unknown",
+      "title": "metrics could not be updated"
+    }
+  ],
+  "5-original-fixed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "edge-1"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "metrics",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "resolved",
+      "summary": "registry.example.com/acme/metrics:latest\nError response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH: unknown",
+      "title": "metrics could not be updated"
+    }
+  ],
+  "6-beatkind-updates.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-2"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "shop",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/shop:latest",
+      "title": "shop was updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-2"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "api",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/api:latest",
+      "title": "api can be updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-2"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "mailer",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "open",
+      "summary": "registry.example.com/acme/mailer:latest\nError response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+      "title": "mailer could not be updated"
+    }
+  ],
+  "7-beatkind-fixed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 2,
+      "labels": {
+        "host": "app-2"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "api",
+      "severity": "info",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "notice",
+      "summary": "registry.example.com/acme/api:latest",
+      "title": "api can be updated"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "app-2"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "mailer",
+      "severity": "warning",
+      "silenced": null,
+      "source": "watchtower",
+      "status": "resolved",
+      "summary": "registry.example.com/acme/mailer:latest\nError response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+      "title": "mailer could not be updated"
+    }
+  ]
+}

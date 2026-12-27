@@ -1,0 +1,93 @@
+{
+  "entries": [
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/metrics:latest image (c6523adc0c17)",
+      "time": "2026-12-27T17:42:16.086185211Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/proxy:latest image (a78d5dbabe72)",
+      "time": "2026-12-27T17:42:16.132738044Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Stopping /proxy (1ce373222738) with SIGTERM",
+      "time": "2026-12-27T17:42:16.132768544Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Stopping /metrics (35e7b57428e8) with SIGTERM",
+      "time": "2026-12-27T17:42:26.443047507Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Creating /metrics",
+      "time": "2026-12-27T17:42:36.700557471Z"
+    },
+    {
+      "data": {},
+      "level": "error",
+      "message": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH: unknown",
+      "time": "2026-12-27T17:42:37.105688304Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Creating /proxy",
+      "time": "2026-12-27T17:42:37.105725429Z"
+    }
+  ],
+  "host": "edge-1",
+  "report": {
+    "failed": [
+      {
+        "currentImageId": "5675f15aa52c",
+        "error": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH: unknown",
+        "id": "35e7b57428e8",
+        "imageName": "registry.example.com/acme/metrics:latest",
+        "latestImageId": "c6523adc0c17",
+        "name": "/metrics",
+        "state": "Failed"
+      }
+    ],
+    "fresh": [],
+    "scanned": [
+      {
+        "currentImageId": "5675f15aa52c",
+        "id": "1ce373222738",
+        "imageName": "registry.example.com/acme/proxy:latest",
+        "latestImageId": "a78d5dbabe72",
+        "name": "/proxy",
+        "state": "Updated"
+      },
+      {
+        "currentImageId": "5675f15aa52c",
+        "error": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH: unknown",
+        "id": "35e7b57428e8",
+        "imageName": "registry.example.com/acme/metrics:latest",
+        "latestImageId": "c6523adc0c17",
+        "name": "/metrics",
+        "state": "Failed"
+      }
+    ],
+    "skipped": [],
+    "stale": [],
+    "updated": [
+      {
+        "currentImageId": "5675f15aa52c",
+        "id": "1ce373222738",
+        "imageName": "registry.example.com/acme/proxy:latest",
+        "latestImageId": "a78d5dbabe72",
+        "name": "/proxy",
+        "state": "Updated"
+      }
+    ]
+  },
+  "title": "Watchtower updates on edge-1"
+}

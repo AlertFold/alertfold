@@ -1,0 +1,117 @@
+{
+  "entries": [
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/mailer:latest image (839e2fb3daa7)",
+      "time": "2026-12-27T17:42:16.158030961Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/api:latest image (1d48a85138b7)",
+      "time": "2026-12-27T17:42:16.267365794Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/shop:latest image (101fe339bb37)",
+      "time": "2026-12-27T17:42:16.453631211Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Stopping /shop (8cb3bebd0d5b) with SIGTERM",
+      "time": "2026-12-27T17:42:16.453660294Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Stopping /mailer (858716fd5d4b) with SIGTERM",
+      "time": "2026-12-27T17:42:26.706373383Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Creating /mailer",
+      "time": "2026-12-27T17:42:36.933022721Z"
+    },
+    {
+      "data": {},
+      "level": "error",
+      "message": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+      "time": "2026-12-27T17:42:37.217080429Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Creating /shop",
+      "time": "2026-12-27T17:42:37.217114763Z"
+    }
+  ],
+  "host": "app-2",
+  "report": {
+    "allUpdatedNoNotify": false,
+    "failed": [
+      {
+        "currentImageId": "9a44c29f3873",
+        "error": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+        "id": "858716fd5d4b",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "839e2fb3daa7",
+        "name": "/mailer",
+        "state": "Failed"
+      }
+    ],
+    "fresh": [],
+    "scanned": [
+      {
+        "currentImageId": "3401fab8ec4f",
+        "id": "49735bcd31db",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "1d48a85138b7",
+        "name": "/api",
+        "state": "Stale"
+      },
+      {
+        "currentImageId": "9a44c29f3873",
+        "error": "Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+        "id": "858716fd5d4b",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "839e2fb3daa7",
+        "name": "/mailer",
+        "state": "Failed"
+      },
+      {
+        "currentImageId": "38341ed84a20",
+        "id": "8cb3bebd0d5b",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "101fe339bb37",
+        "name": "/shop",
+        "state": "Updated"
+      }
+    ],
+    "skipped": [],
+    "stale": [
+      {
+        "currentImageId": "3401fab8ec4f",
+        "id": "49735bcd31db",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "1d48a85138b7",
+        "name": "/api",
+        "state": "Stale"
+      }
+    ],
+    "updated": [
+      {
+        "currentImageId": "38341ed84a20",
+        "id": "8cb3bebd0d5b",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "101fe339bb37",
+        "name": "/shop",
+        "state": "Updated"
+      }
+    ]
+  },
+  "title": "Watchtower updates on app-2"
+}

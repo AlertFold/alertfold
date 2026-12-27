@@ -1,0 +1,47 @@
+{
+  "entries": [],
+  "host": "edge-1",
+  "report": {
+    "failed": [],
+    "fresh": [
+      {
+        "currentImageId": "7fe231f96660",
+        "id": "5714f7efaea4",
+        "imageName": "registry.example.com/acme/metrics:latest",
+        "latestImageId": "7fe231f96660",
+        "name": "/metrics",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "a78d5dbabe72",
+        "id": "8a302e06a0e5",
+        "imageName": "registry.example.com/acme/proxy:latest",
+        "latestImageId": "a78d5dbabe72",
+        "name": "/proxy",
+        "state": "Fresh"
+      }
+    ],
+    "scanned": [
+      {
+        "currentImageId": "7fe231f96660",
+        "id": "5714f7efaea4",
+        "imageName": "registry.example.com/acme/metrics:latest",
+        "latestImageId": "7fe231f96660",
+        "name": "/metrics",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "a78d5dbabe72",
+        "id": "8a302e06a0e5",
+        "imageName": "registry.example.com/acme/proxy:latest",
+        "latestImageId": "a78d5dbabe72",
+        "name": "/proxy",
+        "state": "Fresh"
+      }
+    ],
+    "skipped": [],
+    "stale": [],
+    "updated": []
+  },
+  "title": "Watchtower updates on edge-1"
+}

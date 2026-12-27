@@ -15,6 +15,7 @@ const KINDS: Record<SourceKind, string> = {
   alertmanager: 'Alertmanager',
   gatus: 'Gatus',
   diun: 'Diun',
+  watchtower: 'Watchtower',
   trivy: 'Trivy',
   crowdsec: 'CrowdSec',
   fail2ban: 'fail2ban',

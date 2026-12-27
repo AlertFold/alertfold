@@ -1,0 +1,25 @@
+{
+  "entries": [
+    {
+      "data": {},
+      "level": "info",
+      "message": "Watchtower 1.26.0 using Docker API v1.44",
+      "time": "2026-12-27T17:39:39Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Using notifications: generic",
+      "time": "2026-12-27T17:39:39Z"
+    },
+    {
+      "data": {},
+      "level": "info",
+      "message": "Running a one time update",
+      "time": "2026-12-27T17:39:39Z"
+    }
+  ],
+  "host": "app-1",
+  "report": null,
+  "title": "Watchtower updates on app-1"
+}
