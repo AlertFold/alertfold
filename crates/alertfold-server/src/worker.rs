@@ -648,6 +648,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_waiting_alert_becomes_critical() {
+        let fake = Fake::default();
+        let worker = grouping(&fake, "wait_seconds = 300");
+        report(&worker, other("backup", Severity::Warning)).await;
+        assert!(fake.log.lock().unwrap().is_empty());
+
+        report(&worker, other("backup", Severity::Critical)).await;
+        assert_eq!(*fake.log.lock().unwrap(), ["send open critical"]);
+    }
+
+    #[tokio::test]
     async fn the_changes_of_a_group_wait_for_each_other() {
         let fake = Fake {
             can_edit: true,
