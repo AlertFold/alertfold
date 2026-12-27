@@ -1,6 +1,7 @@
 //! Where incidents are told. The rest of Alertfold does not know how any
 //! channel works, only what it can do.
 
+pub mod discord;
 pub mod email;
 pub mod ntfy;
 pub mod telegram;
