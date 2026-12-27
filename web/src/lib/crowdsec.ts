@@ -58,8 +58,3 @@ export function countryName(code: string) {
     return code
   }
 }
-
-export const filterText = (name: keyof AttackFilter, value: string) => {
-  if (name === 'outcome') return OUTCOMES[value as Outcome].title
-  return name === 'country' ? countryName(value) : value
-}

@@ -4,6 +4,7 @@ import { cn } from 'cn'
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Area, Panel, tab } from '@/components/area'
+import { Country } from '@/components/country'
 import { AddressSummary, Attackers, Attacks, OutcomeLegend, overTime, Ranking } from '@/components/crowdsec'
 import { Findings } from '@/components/crowdsec-findings'
 import { Mark } from '@/components/severity'
@@ -13,10 +14,10 @@ import { Range } from '@/components/range'
 import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
 import { crowdsecQuery, healthQuery, overviewQuery } from '@/lib/api'
-import { ATTACK_FILTERS, type AttackFilter, filterText, SERIES, totalOf } from '@/lib/crowdsec'
+import { ATTACK_FILTERS, type AttackFilter, OUTCOMES, SERIES, totalOf } from '@/lib/crowdsec'
 import { modulesOf } from '@/lib/modules'
 import { blockedNow, lastDays, many } from '@/lib/text'
-import type { Crowdsec as Data } from '@/lib/types'
+import type { Crowdsec as Data, Outcome } from '@/lib/types'
 
 export const CROWDSEC_RANGES = [
   { days: 1, label: '24 hours' },
@@ -83,7 +84,11 @@ function CrowdsecArea(props: {
                 className="flex items-center gap-1.5 rounded-md bg-foreground py-1 pr-2 pl-2.5 text-background"
               >
                 <span className="opacity-75">{ATTACK_FILTERS[name]}</span>
-                <span className="truncate font-medium">{filterText(name, value)}</span>
+                <span className="truncate font-medium">
+                  {name === 'country' && <Country code={value} />}
+                  {name === 'outcome' && OUTCOMES[value as Outcome].title}
+                  {!['country', 'outcome'].includes(name) && value}
+                </span>
                 <X className="size-3.5 shrink-0" aria-hidden />
               </Link>
             </li>
