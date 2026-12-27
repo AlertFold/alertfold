@@ -4,7 +4,7 @@
 
 Alertfold is a self-hosted alert hub. It receives alerts from your monitoring and
 security tools, deduplicates them and routes them to Telegram, Slack, Discord, ntfy,
-email or a webhook. Alerts are sorted by what they are (outages, degradation, security,
+Gotify, email or a webhook. Alerts are sorted by what they are (outages, degradation, security,
 vulnerabilities, updates and tasks) rather than by the tool that sent them.
 
 - **Deduplication.** Repeated reports of the same problem update one message. When the
@@ -23,7 +23,7 @@ vulnerabilities, updates and tasks) rather than by the tool that sent them.
 | | Supported |
 |---|---|
 | **Sources** | Alertmanager, Gatus, Uptime Kuma, Beszel, Healthchecks, GitHub, Trivy, Diun, Watchtower, CrowdSec, fail2ban, [scheduled jobs](docs/sources.md#scheduled-jobs-kind--jobs) and any tool that can send JSON over HTTP |
-| **Destinations** | Telegram, Slack, Discord, ntfy, email and webhook |
+| **Destinations** | Telegram, Slack, Discord, ntfy, Gotify, email and webhook |
 
 ## Quick start
 
@@ -206,6 +206,32 @@ Everything else, including updates and resolutions, is silent.
 If `url` is set in `[web]`, tapping a notification opens the alert, where you can
 acknowledge or silence it. Up to three of the alert's links are shown as buttons.
 
+### Gotify
+
+Send push notifications through your [Gotify](https://gotify.net) server:
+
+1. In Gotify, go to **Apps**, create an application and copy its token. The token of a
+   client doesn't work.
+2. Add the destination:
+
+   ```toml
+   [[destinations]]
+   name = "gotify"
+   [destinations.gotify]
+   url = "https://gotify.example.com"
+   token = { env = "ALERTFOLD_GOTIFY_TOKEN" }
+   tokens.security = { env = "ALERTFOLD_GOTIFY_SECURITY_TOKEN" }   # optional, another application by nature
+   ```
+
+Gotify messages can't be edited. You get one when an alert opens, when its severity
+changes and when it is resolved.
+
+Critical alerts are sent with priority 8, warnings with 5 and everything else, including
+resolutions, with 2, which the Android app shows without a sound.
+
+If `url` is set in `[web]`, tapping a notification on Android opens the alert, where you
+can acknowledge or silence it. The alert's links are also listed in the message.
+
 ### Email
 
 Email works through any SMTP server or [Resend](https://resend.com). It makes a good
@@ -315,7 +341,7 @@ separately.
 | `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
 | `max_alerts` | `50` | Maximum number of alerts in a group |
 | `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Alerts at or above `tell_from` are sent immediately |
-| `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email and for ntfy with `updates = false`. Button presses are applied immediately |
+| `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email, for Gotify and for ntfy with `updates = false`. Button presses are applied immediately |
 | `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
@@ -340,8 +366,9 @@ window_seconds = 43200
 - The message is also sent again when an alert becomes more severe or its silence
   expires.
 - Buttons apply to every open alert in the group.
-- Emails can't be edited, so Alertfold sends another one to the same thread when alerts
-  are added or resolved. Increase `update_seconds` to receive fewer.
+- Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
+  are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
+  receive fewer.
 - Alerts that couldn't be delivered, for example during a network outage, are grouped
   when delivery resumes.
 - Webhook destinations don't support grouping and receive each alert separately.

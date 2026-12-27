@@ -21,6 +21,7 @@ use crate::{
         Channel,
         discord::Discord,
         email::Email,
+        gotify::Gotify,
         http_client,
         ntfy::Ntfy,
         slack::Slack,
@@ -327,6 +328,9 @@ fn channel(
     }
     if let Some(ntfy) = &destination.ntfy {
         return Ok(Built::Other(Arc::new(Ntfy::new(http, ntfy))));
+    }
+    if let Some(gotify) = &destination.gotify {
+        return Ok(Built::Other(Arc::new(Gotify::new(http, gotify))));
     }
     if let Some(email) = &destination.email {
         let email = Email::new(http, email).map_err(|problem| {

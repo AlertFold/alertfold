@@ -207,6 +207,9 @@ mod tests {
         let ntfy = |more: &str| {
             format!("{open}[[destinations]]\nname = \"a\"\n[destinations.ntfy]\n{more}\n")
         };
+        let gotify = |more: &str| {
+            format!("{open}[[destinations]]\nname = \"a\"\n[destinations.gotify]\n{more}\n")
+        };
         let place = |more: &str| format!("{open}[[places]]\nname = \"a\"\n{more}\n");
         let email = |more: &str| {
             format!(
@@ -375,6 +378,14 @@ mod tests {
             ),
             (
                 &ntfy("topic = \"a\"\nurl = \"ntfy.example\""),
+                "https:// or http://",
+            ),
+            (
+                &gotify("url = \"https://a.example\""),
+                "missing field `token`",
+            ),
+            (
+                &gotify("url = \"a.example\"\ntoken = { env = \"X\" }"),
                 "https:// or http://",
             ),
             (
