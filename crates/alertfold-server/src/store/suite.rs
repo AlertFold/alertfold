@@ -49,6 +49,7 @@ macro_rules! store_suite {
             who_shares_a_message_can_be_chosen,
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
+            one_that_waits_is_told_at_once_when_it_becomes_urgent,
             what_could_not_be_sent_goes_together,
             a_button_of_a_group_is_for_the_ones_it_shows,
         }
@@ -792,6 +793,61 @@ pub async fn the_first_one_can_wait_but_not_if_it_is_urgent<S: Store>(new: impl 
     send(&store, Event::Firing(details("b", Severity::Critical)), 5).await;
     share(&store, wait, 5).await;
     assert_eq!(keys(&store, 5).await, ["b is down", "a is down"]);
+}
+
+pub async fn one_that_waits_is_told_at_once_when_it_becomes_urgent<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let wait = "wait_seconds = 300";
+    // What is told at 5, after going from one severity to another.
+    let told = async |more: &str, from, to| {
+        let store = new().await;
+        let config = format!("{wait}\n{more}");
+        for key in ["a", "b"] {
+            send(&store, Event::Firing(details(key, from)), 0).await;
+        }
+        share(&store, &config, 0).await;
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(300)));
+        send(&store, Event::Firing(details("a", to)), 5).await;
+        share(&store, &config, 5).await;
+        keys(&store, 5).await
+    };
+    let (info, warning, critical) = (Severity::Info, Severity::Warning, Severity::Critical);
+    let both = ["a is down", "b is down"];
+    assert_eq!(told("", warning, critical).await, both);
+    assert!(told("", info, warning).await.is_empty());
+    let from_warning = "tell_from = \"warning\"";
+    assert_eq!(told(from_warning, info, warning).await, both);
+    let never = "tell_from = \"never\"";
+    assert!(told(never, warning, critical).await.is_empty());
+    // The rules are those of its nature.
+    let own = "natures.outage.tell_from = \"never\"";
+    assert!(told(own, warning, critical).await.is_empty());
+
+    // Silenced before it gets worse, which the silence does not cover, or after.
+    for (silenced, expected) in [(1, 2), (6, 0)] {
+        let store = new().await;
+        for key in ["a", "b"] {
+            send(&store, Event::Firing(details(key, warning)), 0).await;
+        }
+        share(&store, wait, 0).await;
+        let id = all(&store)
+            .await
+            .iter()
+            .find(|i| i.title == "a is down")
+            .unwrap()
+            .id;
+        let worse = Event::Firing(details("a", critical));
+        if silenced < 5 {
+            assert!(act(&store, id, Action::Silence(None), silenced).await);
+            send(&store, worse, 5).await;
+        } else {
+            send(&store, worse, 5).await;
+            assert!(act(&store, id, Action::Silence(None), silenced).await);
+        }
+        share(&store, wait, 7).await;
+        assert_eq!(keys(&store, 7).await.len(), expected);
+    }
 }
 
 pub async fn what_could_not_be_sent_goes_together<S: Store>(new: impl AsyncFn() -> S) {

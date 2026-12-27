@@ -912,6 +912,38 @@ fn share(
             params![incident.id, destination, id],
         )?;
     }
+    hurry(t, destination, grouping, now)
+}
+
+/// A message stops waiting for others when one that it tells becomes urgent.
+fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
+    let waiting = t
+        .prepare(
+            "SELECT s.id, s.nature, i.severity
+             FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
+                 JOIN known_incidents i ON i.id = d.incident_id
+             WHERE s.destination = ?1 AND NOT s.sent AND s.not_before > ?2
+               AND i.silenced_by IS NULL",
+        )?
+        .query_map(params![destination, now], |row| {
+            Ok((
+                row.get("id")?,
+                required(row, "nature", parse)?,
+                required(row, "severity", parse)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<(i64, Nature, Severity)>, _>>()?;
+    for (id, nature, severity) in waiting {
+        if grouping
+            .get(&nature)
+            .is_some_and(|rules| rules.tell_from.includes(severity))
+        {
+            t.execute(
+                "UPDATE shared_messages SET not_before = ?2 WHERE id = ?1",
+                params![id, now],
+            )?;
+        }
+    }
     Ok(())
 }
 
