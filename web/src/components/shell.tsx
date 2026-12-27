@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router'
 import { cn } from 'cn'
+import { Moon, Sun } from 'lucide-react'
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
@@ -67,7 +68,20 @@ export function Shell() {
             ))}
             <Item to="/config" title="Setup" active={inside(pathname, '/config')} />
           </nav>
-          {data && !isError && <Hearing overview={data} />}
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+            {data && !isError && <Hearing overview={data} />}
+            {/* `theme.js` of the server does it, there and in the playground. */}
+            <button
+              type="button"
+              data-switch-theme
+              aria-label="Switch between light and dark"
+              title="Switch between light and dark"
+              className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+            >
+              <Moon className="size-4.5 dark:hidden" aria-hidden />
+              <Sun className="hidden size-4.5 dark:block" aria-hidden />
+            </button>
+          </div>
         </div>
       </header>
       {isError && (
@@ -110,7 +124,7 @@ function Hearing({ overview }: { overview: Overview }) {
     <Link
       to="/config/sources"
       title="When each source last sent something"
-      className="narrow min-w-0 flex-1 truncate text-right py-3 text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+      className="narrow min-w-0 truncate py-3 text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
     >
       {last ? `Heard from ${last.name} ${ago(last.last_event_at!)}` : 'No source has sent anything yet'}
     </Link>

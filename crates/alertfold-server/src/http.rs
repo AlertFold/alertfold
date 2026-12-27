@@ -51,6 +51,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/assets/{*name}", get(web::asset))
         .route("/favicon.svg", get(web::icon))
         .route("/playground.js", get(playground::script))
+        .route("/theme.js", get(playground::theme))
         .route("/editor.js", get(playground::editor))
         .route("/markup.js", get(playground::markup))
         .route("/healthz", get(healthz))
