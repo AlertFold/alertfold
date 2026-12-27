@@ -50,6 +50,7 @@ pub enum SourceKind {
     Diun,
     Trivy,
     Crowdsec,
+    Fail2ban,
 }
 
 #[derive(Debug, Deserialize)]
