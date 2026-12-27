@@ -511,6 +511,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_quiet_alert_is_kept_from_the_day_it_ended() {
+        let fake = Fake::default();
+        let worker = worker(&fake);
+        let now = Timestamp::now();
+        let yesterday = now - SignedDuration::from_hours(24);
+        let event = Routed {
+            event: other("backup", Severity::Warning),
+            destinations: vec!["ops".into()],
+        };
+        let store = &worker.store;
+        store
+            .ingest("test", vec![event], now - SignedDuration::from_hours(48))
+            .await
+            .unwrap();
+        worker.step().await.unwrap();
+        assert_eq!(*fake.log.lock().unwrap(), ["send open warning"]);
+
+        // The source speaks again just before the hourly cleanup.
+        assert_eq!(store.close_quiet("test", yesterday, now).await.unwrap(), 1);
+        store.prune(yesterday).await.unwrap();
+        worker.step().await.unwrap();
+        assert_eq!(
+            *fake.log.lock().unwrap(),
+            ["send open warning", "send resolved warning"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_failure_is_kept_for_later() {
         let fake = Fake::default();
         fake.errors
