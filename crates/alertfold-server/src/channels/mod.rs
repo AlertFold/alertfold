@@ -2,6 +2,7 @@
 //! channel works, only what it can do.
 
 pub mod email;
+pub mod ntfy;
 pub mod telegram;
 pub mod webhook;
 

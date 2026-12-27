@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::template::escape;
 use crate::{
-    incident::{Group, Incident, Silence, Status},
+    incident::{Group, Incident, Status},
     store::{Action, Target},
 };
 
@@ -113,18 +113,9 @@ pub fn with_state(mut text: String, incident: &Incident) -> String {
         text += &format!("\n✋ {} is on it", escape(who));
     }
     if let Some(silence) = &incident.silenced {
-        text += &format!("\n🔕 {}", escape(&silenced(silence)));
+        text += &format!("\n🔕 {}", escape(&silence.to_string()));
     }
     text
-}
-
-/// "Silenced by Ana until Jan 2, 15:04 UTC".
-pub fn silenced(silence: &Silence) -> String {
-    let until = silence.until.map_or_else(
-        || "it ends".to_owned(),
-        |at| at.strftime("%b %-d, %H:%M UTC").to_string(),
-    );
-    format!("Silenced by {} until {until}", silence.by)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use alertfold_sdk::{Link, Nature, Severity};
 use jiff::Timestamp;
@@ -117,6 +117,17 @@ pub struct Silence {
     pub until: Option<Timestamp>,
 }
 
+/// "Silenced by Ana until Jan 2, 15:04 UTC".
+impl fmt::Display for Silence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Silenced by {} until ", self.by)?;
+        match self.until {
+            Some(at) => write!(f, "{}", at.strftime("%b %-d, %H:%M UTC")),
+            None => f.write_str("it ends"),
+        }
+    }
+}
+
 /// Something that happened to an incident.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -211,6 +222,17 @@ pub struct Span {
 }
 
 impl Incident {
+    /// How it is, at a glance.
+    pub fn icon(&self) -> &'static str {
+        match (self.status, self.severity) {
+            (Status::Resolved, _) if self.quiet().is_some() => "⚪",
+            (Status::Resolved, _) => "✅",
+            (_, Severity::Critical) => "🔴",
+            (_, Severity::Warning) => "🟠",
+            (_, Severity::Info) => "🔵",
+        }
+    }
+
     /// Adds the link to its page, if it is known where that is.
     pub fn link_to_page(&mut self, page: Option<&str>) {
         if let Some(page) = page {
