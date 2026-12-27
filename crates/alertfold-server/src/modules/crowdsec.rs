@@ -1,7 +1,10 @@
 //! Who attacks, what and how, and what CrowdSec did about it.
 
+pub mod health;
+
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::IpAddr,
     sync::Arc,
 };
 
@@ -21,8 +24,11 @@ use crate::{
 };
 
 const MAX_ROWS: usize = 200;
-/// To know who is still blocked, whatever the days asked for.
-const LONG_BLOCK: u32 = 30;
+/// What `cscli notifications test` sends. Nobody attacked.
+const EXAMPLE: &str = "test alert";
+/// This many addresses that are neighbors are one attacker.
+const MANY_NEIGHBORS: usize = 3;
+const MAX_FINDINGS: usize = 5;
 
 #[derive(Default, Deserialize)]
 pub struct Search {
@@ -32,7 +38,11 @@ pub struct Search {
     target: Option<String>,
     country: Option<String>,
     network: Option<String>,
+    /// An address, or all those of a range.
     address: Option<String>,
+    /// Only the addresses that are blocked now, whatever the days.
+    #[serde(default)]
+    blocked: bool,
 }
 
 #[derive(Serialize)]
@@ -42,11 +52,15 @@ pub struct Crowdsec {
     from: Timestamp,
     #[cfg_attr(test, ts(type = "string"))]
     to: Timestamp,
+    /// The first attack that is kept, whatever the days and the filter.
+    #[cfg_attr(test, ts(type = "string | null"))]
+    known_since: Option<Timestamp>,
     counts: Counts,
     /// Different addresses.
     addresses: usize,
     /// Addresses whose block has not ended, if nobody ended it before.
     blocked_now: usize,
+    findings: Vec<Finding>,
     /// Only those with something, in order.
     hours: Vec<Hour>,
     // The ones with the most attacks first.
@@ -58,6 +72,24 @@ pub struct Crowdsec {
     attackers: Vec<Attacker>,
     /// The latest ones.
     attacks: Vec<AttackRow>,
+}
+
+/// What the numbers mean, and that somebody may do something about.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Finding {
+    /// Neighbors that attack: the whole range could be blocked.
+    Neighbors {
+        range: String,
+        network: Option<String>,
+        addresses: usize,
+        attacks: usize,
+    },
+    /// They attacked again after their block ended: it could be longer.
+    Returned { addresses: Vec<String> },
+    /// A rule in simulation, that would have blocked those that no other did.
+    OnlySimulated { rule: String, addresses: usize },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,7 +192,9 @@ impl Search {
             && is(&self.target, attack.target.as_ref())
             && is(&self.country, attack.country.as_ref())
             && is(&self.network, attack.network.as_ref())
-            && is(&self.address, attack.address.as_ref())
+            && (is(&self.address, attack.address.as_ref())
+                || self.address.is_some()
+                    && self.address == attack.address.as_deref().and_then(range))
     }
 }
 
@@ -169,8 +203,8 @@ pub async fn page(State(app): State<Arc<App>>, Query(search): Query<Search>) -> 
     let sources = app.settings.sources.iter();
     let sources = sources.filter(|source| source.kind == SourceKind::Crowdsec);
     let names = sources.map(|source| source.name.clone()).collect();
-    let from = api::before(now, search.days.max(LONG_BLOCK));
-    let found = app.store.since(names, from).await;
+    // All of them: a block may be longer than the days asked for.
+    let found = app.store.since(names, Timestamp::UNIX_EPOCH).await;
     api::answer(found.map(|incidents| Some(sum_up(incidents, &search, now))))
 }
 
@@ -185,6 +219,11 @@ fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> Crowdsec
             attack: Attack::read(&incident),
             title: incident.title,
         })
+        .filter(|found| found.attack.rule != EXAMPLE)
+        .collect();
+    let known_since = found.last().map(|found| found.at);
+    let found: Vec<_> = found
+        .into_iter()
         .filter(|found| search.matches(&found.attack))
         .collect();
     let mut blocked: HashMap<&str, Timestamp> = HashMap::new();
@@ -195,7 +234,15 @@ fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> Crowdsec
         }
     }
 
-    let recent: Vec<_> = found.iter().filter(|found| found.at >= from).collect();
+    let is_blocked = |one: &&Found| {
+        let address = one.attack.address.as_deref();
+        address.is_some_and(|address| blocked.contains_key(address))
+    };
+    let recent: Vec<_> = if search.blocked {
+        found.iter().filter(is_blocked).collect()
+    } else {
+        found.iter().filter(|found| found.at >= from).collect()
+    };
     let mut counts = Counts::default();
     let mut hours: BTreeMap<i64, Counts> = BTreeMap::new();
     let mut attackers: HashMap<&str, Attacker> = HashMap::new();
@@ -220,6 +267,7 @@ fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> Crowdsec
         });
         attacker.counts.add(attack.outcome);
     }
+    let findings = findings(&found, &recent, from);
     let addresses = attackers.len();
     let mut attackers: Vec<_> = attackers.into_values().collect();
     attackers.sort_by(|a, b| {
@@ -240,9 +288,11 @@ fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> Crowdsec
     Crowdsec {
         from,
         to: now,
+        known_since,
         counts,
         addresses,
         blocked_now: blocked.len(),
+        findings,
         hours: hours
             .into_iter()
             .filter_map(|(at, counts)| {
@@ -274,6 +324,102 @@ fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> Crowdsec
     }
 }
 
+/// "198.51.100.0/24" for all of its addresses. Of IPv6, whoever has one has a /64.
+fn range(address: &str) -> Option<String> {
+    match address.parse().ok()? {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            Some(format!("{a}.{b}.{c}.0/24"))
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            let first = std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0);
+            Some(format!("{first}/64"))
+        }
+    }
+}
+
+/// `all` and `recent` are the latest first.
+fn findings(all: &[Found], recent: &[&Found], from: Timestamp) -> Vec<Finding> {
+    let mut found = Vec::new();
+
+    let mut ranges: BTreeMap<String, Vec<(&str, &Attack)>> = BTreeMap::new();
+    for one in recent {
+        if let Some(address) = one.attack.address.as_deref()
+            && let Some(range) = range(address)
+        {
+            ranges
+                .entry(range)
+                .or_default()
+                .push((address, &one.attack));
+        }
+    }
+    let mut neighbors: Vec<_> = ranges
+        .into_iter()
+        .filter_map(|(range, attacks)| {
+            let addresses: BTreeSet<_> = attacks.iter().map(|(address, _)| address).collect();
+            (addresses.len() >= MANY_NEIGHBORS).then(|| Finding::Neighbors {
+                range,
+                network: attacks
+                    .iter()
+                    .find_map(|(_, attack)| attack.network.clone()),
+                addresses: addresses.len(),
+                attacks: attacks.len(),
+            })
+        })
+        .collect();
+    neighbors.sort_by_key(|finding| match finding {
+        Finding::Neighbors { attacks, .. } => std::cmp::Reverse(*attacks),
+        _ => std::cmp::Reverse(0),
+    });
+    neighbors.truncate(MAX_FINDINGS);
+    found.extend(neighbors);
+
+    let mut blocked: HashMap<&str, Timestamp> = HashMap::new();
+    let mut returned = BTreeSet::new();
+    for one in all.iter().rev() {
+        let Some(address) = one.attack.address.as_deref() else {
+            continue;
+        };
+        if one.at >= from && blocked.get(address).is_some_and(|until| *until < one.at) {
+            returned.insert(address.to_owned());
+        }
+        // Whether it is over now or not.
+        if let Some(until) = one.blocked_until(Timestamp::MIN) {
+            let last = blocked.entry(address).or_insert(until);
+            *last = until.max(*last);
+        }
+    }
+    if !returned.is_empty() {
+        let addresses = returned.into_iter().collect();
+        found.push(Finding::Returned { addresses });
+    }
+
+    let stopped: BTreeSet<_> = recent
+        .iter()
+        .filter(|one| one.attack.outcome == Outcome::Blocked)
+        .filter_map(|one| one.attack.address.as_deref())
+        .collect();
+    let mut simulated: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for one in recent {
+        if one.attack.outcome == Outcome::Simulated
+            && let Some(address) = one.attack.address.as_deref()
+            && !stopped.contains(address)
+        {
+            let rule = simulated.entry(&one.attack.rule).or_default();
+            rule.insert(address);
+        }
+    }
+    let mut simulated: Vec<_> = simulated.into_iter().collect();
+    simulated.sort_by_key(|(_, addresses)| std::cmp::Reverse(addresses.len()));
+    let simulated = simulated.into_iter().take(MAX_FINDINGS);
+    found.extend(simulated.map(|(rule, addresses)| Finding::OnlySimulated {
+        rule: rule.to_owned(),
+        addresses: addresses.len(),
+    }));
+    found
+}
+
 fn shares(found: &[&Found], name: impl Fn(&Attack) -> Option<&String>) -> Vec<Share> {
     let mut counts: BTreeMap<&str, Counts> = BTreeMap::new();
     for one in found {
@@ -296,11 +442,12 @@ fn shares(found: &[&Found], name: impl Fn(&Attack) -> Option<&String>) -> Vec<Sh
 
 /// For the pages.
 #[cfg(test)]
-pub fn types(config: &ts_rs::Config) -> [String; 7] {
+pub fn types(config: &ts_rs::Config) -> [String; 8] {
     use ts_rs::TS;
     [
         Outcome::decl(config),
         Counts::decl(config),
+        Finding::decl(config),
         Hour::decl(config),
         Share::decl(config),
         Attacker::decl(config),
@@ -399,6 +546,68 @@ mod tests {
     }
 
     #[test]
+    fn those_blocked_now_are_there_whatever_the_days() {
+        let long = [("duration", "168h")];
+        let incidents = vec![
+            attack(2, 1, "198.51.100.1", &[]),
+            attack(1, 20, "198.51.100.2", &[]),
+            attack(0, 50, "198.51.100.3", &long),
+        ];
+        let search = Search {
+            days: 1,
+            blocked: true,
+            ..Search::default()
+        };
+        let found = sum_up(incidents, &search, now());
+        let addresses: Vec<_> = found.attackers.iter().map(|a| &*a.address).collect();
+        assert_eq!(addresses, ["198.51.100.1", "198.51.100.3"]);
+        assert_eq!(found.blocked_now, 2);
+    }
+
+    #[test]
+    fn says_what_the_numbers_mean() {
+        let simulated = [("outcome", "simulated"), ("scenario", "a/probing")];
+        let incidents = vec![
+            attack(6, 1, "198.51.100.9", &simulated),
+            attack(5, 1, "198.51.100.1", &simulated),
+            attack(4, 2, "2001:db8::5", &simulated),
+            attack(3, 3, "198.51.100.1", &[("network", "Example SAS")]),
+            attack(2, 9, "198.51.100.2", &[]),
+            attack(1, 30, "198.51.100.1", &[]),
+            attack(0, 90, "198.51.100.200", &[("scenario", "test alert")]),
+        ];
+        let search = Search {
+            days: 1,
+            ..Search::default()
+        };
+        let found = sum_up(incidents, &search, now());
+        assert_eq!(
+            found.findings,
+            [
+                Finding::Neighbors {
+                    range: "198.51.100.0/24".into(),
+                    network: Some("Example SAS".into()),
+                    addresses: 3,
+                    attacks: 4,
+                },
+                // Its block of 30 hours ago was for 4.
+                Finding::Returned {
+                    addresses: vec!["198.51.100.1".into()]
+                },
+                Finding::OnlySimulated {
+                    rule: "probing".into(),
+                    addresses: 2,
+                },
+            ]
+        );
+        // The example does not count.
+        let first = now() - SignedDuration::from_hours(30);
+        assert_eq!(found.known_since, Some(first));
+        assert_eq!(range("2001:db8:1:2:3::9").unwrap(), "2001:db8:1:2::/64");
+        assert_eq!(range("198.51.100.0/24"), None);
+    }
+
+    #[test]
     fn everything_is_filtered() {
         let total = |search| day(search).counts.total();
         let some = |text: &str| Some(text.to_owned());
@@ -438,6 +647,13 @@ mod tests {
                     ..any()
                 },
                 2,
+            ),
+            (
+                Search {
+                    address: some("198.51.100.0/24"),
+                    ..any()
+                },
+                3,
             ),
             (
                 Search {

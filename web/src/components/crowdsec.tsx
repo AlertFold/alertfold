@@ -2,14 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Panel } from '@/components/area'
+import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { crowdsecQuery } from '@/lib/api'
+import { crowdsecQuery, healthQuery } from '@/lib/api'
 import { type AttackFilter, countryName, OUTCOMES, SERIES, totalOf } from '@/lib/crowdsec'
+import { failing } from '@/lib/health'
 import { blockedNow, lastDays, many } from '@/lib/text'
-import { ago, exact, short, slotOf, slots } from '@/lib/time'
+import { ago, exact, left, short, slotOf, slots } from '@/lib/time'
 import type { Attacker, AttackRow, Counts, Crowdsec, Outcome, Share } from '@/lib/types'
 
 /** The attacks of each part of the days, for a chart. */
@@ -31,15 +33,18 @@ export function Ranking(props: {
   shares: Share[]
   selected?: string
   empty: string
+  /** What goes next to the names. */
+  beside?: ReactNode
 }) {
   const { shares, name, selected } = props
   const [all, setAll] = useState(false)
+  const few = props.beside ? 9 : 6
   const most = shares.length ? totalOf(shares[0].counts) : 1
   return (
     <Panel
       title={props.title}
       more={
-        shares.length > 6 && (
+        shares.length > few && (
           <button
             type="button"
             className="cursor-pointer rounded text-sm text-muted-foreground underline-offset-4 hover:underline"
@@ -51,38 +56,41 @@ export function Ranking(props: {
       }
     >
       {shares.length === 0 && <p className="px-4 pb-4 text-muted-foreground">{props.empty}</p>}
-      <ol className={cn('px-2 pb-2', all && 'max-h-96 overflow-y-auto')}>
-        {(all ? shares : shares.slice(0, 6)).map((share) => {
-          const title = name === 'country' ? countryName(share.name) : share.name
-          const active = selected === share.name
-          return (
-            <li key={share.name}>
-              <Link
-                to="."
-                search={(before) => ({ ...before, [name]: active ? undefined : share.name })}
-                aria-current={active || undefined}
-                activeProps={{ 'aria-current': active || undefined }}
-                title={active ? 'Stop filtering by this' : `Only ${title}`}
-                className="block rounded-md px-2 py-1.5 hover:bg-muted"
-              >
-                <span className="flex justify-between gap-3 text-sm">
-                  <span className={cn('truncate', active && 'font-semibold')}>{title}</span>
-                  <span className="tabular-nums">{totalOf(share.counts).toLocaleString()}</span>
-                </span>
-                <span className="mt-1 flex h-1.5 gap-px">
-                  {SERIES.filter(({ key }) => share.counts[key] > 0).map(({ key, fill }) => (
-                    <span
-                      key={key}
-                      className={cn('min-w-0.5 last:rounded-r-xs', fill)}
-                      style={{ width: `${(share.counts[key] / most) * 100}%` }}
-                    />
-                  ))}
-                </span>
-              </Link>
-            </li>
-          )
-        })}
-      </ol>
+      <div className={cn(props.beside && 'grid items-center gap-x-4 lg:grid-cols-[minmax(0,1fr)_18rem]')}>
+        {props.beside}
+        <ol className={cn('self-start px-2 pb-2', all && 'max-h-96 overflow-y-auto')}>
+          {(all ? shares : shares.slice(0, few)).map((share) => {
+            const title = name === 'country' ? countryName(share.name) : share.name
+            const active = selected === share.name
+            return (
+              <li key={share.name}>
+                <Link
+                  to="."
+                  search={(before) => ({ ...before, [name]: active ? undefined : share.name })}
+                  aria-current={active || undefined}
+                  activeProps={{ 'aria-current': active || undefined }}
+                  title={active ? 'Stop filtering by this' : `Only ${title}`}
+                  className="block rounded-md px-2 py-1.5 hover:bg-muted"
+                >
+                  <span className="flex justify-between gap-3 text-sm">
+                    <span className={cn('truncate', active && 'font-semibold')}>{title}</span>
+                    <span className="tabular-nums">{totalOf(share.counts).toLocaleString()}</span>
+                  </span>
+                  <span className="mt-1 flex h-1.5 gap-px">
+                    {SERIES.filter(({ key }) => share.counts[key] > 0).map(({ key, fill }) => (
+                      <span
+                        key={key}
+                        className={cn('min-w-0.5 last:rounded-r-xs', fill)}
+                        style={{ width: `${(share.counts[key] / most) * 100}%` }}
+                      />
+                    ))}
+                  </span>
+                </Link>
+              </li>
+            )
+          })}
+        </ol>
+      </div>
     </Panel>
   )
 }
@@ -116,7 +124,7 @@ export function OutcomeLegend({ counts, selected }: { counts: Counts; selected?:
 
 const HEAD = 'h-8 font-normal text-muted-foreground first:pl-4 last:pr-4'
 const CELL = 'first:pl-4 last:pr-4'
-const RIGHT = 'text-right tabular-nums'
+const RIGHT = 'text-right'
 
 function Origin({ country, network }: { country: string | null; network: string | null }) {
   if (!country && !network) return <span className="text-muted-foreground">Unknown</span>
@@ -134,14 +142,22 @@ function Origin({ country, network }: { country: string | null; network: string 
 
 function Several({ names }: { names: string[] }) {
   return (
-    <span title={names.join('\n')}>
-      {names[0]}
-      {names.length > 1 && <span className="text-muted-foreground"> and {names.length - 1} more</span>}
+    <span title={names.join('\n')} className="flex gap-1.5">
+      <span className="truncate">{names[0]}</span>
+      {names.length > 1 && (
+        <span className="shrink-0 text-muted-foreground">
+          +{names.length - 1}
+          <span className="sr-only"> more</span>
+        </span>
+      )}
     </span>
   )
 }
 
-export function Attackers({ rows }: { rows: Attacker[] }) {
+/** With `blocked`, how long they still are matters more than when they came. */
+export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boolean }) {
+  const last = blocked && 'max-sm:hidden'
+  const until = !blocked && 'max-sm:hidden'
   return (
     <Table className="table-fixed" aria-label="Addresses">
       <TableHeader>
@@ -151,8 +167,8 @@ export function Attackers({ rows }: { rows: Attacker[] }) {
           <TableHead className={cn(HEAD, 'max-lg:hidden')}>Rules</TableHead>
           <TableHead className={cn(HEAD, 'max-lg:hidden')}>Targets</TableHead>
           <TableHead className={cn(HEAD, RIGHT, 'w-18')}>Attacks</TableHead>
-          <TableHead className={cn(HEAD, RIGHT, 'w-28')}>Last</TableHead>
-          <TableHead className={cn(HEAD, 'w-36 max-sm:hidden')}>Blocked until</TableHead>
+          <TableHead className={cn(HEAD, RIGHT, 'w-28', last)}>Last</TableHead>
+          <TableHead className={cn(HEAD, 'w-28', until)}>Blocked for</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -177,17 +193,75 @@ export function Attackers({ rows }: { rows: Attacker[] }) {
             <TableCell className={cn(CELL, 'truncate max-lg:hidden')}>
               <Several names={row.targets} />
             </TableCell>
-            <TableCell className={cn(CELL, RIGHT)}>{totalOf(row.counts)}</TableCell>
-            <TableCell className={cn(CELL, RIGHT)} title={exact(row.last)}>
+            <TableCell className={cn(CELL, RIGHT)}>{totalOf(row.counts).toLocaleString()}</TableCell>
+            <TableCell className={cn(CELL, RIGHT, last)} title={exact(row.last)}>
               {ago(row.last)}
             </TableCell>
-            <TableCell className={cn(CELL, 'max-sm:hidden')}>
-              {row.blocked_until ? short(row.blocked_until) : <span className="text-muted-foreground">Not now</span>}
+            <TableCell className={cn(CELL, until)}>
+              {row.blocked_until ? (
+                <span title={`Until ${short(row.blocked_until)}`}>
+                  {left(row.blocked_until)}
+                </span>
+              ) : (
+                <span className="text-muted-foreground">Not now</span>
+              )}
             </TableCell>
           </TableRow>
         ))}
       </TableBody>
     </Table>
+  )
+}
+
+/** Who it is, above its attacks. It may be a range too. */
+export function AddressSummary({ address, data }: { address: string; data: Crowdsec }) {
+  const [one] = data.attackers
+  if (!one) return null
+  const range = address.includes('/')
+  // A range may be of several.
+  const from = data.networks.length > 1 ? data.networks.map(({ name }) => name) : [one.network]
+  const facts = [
+    ...(range ? [['Addresses that attacked', data.addresses.toLocaleString()]] : []),
+    [
+      'From',
+      range
+        ? from.slice(0, 2).join(', ') + (from.length > 2 ? ` and ${from.length - 2} more` : '')
+        : [one.country && countryName(one.country), one.network].filter(Boolean).join(', '),
+    ],
+    [
+      'Now',
+      range
+        ? blockedNow(data.blocked_now)
+        : one.blocked_until
+          ? `Blocked until ${short(one.blocked_until)}`
+          : 'Not blocked',
+    ],
+    ['Last attack', short(data.attacks[0].at)],
+  ]
+  return (
+    <section className="mb-5 rounded-lg border bg-card px-4 py-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+        <h2 className="text-xl font-semibold wrap-anywhere">{address}</h2>
+        {!range && (
+          <a
+            href={`https://app.crowdsec.net/cti/${encodeURIComponent(address)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-sm underline underline-offset-4"
+          >
+            Look it up in CrowdSec
+          </a>
+        )}
+      </div>
+      <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-2">
+        {facts.map(([name, value]) => (
+          <div key={name}>
+            <dt className="text-sm text-muted-foreground">{name}</dt>
+            <dd>{value || 'Unknown'}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   )
 }
 
@@ -246,6 +320,8 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
 /** For the dashboard: whether there is something to look at. */
 export function CrowdsecCard({ days }: { days: number }) {
   const { data } = useQuery(crowdsecQuery(days, {}))
+  const { data: engines } = useQuery(healthQuery)
+  const wrong = failing(engines)
   if (!data) return <Skeleton className="h-56" />
   const total = totalOf(data.counts)
   const chart = overTime(data, days)
@@ -265,6 +341,12 @@ export function CrowdsecCard({ days }: { days: number }) {
         <p className="text-muted-foreground">
           {blockedNow(data.blocked_now)}
         </p>
+        {wrong.length > 0 && (
+          <Link to="/crowdsec/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
+            <Mark severity="warning" />
+            {wrong[0].title}
+          </Link>
+        )}
         {data.counts.allowed > 0 && (
           <p className="mt-1">
             <Link

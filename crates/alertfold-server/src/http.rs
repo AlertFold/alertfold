@@ -36,6 +36,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/incidents/{id}/actions", post(actions::act))
         .route("/api/v1/history", get(api::history))
         .route("/api/v1/crowdsec", get(modules::crowdsec::page))
+        .route(
+            "/api/v1/crowdsec/health",
+            get(modules::crowdsec::health::page),
+        )
         .route("/playground", get(playground::index))
         .route("/playground/preview", post(playground::preview))
         .route("/playground/send", post(playground::send))

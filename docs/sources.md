@@ -211,6 +211,23 @@ context:
     - evt.Meta.machine
 ```
 
+CrowdSec's own counters say if it works: whether it reads the logs and
+understands them, and whether the servers ask it for the addresses to block. For
+that, tell Alertfold where its Prometheus metrics are:
+
+```toml
+[[sources]]
+name = "crowdsec"
+kind = "crowdsec"
+token = { env = "ALERTFOLD_CROWDSEC_TOKEN" }
+metrics_url = "http://crowdsec:6060/metrics"
+```
+
+Alertfold reads them every minute, and keeps a day of them in memory. CrowdSec
+only listens on 127.0.0.1 unless its `config.yaml` says otherwise in
+`prometheus.listen_addr`. Nobody but Alertfold and Prometheus has to reach that
+port: it has no password.
+
 On a server that anyone can reach, this is many messages a day. A route with
 `min_severity = "warning"` leaves the bans only in the page.
 
