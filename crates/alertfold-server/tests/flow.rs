@@ -258,14 +258,10 @@ async fn the_page_needs_the_password_and_escapes_what_it_shows() {
     ] {
         assert_eq!(request.send().await.unwrap().status(), 401);
     }
-    assert_eq!(
-        http.get(running.url("/healthz"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
+    for path in ["/healthz", "/healthz/deliveries"] {
+        let answer = http.get(running.url(path)).send().await.unwrap();
+        assert_eq!(answer.status(), 200, "{path}");
+    }
 
     running.client().send(&failure()).await.unwrap();
     let page = running.page().await;
