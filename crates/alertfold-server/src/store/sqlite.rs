@@ -14,16 +14,12 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
-    Result, Routed, Store, StoreError, Tally, Target,
+    Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
     grouping::Grouping,
     incident::{Change, ChangeKind, Incident, Silence, Span, Status},
 };
-
-const SCHEMA: &str = include_str!("schema.sql");
-/// The first that was released.
-const SCHEMA_VERSION: i64 = 5;
 
 pub struct Sqlite {
     connection: Arc<Mutex<Connection>>,
@@ -37,29 +33,18 @@ impl From<rusqlite::Error> for StoreError {
 
 impl Sqlite {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::prepare(Connection::open(path)?)
+        Self::prepare(Connection::open(path)?, Some(path))
     }
 
     pub fn in_memory() -> Result<Self> {
-        Self::prepare(Connection::open_in_memory()?)
+        Self::prepare(Connection::open_in_memory()?, None)
     }
 
-    fn prepare(mut connection: Connection) -> Result<Self> {
+    fn prepare(mut connection: Connection, path: Option<&Path>) -> Result<Self> {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
         )?;
-        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        match version {
-            0 => {
-                let transaction = connection.transaction()?;
-                transaction.execute_batch(SCHEMA)?;
-                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                transaction.commit()?;
-            }
-            SCHEMA_VERSION => {}
-            ..SCHEMA_VERSION => return Err(StoreError::Older(version)),
-            newer => return Err(StoreError::Newer(newer)),
-        }
+        migrate(&mut connection, path)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })
@@ -1137,9 +1122,9 @@ mod tests {
             let read = connection.query_row("PRAGMA user_version", [], |row| row.get(0));
             read.unwrap()
         };
-        assert_eq!(version(None), SCHEMA_VERSION);
+        let current = version(None);
         drop(Sqlite::open(&path).unwrap());
-        for (other, why) in [(4, "before the first release"), (6, "newer")] {
+        for (other, why) in [(4, "before the first release"), (current + 1, "newer")] {
             version(Some(other));
             let error = Sqlite::open(&path).err().unwrap().to_string();
             assert!(error.contains(why), "{error}");

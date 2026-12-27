@@ -42,6 +42,8 @@ says. While the alerts are open, press the buttons in http://127.0.0.1:8080 too.
 - `crates/alertfold-server` (AGPL-3.0) is everything else. A new tool is a module
   in `sources`, and a new channel is a `Channel` in `channels`: nothing outside
   that folder should know how a channel works.
+- A change to the database is a new migration at the end of `MIGRATIONS`, in
+  `store/migrations.rs`. `schema.sql` and the migrations that were released never change.
 - A source can have an area of its own in the pages: what it answers is a module
   in `modules`, and what it shows is in `web/src/routes` and in the list of
   `web/src/lib/modules.ts`. The general lists leave out what it sends.

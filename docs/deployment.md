@@ -43,6 +43,26 @@ If you use `webhook_url`:
 The allowlist is an additional layer. Alertfold already rejects requests that don't carry
 the secret it shares with Telegram.
 
+## Upgrading
+
+Stop the old version and start the new one. If the new version changes the database,
+Alertfold updates it on startup, before it receives or sends anything. You can skip
+versions.
+
+Before updating, Alertfold saves a copy next to the database, named after the version of
+its schema, such as `alertfold.db.schema-5`. There must be enough free space for it. If
+the copy or the update fails, Alertfold reports the error and doesn't start, and the
+database stays as it was.
+
+An older version can't open an updated database. To go back:
+
+1. Stop Alertfold.
+2. Delete `alertfold.db`, `alertfold.db-wal` and `alertfold.db-shm`.
+3. Rename the copy to `alertfold.db` and start the older version.
+
+Anything that happened after the upgrade is lost. Alertfold never deletes the copies, so
+delete them when you no longer need them.
+
 ## Monitoring Alertfold
 
 Alertfold can't alert you when the server it runs on goes down. If possible, run it on a

@@ -91,7 +91,7 @@ Titles, summaries and labels come from other tools, and sometimes from attackers
 - [Grouping alerts](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/grouping.md): combine alerts into one message, with every option
 - [Message templates](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/templates.md): the variables of the Telegram messages
 - [Web interface](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/web-interface.md): dashboard, filters, links to alerts and playground
-- [Deployment](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/deployment.md): how to protect the web interface, and the health endpoints
+- [Deployment](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/deployment.md): how to protect the web interface, how to upgrade, and the health endpoints
 - [Sources](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/sources.md): how to connect each tool, the event format, scheduled jobs, and how to receive and verify the webhook destination
 - [Example configuration](https://raw.githubusercontent.com/AlertFold/alertfold/main/alertfold.example.toml): the main options, with comments
 - [Website documentation](https://alertfold.com/docs): the same topics as pages

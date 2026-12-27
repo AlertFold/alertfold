@@ -4,7 +4,7 @@
 
 > [!WARNING]
 > Alertfold is in alpha, and releases may contain breaking changes. Read the release
-> notes and back up the database before upgrading.
+> notes and [how to upgrade](docs/deployment.md#upgrading) first.
 
 [Quick start](#quick-start) · [Documentation](#documentation) · [Sources](docs/sources.md) ·
 [Destinations](docs/destinations.md) · [Deployment](docs/deployment.md) ·
@@ -94,7 +94,7 @@ builds it, tests it and scans it with [Trivy](https://trivy.dev).
 | [Grouping alerts](docs/grouping.md) | Combine alerts that arrive close together into one message |
 | [Message templates](docs/templates.md) | Customize the Telegram messages |
 | [Web interface](docs/web-interface.md) | Dashboard, filters, links to alerts and the playground |
-| [Deployment](docs/deployment.md) | Protect the web interface and monitor Alertfold itself |
+| [Deployment](docs/deployment.md) | Protect the web interface, upgrade and monitor Alertfold itself |
 | [Example configuration](alertfold.example.toml) | The main settings, with comments |
 
 ## AI agents
