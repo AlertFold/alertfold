@@ -10,7 +10,7 @@ use std::time::Duration;
 use alertfold_sdk::Nature;
 use async_trait::async_trait;
 
-use crate::incident::Incident;
+use crate::incident::{Group, Incident};
 
 #[async_trait]
 pub trait Channel: Send + Sync {
@@ -25,6 +25,25 @@ pub trait Channel: Send + Sync {
     /// Changes a message to what the incident is now. It has to be safe to
     /// repeat.
     async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError>;
+
+    /// Tells several incidents in one message. What names it is as for `send`: the
+    /// same message can go from one incident to several.
+    async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
+        let mut last = String::new();
+        for incident in &group.incidents {
+            last = self.send(incident).await?;
+        }
+        Ok(last)
+    }
+
+    async fn edit_group(&self, _: &str, _: &Group) -> Result<(), ChannelError> {
+        Err(ChannelError::Gone)
+    }
+
+    /// Takes away a message that another one replaces.
+    async fn delete(&self, _: &str) -> Result<(), ChannelError> {
+        Ok(())
+    }
 
     /// Something to fix in its configuration, although the alerts arrive.
     fn problem(&self) -> Option<String> {

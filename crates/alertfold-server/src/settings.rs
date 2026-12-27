@@ -6,7 +6,10 @@ use alertfold_sdk::{Nature, Severity};
 use lettre::message::Mailbox;
 use serde::Deserialize;
 
-use crate::channels::telegram::template::Template;
+use crate::{
+    channels::telegram::template::{GroupTemplate, Template},
+    grouping::GroupingConfig,
+};
 
 /// `S` is what a secret is: where to find it while it is only text in a file,
 /// and then the secret itself. The rest only takes the second, so all of
@@ -60,6 +63,8 @@ pub struct Destination<S = Secret> {
     pub telegram: Option<TelegramConfig<S>>,
     pub webhook: Option<WebhookConfig<S>>,
     pub email: Option<EmailConfig<S>>,
+    /// Without it, each alert has a message of its own.
+    pub grouping: Option<GroupingConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +96,10 @@ pub struct TelegramConfig<S = Secret> {
     /// For some natures, instead of `template`.
     #[serde(default)]
     pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
     #[serde(default = "default_telegram_api")]
     pub api_url: String,
 }
@@ -229,6 +238,8 @@ impl<S> TelegramConfig<S> {
             sound_from: self.sound_from,
             template: self.template,
             templates: self.templates,
+            group_template: self.group_template,
+            group_templates: self.group_templates,
             api_url: self.api_url,
         })
     }
@@ -369,6 +380,16 @@ impl<S> Settings<S> {
                     destination.name
                 ));
             }
+            if let Some(grouping) = &destination.grouping {
+                let problem = if destination.webhook.is_some() {
+                    Err("a webhook gets each alert".to_owned())
+                } else {
+                    grouping.validate()
+                };
+                problem.map_err(|problem| {
+                    format!("destination {:?}: `grouping`: {problem}", destination.name)
+                })?;
+            }
             if let Some(email) = &destination.email {
                 email
                     .validate()
@@ -435,6 +456,7 @@ impl<S> Settings<S> {
                 email,
                 telegram,
                 webhook,
+                grouping: destination.grouping,
             });
         }
         Ok(Settings {

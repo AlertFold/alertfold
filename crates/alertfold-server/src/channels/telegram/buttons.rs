@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use super::template::escape;
 use crate::{
-    incident::{Incident, Silence, Status},
-    store::Action,
+    incident::{Group, Incident, Silence, Status},
+    store::{Action, Target},
 };
 
 const HOUR: i64 = 3_600;
@@ -16,13 +16,34 @@ pub fn keyboard(incident: &Incident) -> Option<Value> {
     if incident.status != Status::Open {
         return None;
     }
-    let button = |text: &str, action: Action| json!({"text": text, "callback_data": data(incident.id, action)});
-    let mine = if incident.acknowledged_by.is_some() {
+    let (acknowledged, silenced) = (
+        incident.acknowledged_by.is_some(),
+        incident.silenced.is_some(),
+    );
+    Some(rows(Target::Incident(incident.id), acknowledged, silenced))
+}
+
+/// The buttons of a message about several incidents, for all that are open.
+pub fn group_keyboard(group: &Group) -> Option<Value> {
+    let is_open = |incident: &&Incident| incident.status == Status::Open;
+    let open: Vec<&Incident> = group.incidents.iter().filter(is_open).collect();
+    if open.is_empty() {
+        return None;
+    }
+    let acknowledged = open.iter().all(|i| i.acknowledged_by.is_some());
+    let silenced = open.iter().all(|i| i.silenced.is_some());
+    Some(rows(Target::Group(group.id), acknowledged, silenced))
+}
+
+fn rows(target: Target, acknowledged: bool, silenced: bool) -> Value {
+    let button =
+        |text: &str, action: Action| json!({"text": text, "callback_data": data(target, action)});
+    let mine = if acknowledged {
         button("↩️ Release", Action::Release)
     } else {
         button("✋ I'm on it", Action::Acknowledge)
     };
-    let silence = if incident.silenced.is_some() {
+    let silence = if silenced {
         vec![button("🔔 Unsilence", Action::Unsilence)]
     } else {
         vec![
@@ -31,25 +52,33 @@ pub fn keyboard(incident: &Incident) -> Option<Value> {
             button("🔕 Until it ends", Action::Silence(None)),
         ]
     };
-    Some(json!({"inline_keyboard": [[mine], silence]}))
+    json!({"inline_keyboard": [[mine], silence]})
 }
 
 /// What a button sends back, of at most 64 bytes.
-fn data(incident: i64, action: Action) -> String {
+fn data(target: Target, action: Action) -> String {
+    let target = match target {
+        Target::Incident(id) => id.to_string(),
+        Target::Group(id) => format!("g{id}"),
+    };
     match action {
-        Action::Acknowledge => format!("ack:{incident}"),
-        Action::Release => format!("release:{incident}"),
-        Action::Silence(Some(seconds)) => format!("silence:{incident}:{seconds}"),
-        Action::Silence(None) => format!("silence:{incident}"),
-        Action::Unsilence => format!("unsilence:{incident}"),
+        Action::Acknowledge => format!("ack:{target}"),
+        Action::Release => format!("release:{target}"),
+        Action::Silence(Some(seconds)) => format!("silence:{target}:{seconds}"),
+        Action::Silence(None) => format!("silence:{target}"),
+        Action::Unsilence => format!("unsilence:{target}"),
     }
 }
 
-/// The incident and what to do. An app can send anything, so only what a button
+/// What it is about and what to do. An app can send anything, so only what a button
 /// says is taken.
-pub fn read(data: &str) -> Option<(i64, Action)> {
+pub fn read(data: &str) -> Option<(Target, Action)> {
     let mut parts = data.split(':');
-    let (name, incident) = (parts.next()?, parts.next()?.parse().ok()?);
+    let (name, target) = (parts.next()?, parts.next()?);
+    let target = match target.strip_prefix('g') {
+        Some(id) => Target::Group(id.parse().ok()?),
+        None => Target::Incident(target.parse().ok()?),
+    };
     let action = match (name, parts.next()) {
         ("ack", None) => Action::Acknowledge,
         ("release", None) => Action::Release,
@@ -61,7 +90,7 @@ pub fn read(data: &str) -> Option<(i64, Action)> {
         }
         _ => return None,
     };
-    parts.next().is_none().then_some((incident, action))
+    parts.next().is_none().then_some((target, action))
 }
 
 /// What whoever pressed it sees for a moment.
@@ -112,14 +141,17 @@ mod tests {
             Action::Silence(None),
             Action::Unsilence,
         ] {
-            let data = data(i64::MAX, action);
-            assert!(data.len() <= 64);
-            assert_eq!(read(&data), Some((i64::MAX, action)));
+            for target in [Target::Incident(i64::MAX), Target::Group(i64::MAX)] {
+                let data = data(target, action);
+                assert!(data.len() <= 64);
+                assert_eq!(read(&data), Some((target, action)));
+            }
         }
         for wrong in [
             "",
             "ack",
             "ack:x",
+            "ack:g",
             "ack:1:2",
             "silence:1:5",
             "silence:1:3600:1",

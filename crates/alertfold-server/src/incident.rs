@@ -56,6 +56,57 @@ pub struct Incident {
     pub silenced: Option<Silence>,
 }
 
+/// Several incidents of a nature that share a message, the ones that matter most
+/// first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub id: i64,
+    pub nature: Nature,
+    pub incidents: Vec<Incident>,
+    /// How severe what is new in it is.
+    pub news: Severity,
+    /// How many to name.
+    pub list: usize,
+    /// The address of the page.
+    pub page: Option<String>,
+}
+
+impl Group {
+    pub fn count(&self, status: Status) -> usize {
+        let is = |incident: &&Incident| incident.status == status;
+        self.incidents.iter().filter(is).count()
+    }
+
+    /// "3 open, 2 resolved", "all 5 resolved" or "5 new".
+    pub fn state(&self) -> String {
+        let total = self.incidents.len();
+        let (open, resolved) = (self.count(Status::Open), self.count(Status::Resolved));
+        let mut parts = Vec::new();
+        if resolved == total {
+            return format!("all {total} resolved");
+        }
+        for (count, what) in [
+            (open, "open"),
+            (self.count(Status::Notice), "new"),
+            (resolved, "resolved"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {what}"));
+            }
+        }
+        parts.join(", ")
+    }
+
+    /// The page of one of its incidents.
+    pub fn url(&self, incident: &Incident) -> Option<String> {
+        self.page.as_deref().map(|page| address(page, incident.id))
+    }
+}
+
+fn address(page: &str, id: i64) -> String {
+    format!("{}/alerts/{id}", page.trim_end_matches('/'))
+}
+
 /// Somebody does not want to hear about it for now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -165,7 +216,7 @@ impl Incident {
         if let Some(page) = page {
             self.links.push(Link {
                 title: "Alertfold".to_owned(),
-                url: format!("{}/alerts/{}", page.trim_end_matches('/'), self.id),
+                url: address(page, self.id),
             });
         }
     }
