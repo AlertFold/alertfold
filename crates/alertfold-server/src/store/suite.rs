@@ -362,7 +362,13 @@ pub async fn filters_combine<S: Store>(new: impl AsyncFn() -> S) {
 
 pub async fn act(store: &dyn Store, id: i64, action: Action, second: i64) -> bool {
     store
-        .act("ops", Target::Incident(id), action, "Mira", at(second))
+        .act(
+            Some("ops"),
+            Target::Incident(id),
+            action,
+            "Mira",
+            at(second),
+        )
         .await
         .unwrap()
 }
@@ -383,7 +389,7 @@ pub async fn only_an_open_incident_of_the_destination_can_be_acted_on<S: Store>(
     send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = told(&store, 0).await.unwrap().incident.id;
     let other = store.act(
-        "other",
+        Some("other"),
         Target::Incident(id),
         Action::Acknowledge,
         "Teo",
@@ -399,8 +405,17 @@ pub async fn only_an_open_incident_of_the_destination_can_be_acted_on<S: Store>(
     let next = told(&store, 2).await.unwrap().incident;
     assert_eq!(next.acknowledged_by, None);
 
+    let page = |second| {
+        let target = Target::Incident(id);
+        store.act(None, target, Action::Acknowledge, "Teo", at(second))
+    };
+    assert!(page(2).await.unwrap());
+    let next = told(&store, 2).await.unwrap().incident;
+    assert_eq!(next.acknowledged_by.as_deref(), Some("Teo"));
+
     send(&store, Event::resolved("db-1"), 3).await;
     assert!(!act(&store, id, Action::Acknowledge, 4).await);
+    assert!(!page(4).await.unwrap());
 }
 
 pub async fn a_silenced_problem_that_comes_back_is_told_when_the_silence_ends<S: Store>(
@@ -737,7 +752,13 @@ pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl As
 
     let ack = |destination, id| {
         let target = Target::Group(id);
-        store.act(destination, target, Action::Acknowledge, "Mira", at(1))
+        store.act(
+            Some(destination),
+            target,
+            Action::Acknowledge,
+            "Mira",
+            at(1),
+        )
     };
     assert!(!ack("other", id).await.unwrap());
     assert!(!ack("ops", id + 1).await.unwrap());

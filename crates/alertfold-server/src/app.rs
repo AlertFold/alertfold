@@ -207,10 +207,15 @@ impl App {
                 );
             }
         }
+        self.ring();
+        Ok(())
+    }
+
+    /// There may be something to tell.
+    pub fn ring(&self) {
         for bell in &self.bells {
             bell.notify_one();
         }
-        Ok(())
     }
 }
 

@@ -290,12 +290,7 @@ async fn prepare(
     headers: &HeaderMap,
     given: &mut Try,
 ) -> Result<(Arc<dyn Channel>, Incident), Response> {
-    // Another website open in the same browser cannot use this one. The JSON
-    // already stops it; this is for proxies that answer to everybody.
-    let from = headers
-        .get("sec-fetch-site")
-        .and_then(|from| from.to_str().ok());
-    if from.is_some_and(|from| from != "same-origin") {
+    if web::is_from_another_site(headers) {
         return Err(StatusCode::FORBIDDEN.into_response());
     }
     let missing = |what: &'static str| (StatusCode::NOT_FOUND, what).into_response();

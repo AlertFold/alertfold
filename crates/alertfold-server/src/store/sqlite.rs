@@ -154,13 +154,13 @@ impl Store for Sqlite {
 
     async fn act(
         &self,
-        destination: &str,
+        destination: Option<&str>,
         target: Target,
         action: Action,
         who: &str,
         now: Timestamp,
     ) -> Result<bool> {
-        let (destination, who) = (destination.to_owned(), who.to_owned());
+        let (destination, who) = (destination.map(str::to_owned), who.to_owned());
         self.run(move |t| {
             let ids = match target {
                 Target::Incident(id) => vec![id],
@@ -175,7 +175,7 @@ impl Store for Sqlite {
             };
             let mut done = false;
             for id in ids {
-                done |= act(t, &destination, id, action, &who, now)?;
+                done |= act(t, destination.as_deref(), id, action, &who, now)?;
             }
             Ok(done)
         })
@@ -688,7 +688,7 @@ fn upgrade_1(connection: &mut Connection) -> Result<()> {
 /// open.
 fn act(
     t: &Transaction<'_>,
-    destination: &str,
+    destination: Option<&str>,
     id: i64,
     action: Action,
     who: &str,
@@ -696,8 +696,8 @@ fn act(
 ) -> Result<bool> {
     let source: Option<String> = t
         .query_row(
-            "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND EXISTS (
-                 SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2)",
+            "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND (?2 IS NULL OR EXISTS (
+                 SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2))",
             params![id, destination],
             |row| row.get(0),
         )

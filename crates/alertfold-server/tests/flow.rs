@@ -90,6 +90,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         [web]
         url = "https://alerts.example.com/"
         password = {{ file = '{web}' }}
+        user_header = "Remote-User"
         [[sources]]
         name = "script"
         kind = "events"
@@ -517,6 +518,61 @@ async fn the_playground_is_not_for_other_websites_or_strangers() {
         assert_eq!(form.status(), 415);
     }
     calls(&running.telegram, 0).await;
+}
+
+#[tokio::test]
+async fn an_alert_can_be_handled_from_its_page() {
+    let running = start("actions", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    calls(&running.telegram, 2).await;
+    let request = |id: i64| {
+        let url = running.url(&format!("/api/v1/incidents/{id}/actions"));
+        reqwest::Client::new().post(url)
+    };
+    let act = async |id: i64, body: Value| {
+        let request = request(id).basic_auth("admin", Some("web-password"));
+        let request = request.header("remote-user", "Mira");
+        request.json(&body).send().await.unwrap()
+    };
+
+    let done = act(1, json!({"action": "acknowledge"})).await;
+    assert_eq!(done.status(), 200);
+    let page: Value = done.json().await.unwrap();
+    assert_eq!(page["incident"]["acknowledged_by"], "Mira");
+    assert_eq!(page["changes"][1]["author"], "Mira");
+    // Who sees it somewhere else knows too.
+    let told = calls(&running.telegram, 3).await;
+    assert_eq!(told[2].0, "editMessageText");
+    let text = told[2].1["text"].as_str().unwrap();
+    assert!(text.contains("Mira is on it"), "{text}");
+
+    let silence = json!({"action": "silence", "seconds": 3600});
+    let page: Value = act(1, silence).await.json().await.unwrap();
+    assert_eq!(page["incident"]["silenced"]["by"], "Mira");
+    assert!(page["incident"]["silenced"]["until"].is_string());
+
+    for (id, body, status) in [
+        (1, json!({"action": "silence", "seconds": 0}), 422),
+        (1, json!({"action": "silence", "seconds": i64::MAX}), 422),
+        (1, json!({"action": "forget"}), 422),
+        (2, json!({"action": "release"}), 404),
+    ] {
+        assert_eq!(act(id, body.clone()).await.status(), status, "{body}");
+    }
+    let resolved = Event::resolved("backup");
+    running.client().send(&resolved).await.unwrap();
+    let late = act(1, json!({"action": "release"})).await;
+    assert_eq!(late.status(), 409);
+
+    let body = json!({"action": "release"});
+    let stranger = request(1).json(&body).send().await.unwrap();
+    assert_eq!(stranger.status(), 401);
+    let known = || request(1).basic_auth("admin", Some("web-password"));
+    let other = known().header("sec-fetch-site", "cross-site").json(&body);
+    assert_eq!(other.send().await.unwrap().status(), 403);
+    let form = known().header("content-type", "text/plain");
+    let form = form.body(body.to_string()).send().await.unwrap();
+    assert_eq!(form.status(), 415);
 }
 
 #[tokio::test]

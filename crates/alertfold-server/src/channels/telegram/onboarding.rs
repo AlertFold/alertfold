@@ -368,7 +368,10 @@ impl Listener {
                 continue;
             }
             let now = Timestamp::now();
-            if store.act(destination, target, action, who, now).await? {
+            if store
+                .act(Some(destination), target, action, who, now)
+                .await?
+            {
                 info!(destination, ?target, ?action, who, "a button was pressed");
                 self.bells.iter().for_each(|bell| bell.notify_one());
                 return Ok(true);
