@@ -141,8 +141,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
 async fn run_demo(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(listen).await?;
     let (stop, stopped) = watch::channel(false);
-    let (router, mut tasks) = demo::router(stopped).await?;
-    info!("the demo is on http://{}", listener.local_addr()?);
+    let page = demo::page(listener.local_addr()?);
+    let (router, mut tasks) = demo::router(page.clone(), stopped).await?;
+    info!("the demo is on {page}");
     axum::serve(listener, router)
         .with_graceful_shutdown(terminated())
         .await?;

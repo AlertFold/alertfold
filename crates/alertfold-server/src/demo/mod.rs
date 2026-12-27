@@ -9,6 +9,7 @@ mod metrics;
 mod story;
 
 use std::{
+    net::SocketAddr,
     sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
@@ -35,16 +36,29 @@ use crate::{
 const ROUND: SignedDuration = SignedDuration::from_mins(30);
 const SETTINGS: &str = include_str!("demo.toml");
 
-/// The pages, which are always those of the current round.
-pub async fn router(stop: watch::Receiver<bool>) -> Result<(Router, JoinSet<()>), StartError> {
-    every(ROUND, stop).await
+/// The pages, which are always those of the current round. The messages link to `page`.
+pub async fn router(
+    page: String,
+    stop: watch::Receiver<bool>,
+) -> Result<(Router, JoinSet<()>), StartError> {
+    every(ROUND, page, stop).await
+}
+
+/// Where a browser of this computer finds what listens there.
+pub fn page(listen: SocketAddr) -> String {
+    let port = listen.port();
+    match listen.ip() {
+        ip if ip.is_unspecified() => format!("http://127.0.0.1:{port}"),
+        _ => format!("http://{listen}"),
+    }
 }
 
 async fn every(
     length: SignedDuration,
+    page: String,
     stop: watch::Receiver<bool>,
 ) -> Result<(Router, JoinSet<()>), StartError> {
-    let first = Round::start().await?;
+    let first = Round::start(&page).await?;
     let current = Arc::new(RwLock::new(first.router()));
     let pages = Arc::clone(&current);
     let router = Router::new().fallback(move |request: Request| {
@@ -52,13 +66,14 @@ async fn every(
         round.oneshot(request)
     });
     let mut tasks = JoinSet::new();
-    tasks.spawn(rounds(first, length, current, stop));
+    tasks.spawn(rounds(first, length, page, current, stop));
     Ok((router, tasks))
 }
 
 async fn rounds(
     mut round: Round,
     length: SignedDuration,
+    page: String,
     current: Arc<RwLock<Router>>,
     mut stop: watch::Receiver<bool>,
 ) {
@@ -69,7 +84,7 @@ async fn rounds(
             _ = stop.changed() => return,
         }
         // The old one answers until there is another.
-        match Round::start().await {
+        match Round::start(&page).await {
             Ok(next) => {
                 *current.write().unwrap_or_else(PoisonError::into_inner) = next.router();
                 round = next;
@@ -95,9 +110,10 @@ struct Round {
 }
 
 impl Round {
-    async fn start() -> Result<Self, StartError> {
+    async fn start(page: &str) -> Result<Self, StartError> {
         let mut config = Config::parse(SETTINGS)?.with_secrets(|secret| invent(&secret))?;
         config.settings.demo = true;
+        config.settings.page = Some(page.to_owned());
         let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory()?);
         let start = Timestamp::now();
         let mut steps = story::all();
@@ -224,6 +240,18 @@ mod tests {
     use super::*;
     use crate::incident::Status;
 
+    const PAGE: &str = "http://127.0.0.1:8080";
+
+    #[test]
+    fn the_page_is_one_that_a_browser_can_open() {
+        let of = |listen: &str| page(listen.parse().unwrap());
+        assert_eq!(of("127.0.0.1:8080"), PAGE);
+        assert_eq!(of("0.0.0.0:8080"), PAGE);
+        assert_eq!(of("[::]:8080"), PAGE);
+        assert_eq!(of("192.0.2.7:9000"), "http://192.0.2.7:9000");
+        assert_eq!(of("[::1]:9000"), "http://[::1]:9000");
+    }
+
     #[test]
     fn the_story_can_be_told() {
         let settings = Config::parse(SETTINGS).unwrap().settings;
@@ -245,7 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn there_is_much_to_see_and_nothing_leaves() {
-        let round = Round::start().await.unwrap();
+        let round = Round::start(PAGE).await.unwrap();
         let app = &round.app;
         let tallies = app.store.tallies().await.unwrap();
         for source in &app.settings.sources {
@@ -270,7 +298,10 @@ mod tests {
 
     #[tokio::test]
     async fn each_round_is_the_same_as_the_first() {
-        let (one, other) = (Round::start().await.unwrap(), Round::start().await.unwrap());
+        let (one, other) = (
+            Round::start(PAGE).await.unwrap(),
+            Round::start(PAGE).await.unwrap(),
+        );
         let open = |round: &Round| {
             let store = Arc::clone(&round.app.store);
             async move { store.incidents(true, Filter::default(), 100).await.unwrap() }
@@ -298,7 +329,7 @@ mod tests {
     async fn what_visitors_do_is_forgotten() {
         let (_stop, stopped) = watch::channel(false);
         let length = SignedDuration::from_secs(4);
-        let (router, _tasks) = every(length, stopped).await.unwrap();
+        let (router, _tasks) = every(length, PAGE.to_owned(), stopped).await.unwrap();
         let ask = async |method: &str, path: &str, body: &'static str| {
             let request = Request::builder().method(method).uri(path);
             let request = request.header("content-type", "application/json");
