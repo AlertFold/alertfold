@@ -101,7 +101,7 @@ pub async fn repeats_are_one_incident_and_one_delivery<S: Store>(new: impl Async
     for second in 0..3 {
         send(
             &store,
-            Event::Firing(details("db", Severity::Critical)),
+            Event::Firing(details("db-1", Severity::Critical)),
             second,
         )
         .await;
@@ -120,19 +120,24 @@ pub async fn repeats_are_one_incident_and_one_delivery<S: Store>(new: impl Async
         .delivered("ops", &first, vec!["m1".into()])
         .await
         .unwrap();
-    send(&store, Event::Firing(details("db", Severity::Critical)), 4).await;
+    send(
+        &store,
+        Event::Firing(details("db-1", Severity::Critical)),
+        4,
+    )
+    .await;
     assert!(pending(&store, 5).await.is_none());
 }
 
 pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    for key in ["db", "web"] {
+    for key in ["db-1", "app-1"] {
         send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
     }
     store.ingest("other", vec![], at(0)).await.unwrap();
     send(
         &store,
-        Event::Firing(details("web", Severity::Warning)),
+        Event::Firing(details("app-1", Severity::Warning)),
         3_600,
     )
     .await;
@@ -146,7 +151,7 @@ pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl A
     assert_eq!(close("test", 3_600).await, 0);
 
     let all = all(&store).await;
-    let closed = all.iter().find(|i| i.title == "db is down").unwrap();
+    let closed = all.iter().find(|i| i.title == "db-1 is down").unwrap();
     assert_eq!(closed.status, Status::Resolved);
     assert_eq!(closed.quiet().as_deref(), Some("1h 0m"));
     assert_eq!((closed.duration(), closed.last_seen), (None, at(0)));
@@ -154,7 +159,7 @@ pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl A
     // If it was still going on, it is a new one.
     send(
         &store,
-        Event::Firing(details("db", Severity::Warning)),
+        Event::Firing(details("db-1", Severity::Warning)),
         3_700,
     )
     .await;
@@ -164,14 +169,19 @@ pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl A
 
 pub async fn a_change_and_the_end_are_delivered<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let first = pending(&store, 0).await.unwrap();
     store
         .delivered("ops", &first, vec!["m1".into()])
         .await
         .unwrap();
 
-    send(&store, Event::Firing(details("db", Severity::Critical)), 1).await;
+    send(
+        &store,
+        Event::Firing(details("db-1", Severity::Critical)),
+        1,
+    )
+    .await;
     let change = pending(&store, 1).await.unwrap();
     assert_eq!(change.told, Some((Status::Open, Severity::Warning)));
     assert_eq!(change.refs, ["m1"]);
@@ -180,7 +190,7 @@ pub async fn a_change_and_the_end_are_delivered<S: Store>(new: impl AsyncFn() ->
         .await
         .unwrap();
 
-    send(&store, Event::resolved("db"), 61).await;
+    send(&store, Event::resolved("db-1"), 61).await;
     let end = pending(&store, 61).await.unwrap();
     assert_eq!(end.incident.status, Status::Resolved);
     assert_eq!(end.incident.duration().as_deref(), Some("1m"));
@@ -189,9 +199,9 @@ pub async fn a_change_and_the_end_are_delivered<S: Store>(new: impl AsyncFn() ->
 /// A change that arrives while the message is on its way is not lost.
 pub async fn a_change_during_a_delivery_stays_pending<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let first = pending(&store, 0).await.unwrap();
-    send(&store, Event::resolved("db"), 1).await;
+    send(&store, Event::resolved("db-1"), 1).await;
     store
         .delivered("ops", &first, vec!["m1".into()])
         .await
@@ -204,16 +214,16 @@ pub async fn a_change_during_a_delivery_stays_pending<S: Store>(new: impl AsyncF
 
 pub async fn a_problem_that_comes_back_is_a_new_incident<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::resolved("db"), 0).await;
+    send(&store, Event::resolved("db-1"), 0).await;
     assert!(all(&store).await.is_empty());
     for second in [1, 3] {
         send(
             &store,
-            Event::Firing(details("db", Severity::Critical)),
+            Event::Firing(details("db-1", Severity::Critical)),
             second,
         )
         .await;
-        send(&store, Event::resolved("db"), second + 1).await;
+        send(&store, Event::resolved("db-1"), second + 1).await;
     }
     assert_eq!(all(&store).await.len(), 2);
 }
@@ -252,7 +262,7 @@ pub async fn the_most_severe_goes_first<S: Store>(new: impl AsyncFn() -> S) {
 
 pub async fn a_failure_waits_and_giving_up_ends_with_a_change<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = pending(&store, 0).await.unwrap().incident.id;
     store
         .failed("ops", vec![id], "no".into(), at(10))
@@ -277,7 +287,7 @@ pub async fn a_failure_waits_and_giving_up_ends_with_a_change<S: Store>(new: imp
             .unwrap();
     }
     assert!(pending(&store, 1_000).await.is_none());
-    send(&store, Event::resolved("db"), 1_000).await;
+    send(&store, Event::resolved("db-1"), 1_000).await;
     assert!(pending(&store, 1_000).await.is_some());
 
     store
@@ -351,7 +361,7 @@ pub async fn filters_combine<S: Store>(new: impl AsyncFn() -> S) {
 
 pub async fn act(store: &dyn Store, id: i64, action: Action, second: i64) -> bool {
     store
-        .act("ops", Target::Incident(id), action, "Ana", at(second))
+        .act("ops", Target::Incident(id), action, "Mira", at(second))
         .await
         .unwrap()
 }
@@ -369,13 +379,13 @@ pub async fn only_an_open_incident_of_the_destination_can_be_acted_on<S: Store>(
     new: impl AsyncFn() -> S,
 ) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = told(&store, 0).await.unwrap().incident.id;
     let other = store.act(
         "other",
         Target::Incident(id),
         Action::Acknowledge,
-        "Eve",
+        "Teo",
         at(1),
     );
     assert!(!other.await.unwrap());
@@ -383,12 +393,12 @@ pub async fn only_an_open_incident_of_the_destination_can_be_acted_on<S: Store>(
 
     assert!(act(&store, id, Action::Acknowledge, 1).await);
     let next = told(&store, 1).await.unwrap().incident;
-    assert_eq!(next.acknowledged_by.as_deref(), Some("Ana"));
+    assert_eq!(next.acknowledged_by.as_deref(), Some("Mira"));
     assert!(act(&store, id, Action::Release, 2).await);
     let next = told(&store, 2).await.unwrap().incident;
     assert_eq!(next.acknowledged_by, None);
 
-    send(&store, Event::resolved("db"), 3).await;
+    send(&store, Event::resolved("db-1"), 3).await;
     assert!(!act(&store, id, Action::Acknowledge, 4).await);
 }
 
@@ -396,29 +406,29 @@ pub async fn a_silenced_problem_that_comes_back_is_told_when_the_silence_ends<S:
     new: impl AsyncFn() -> S,
 ) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = told(&store, 0).await.unwrap().incident.id;
     act(&store, id, Action::Silence(Some(3_600)), 1).await;
     let silence = told(&store, 1).await.unwrap().incident.silenced.unwrap();
     assert_eq!(
         (silence.by.as_str(), silence.until),
-        ("Ana", Some(at(3_601)))
+        ("Mira", Some(at(3_601)))
     );
-    send(&store, Event::resolved("db"), 2).await;
+    send(&store, Event::resolved("db-1"), 2).await;
     assert_eq!(
         told(&store, 2).await.unwrap().incident.status,
         Status::Resolved
     );
 
     // Again and gone: nobody hears of either.
-    send(&store, Event::Firing(details("db", Severity::Warning)), 3).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 3).await;
     assert!(pending(&store, 3).await.is_none());
     assert_eq!(store.health("ops").await.unwrap().waiting, 0);
-    send(&store, Event::resolved("db"), 4).await;
+    send(&store, Event::resolved("db-1"), 4).await;
     assert!(pending(&store, 4).await.is_none());
 
     // Again, and still there when the silence ends.
-    send(&store, Event::Firing(details("db", Severity::Warning)), 5).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 5).await;
     assert_eq!(store.wake(at(3_600)).await.unwrap(), 0);
     assert!(pending(&store, 3_600).await.is_none());
     assert_eq!(store.wake(at(3_601)).await.unwrap(), 1);
@@ -428,25 +438,35 @@ pub async fn a_silenced_problem_that_comes_back_is_told_when_the_silence_ends<S:
 
 pub async fn a_silence_does_not_hide_what_gets_worse<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = told(&store, 0).await.unwrap().incident.id;
     act(&store, id, Action::Silence(None), 1).await;
     told(&store, 1).await.unwrap();
-    send(&store, Event::Firing(details("db", Severity::Critical)), 2).await;
+    send(
+        &store,
+        Event::Firing(details("db-1", Severity::Critical)),
+        2,
+    )
+    .await;
     assert_eq!(told(&store, 2).await.unwrap().incident.silenced, None);
 
     // Until it ends means that the next time it is told.
     act(&store, id, Action::Silence(None), 3).await;
     assert!(told(&store, 3).await.unwrap().incident.silenced.is_some());
-    send(&store, Event::resolved("db"), 4).await;
+    send(&store, Event::resolved("db-1"), 4).await;
     told(&store, 4).await.unwrap();
-    send(&store, Event::Firing(details("db", Severity::Critical)), 5).await;
+    send(
+        &store,
+        Event::Firing(details("db-1", Severity::Critical)),
+        5,
+    )
+    .await;
     assert_eq!(told(&store, 5).await.unwrap().incident.silenced, None);
 }
 
 pub async fn the_history_says_what_happened<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    let firing = |severity| Event::Firing(details("db", severity));
+    let firing = |severity| Event::Firing(details("db-1", severity));
     send(&store, firing(Severity::Warning), 0).await;
     let id = pending(&store, 0).await.unwrap().incident.id;
     send(&store, firing(Severity::Warning), 60).await;
@@ -455,7 +475,7 @@ pub async fn the_history_says_what_happened<S: Store>(new: impl AsyncFn() -> S) 
     send(&store, firing(Severity::Warning), 3_700).await;
     send(&store, firing(Severity::Critical), 3_800).await;
     assert!(act(&store, id, Action::Acknowledge, 3_900).await);
-    send(&store, Event::resolved("db"), 4_000).await;
+    send(&store, Event::resolved("db-1"), 4_000).await;
 
     let changes = store.changes(id).await.unwrap();
     let kinds: Vec<_> = changes.iter().map(|c| (c.kind, c.count)).collect();
@@ -516,7 +536,7 @@ pub async fn spans_are_those_going_on_since_then<S: Store>(new: impl AsyncFn() -
 
 pub async fn a_destination_is_stuck_until_something_arrives<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = pending(&store, 0).await.unwrap().incident.id;
     for _ in 0..MANY_ATTEMPTS {
         assert!(!store.stuck("ops").await.unwrap());
@@ -631,7 +651,7 @@ pub async fn who_shares_a_message_can_be_chosen<S: Store>(new: impl AsyncFn() ->
     let shop = |d: &mut Details| d.service = Some("shop".into());
     assert_eq!(messages(&new, "by = [\"service\"]", 0, shop).await, 1);
     let team = |d: &mut Details| {
-        d.labels.insert("team".into(), "web".into());
+        d.labels.insert("team".into(), "shop".into());
     };
     assert_eq!(messages(&new, "by = [\"labels.team\"]", 0, same).await, 1);
     assert_eq!(messages(&new, "by = [\"labels.team\"]", 0, team).await, 2);
@@ -688,7 +708,7 @@ pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl As
 
     let ack = |destination, id| {
         let target = Target::Group(id);
-        store.act(destination, target, Action::Acknowledge, "Ana", at(1))
+        store.act(destination, target, Action::Acknowledge, "Mira", at(1))
     };
     assert!(!ack("other", id).await.unwrap());
     assert!(!ack("ops", id + 1).await.unwrap());

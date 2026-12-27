@@ -91,8 +91,8 @@ mod tests {
         for (status, image, title) in [
             (
                 "new",
-                "docker.io/n8nio/n8n:3.8.2",
-                "n8nio/n8n 3.8.2 is available",
+                "docker.io/acme/shop:2.5.0",
+                "acme/shop 2.5.0 is available",
             ),
             (
                 "update",
@@ -101,20 +101,20 @@ mod tests {
             ),
             (
                 "update",
-                "ghcr.io/a/b:v1.2.3@sha256:def",
-                "a/b v1.2.3 was rebuilt",
+                "ghcr.io/acme/shop:v2.5.0@sha256:def",
+                "acme/shop v2.5.0 was rebuilt",
             ),
             (
                 "update",
                 "docker.io/library/postgres:17",
                 "postgres 17 has changed",
             ),
+            ("update", "acme/shop:v2.5.x", "acme/shop v2.5.x has changed"),
             (
                 "update",
-                "metabase/metabase:v0.66.x",
-                "metabase/metabase v0.66.x has changed",
+                "registry.example.com:5000/shop",
+                "shop has changed",
             ),
-            ("update", "registry.example.com:5000/app", "app has changed"),
         ] {
             assert_eq!(told(status, image).title, title);
         }
@@ -129,8 +129,8 @@ mod tests {
 
     #[test]
     fn reads_an_update() {
-        let body = br#"{"diun_version": "4.24.0", "hostname": "node-1", "status": "update",
-            "provider": "swarm", "image": "docker.io/library/nginx:latest",
+        let body = br#"{"diun_version": "4.24.0", "hostname": "monitor-1", "status": "update",
+            "provider": "docker", "image": "docker.io/library/nginx:latest",
             "hub_link": "https://hub.docker.com/_/nginx", "digest": "sha256:abc",
             "platform": "linux/amd64", "metadata": {}}"#;
         let [Event::Notice(details)] = &parse(body, None).unwrap()[..] else {

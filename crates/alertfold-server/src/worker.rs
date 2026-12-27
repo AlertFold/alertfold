@@ -435,7 +435,7 @@ mod tests {
         let before = now - jiff::SignedDuration::from_secs(120);
         let done = worker
             .store
-            .act("ops", Target::Incident(1), silence, "Ana", before)
+            .act("ops", Target::Incident(1), silence, "Mira", before)
             .await;
         assert!(done.unwrap());
         report(&worker, firing(Severity::Info, "b")).await;
@@ -649,7 +649,7 @@ mod tests {
         let silence = crate::store::Action::Silence(Some(60));
         let before = now - SignedDuration::from_secs(120);
         let group = Target::Group(1);
-        let done = worker.store.act("ops", group, silence, "Ana", before);
+        let done = worker.store.act("ops", group, silence, "Mira", before);
         assert!(done.await.unwrap());
         while worker.step().await.unwrap().is_none() {}
         worker.store.wake(now).await.unwrap();

@@ -103,7 +103,7 @@ mod tests {
     const LOCAL: &str = "127.0.0.1";
 
     /// A mail server that takes one connection, does not know TLS, and answers
-    /// `reply` to whoever sends to b@example.com. Returns its port, and what it
+    /// `reply` to whoever sends to mira@example.com. Returns its port, and what it
     /// was told once the connection ends.
     async fn server(reply: &'static str) -> (u16, oneshot::Receiver<String>) {
         let listener = TcpListener::bind((LOCAL, 0)).await.unwrap();
@@ -122,7 +122,7 @@ mod tests {
                     _ if data => continue,
                     "DATA" => "354 go on",
                     "QUIT" => "221 bye",
-                    line if line.starts_with("RCPT TO:<b@") => reply,
+                    line if line.starts_with("RCPT TO:<mira@") => reply,
                     _ => "250 ok",
                 };
                 data = line == "DATA";
@@ -158,12 +158,12 @@ mod tests {
         let thread = &letter.thread;
         for expected in [
             "MAIL FROM:<alerts@example.com>",
-            "RCPT TO:<a@example.com>",
-            "RCPT TO:<b@example.com>",
-            "RCPT TO:<c@example.com>",
-            "RCPT TO:<d@example.com>",
-            "RCPT TO:<e@example.com>",
-            "Cc: c@example.com",
+            "RCPT TO:<ops@example.com>",
+            "RCPT TO:<mira@example.com>",
+            "RCPT TO:<shop@example.com>",
+            "RCPT TO:<audit@example.com>",
+            "RCPT TO:<archive@example.com>",
+            "Cc: shop@example.com",
             "Reply-To: team@example.com",
             "Subject: [outage] Shop is <down>",
             &format!("In-Reply-To: {thread}"),
@@ -174,7 +174,7 @@ mod tests {
             assert!(told.contains(expected), "{expected}\n{told}");
         }
         let (_, message) = told.split_once("DATA\n").unwrap();
-        for hidden in ["Bcc", "d@example.com", "e@example.com", "Eve"] {
+        for hidden in ["Bcc", "audit@example.com", "archive@example.com", "Archive"] {
             assert!(!message.contains(hidden), "{hidden}\n{message}");
         }
         // Mail programs show the last one that they can.
@@ -195,8 +195,8 @@ mod tests {
         let told = told.await.unwrap();
         assert_eq!(told.matches("RCPT TO:").count(), 2, "{told}");
         let (_, message) = told.split_once("DATA\n").unwrap();
-        assert!(message.contains("Reply-To: team@example.com, d@example.com"));
-        assert!(!message.contains("e@example.com>"), "{message}");
+        assert!(message.contains("Reply-To: team@example.com, audit@example.com"));
+        assert!(!message.contains("archive@example.com>"), "{message}");
     }
 
     #[tokio::test]

@@ -319,7 +319,7 @@ mod tests {
             title: "Shop is <down>".into(),
             summary: "It answered 502 & then nothing".into(),
             service: Some("shop".into()),
-            labels: [("team".into(), "web".into())].into(),
+            labels: [("team".into(), "shop".into())].into(),
             links: vec![Link {
                 title: "Logs".into(),
                 url: "https://logs.example.com/?a=1&b=2".into(),
@@ -337,9 +337,15 @@ mod tests {
         let address = |text| Mailbox::from_str(text).unwrap();
         People {
             from: address("Alertfold <alerts@example.com>"),
-            to: vec![address("a@example.com"), address("Bea <b@example.com>")],
-            cc: vec![address("c@example.com")],
-            bcc: vec![address("d@example.com"), address("Eve <e@example.com>")],
+            to: vec![
+                address("ops@example.com"),
+                address("Mira <mira@example.com>"),
+            ],
+            cc: vec![address("shop@example.com")],
+            bcc: vec![
+                address("audit@example.com"),
+                address("Archive <archive@example.com>"),
+            ],
             reply_to: vec![address("team@example.com")],
         }
     }
@@ -405,7 +411,7 @@ mod tests {
             incidents: vec![worse, incident(), incident()],
             news: Severity::Critical,
             list: 2,
-            page: Some("https://a.example".into()),
+            page: Some("https://alerts.example.com".into()),
         };
         let first = letter(&incident());
         let letter = email(people(), Nature::Outage)
@@ -416,12 +422,12 @@ mod tests {
         assert_eq!(
             letter.text,
             "**Outages: 3 open**\n\n\
-             - 🔴 Critical: [Pay is <slow>](https://a.example/alerts/9) · shop · gatus\n\
-             - 🔴 Critical: [Shop is <down>](https://a.example/alerts/7) · shop · gatus\n\
+             - 🔴 Critical: [Pay is <slow>](https://alerts.example.com/alerts/9) · shop · gatus\n\
+             - 🔴 Critical: [Shop is <down>](https://alerts.example.com/alerts/7) · shop · gatus\n\
              - and 1 more\n"
         );
         assert!(!letter.html.contains("<slow>"));
-        assert!(letter.html.contains("https://a.example/alerts/9"));
+        assert!(letter.html.contains("https://alerts.example.com/alerts/9"));
     }
 
     #[test]

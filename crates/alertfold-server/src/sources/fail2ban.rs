@@ -71,15 +71,15 @@ mod tests {
     #[test]
     fn reads_a_ban() {
         let details = told(
-            "host=web-1&jail=sshd&ip=192.0.2.7&time=1767225600.5&failures=5&bantime=86400\
+            "host=edge-1&jail=sshd&ip=198.51.100.23&time=1767225600.5&failures=5&bantime=86400\
              &matches=Invalid%20user%20a%26b%3Dc%0AInvalid%20user%20%22%24%28x%29",
         );
-        assert_eq!(details.title, "192.0.2.7 was banned: sshd on web-1");
+        assert_eq!(details.title, "198.51.100.23 was banned: sshd on edge-1");
         assert_eq!(
             details.summary,
             "Failures: 5\nDuration: 1d 0h\nInvalid user a&b=c\nInvalid user \"$(x)"
         );
-        assert_eq!(details.key, "web-1/sshd/192.0.2.7/1767225600.5");
+        assert_eq!(details.key, "edge-1/sshd/198.51.100.23/1767225600.5");
         assert_eq!(
             (details.nature, details.severity),
             (Nature::Security, Severity::Info)
@@ -98,7 +98,7 @@ mod tests {
         for (body, name) in [
             ("", "jail"),
             ("jail=sshd", "ip"),
-            ("jail=sshd&ip=192.0.2.7&time=", "time"),
+            ("jail=sshd&ip=198.51.100.23&time=", "time"),
         ] {
             let Err(SourceError::Malformed(error)) = parse(body.as_bytes(), None) else {
                 panic!("{body}")

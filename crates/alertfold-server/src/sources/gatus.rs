@@ -62,30 +62,30 @@ mod tests {
 
     #[test]
     fn reads_a_failure_with_awkward_errors() {
-        let body = "status=TRIGGERED\nprobe=eu\ngroup=Core\nname=Web=1\n\
-                    url=https://example.com\ndescription=\n\
-                    errors=Get \\\"https://example.com\\\": \\ timeout\nname=not this";
+        let body = "status=TRIGGERED\nprobe=monitor-1\ngroup=Public\nname=Shop=1\n\
+                    url=https://shop.example.com\ndescription=\n\
+                    errors=Get \\\"https://shop.example.com\\\": \\ timeout\nname=not this";
         let [Event::Firing(details)] = &parse(body.as_bytes(), None).unwrap()[..] else {
             panic!()
         };
-        assert_eq!(details.key, "eu/Core/Web=1");
+        assert_eq!(details.key, "monitor-1/Public/Shop=1");
         assert_eq!(
             details.summary,
-            "Get \"https://example.com\": \\ timeout\nname=not this"
+            "Get \"https://shop.example.com\": \\ timeout\nname=not this"
         );
         assert_eq!(
             (details.nature, details.severity),
             (Nature::Outage, Severity::Critical)
         );
-        assert_eq!(details.links[0].url, "https://example.com");
+        assert_eq!(details.links[0].url, "https://shop.example.com");
     }
 
     #[test]
     fn the_end_has_the_same_key() {
-        let body = "status=RESOLVED\nprobe=eu\ngroup=Core\nname=Web=1\nerrors=";
+        let body = "status=RESOLVED\nprobe=monitor-1\ngroup=Public\nname=Shop=1\nerrors=";
         assert_eq!(
             parse(body.as_bytes(), None).unwrap(),
-            [Event::resolved("eu/Core/Web=1")]
+            [Event::resolved("monitor-1/Public/Shop=1")]
         );
     }
 

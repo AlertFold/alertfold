@@ -233,74 +233,75 @@ mod tests {
         at(title, "Details.", LINK, "2026-01-01T10:00:00Z")
     }
 
+    /// Beszel lets a name have spaces, so it is not db-1 here.
     #[test]
     fn a_problem_ends_with_the_same_key() {
         use Nature::{Degradation, Outage, Task};
         use Severity::{Critical, Warning};
         for (start, end, nature, severity) in [
             (
-                "Connection to web 1 is down 🔴",
-                "Connection to web 1 is up ✅",
+                "Connection to db 1 is down 🔴",
+                "Connection to db 1 is up ✅",
                 Outage,
                 Critical,
             ),
             (
-                "web 1 CPU above threshold",
-                "web 1 CPU below threshold",
+                "db 1 CPU above threshold",
+                "db 1 CPU below threshold",
                 Degradation,
                 Warning,
             ),
             (
-                "web 1 CPU I/O Wait above threshold",
-                "web 1 CPU I/O Wait below threshold",
+                "db 1 CPU I/O Wait above threshold",
+                "db 1 CPU I/O Wait below threshold",
                 Degradation,
                 Warning,
             ),
             (
-                "web 1 15m load above threshold",
-                "web 1 15m load below threshold",
+                "db 1 15m load above threshold",
+                "db 1 15m load below threshold",
                 Degradation,
                 Warning,
             ),
             (
-                "web 1 battery below threshold",
-                "web 1 battery above threshold",
+                "db 1 battery below threshold",
+                "db 1 battery above threshold",
                 Degradation,
                 Warning,
             ),
             (
-                "Unhealthy container app on web 1 🔴",
-                "web 1 containers are healthy ✅",
+                "Unhealthy container postgres on db 1 🔴",
+                "db 1 containers are healthy ✅",
                 Degradation,
                 Warning,
             ),
             (
-                "3 unhealthy containers on web 1 🔴",
-                "web 1 containers are healthy ✅",
+                "3 unhealthy containers on db 1 🔴",
+                "db 1 containers are healthy ✅",
                 Degradation,
                 Warning,
             ),
             (
-                "Failed services on web 1 🔴",
-                "Services recovered on web 1 ✅",
+                "Failed services on db 1 🔴",
+                "Services recovered on db 1 ✅",
                 Degradation,
                 Warning,
             ),
             (
-                "Network monitor loss on web 1: a.example:443",
-                "Network monitor recovered on web 1: a.example:443",
+                "Network monitor loss on db 1: shop.example.com:443",
+                "Network monitor recovered on db 1: shop.example.com:443",
                 Degradation,
                 Warning,
             ),
             (
-                "Certificate expiring on web 1: https://a.example",
-                "Certificate expiry recovered on web 1: https://a.example",
+                "Certificate expiring on db 1: https://shop.example.com",
+                "Certificate expiry recovered on db 1: https://shop.example.com",
                 Task,
                 Warning,
             ),
             (
-                "Certificate expired on web 1: https://a.example",
-                "Certificate expiry recovered on web 1: https://a.example",
+                "Certificate expired on db 1: https://shop.example.com",
+                "Certificate expiry recovered on db 1: https://shop.example.com",
                 Task,
                 Critical,
             ),
@@ -310,7 +311,7 @@ mod tests {
             };
             assert_eq!(told(end), Event::resolved(&details.key), "{end}");
             assert_eq!((details.nature, details.severity), (nature, severity));
-            assert_eq!(details.service.as_deref(), Some("web 1"), "{start}");
+            assert_eq!(details.service.as_deref(), Some("db 1"), "{start}");
             assert!(!details.title.contains('🔴'), "{}", details.title);
             assert_eq!(details.links[0].url, LINK);
         }
@@ -319,19 +320,19 @@ mod tests {
     #[test]
     fn what_never_ends_is_a_notice() {
         for (title, severity) in [
-            ("SMART warning on web 1: /dev/sda 🟠", Severity::Warning),
-            ("SMART failure on web 1: /dev/sda 🔴", Severity::Critical),
-            ("Storage pool DEGRADED on web 1: tank", Severity::Warning),
-            ("Storage pool FAULTED on web 1: tank", Severity::Critical),
+            ("SMART warning on db 1: /dev/sda 🟠", Severity::Warning),
+            ("SMART failure on db 1: /dev/sda 🔴", Severity::Critical),
+            ("Storage pool DEGRADED on db 1: tank", Severity::Warning),
+            ("Storage pool FAULTED on db 1: tank", Severity::Critical),
         ] {
             let Event::Notice(details) = told(title) else {
                 panic!("{title}")
             };
             assert_eq!(details.severity, severity, "{title}");
-            assert_eq!(details.service.as_deref(), Some("web 1"));
+            assert_eq!(details.service.as_deref(), Some("db 1"));
         }
         // For another user, and when it happens again.
-        let title = "SMART failure on web 1: /dev/sda 🔴";
+        let title = "SMART failure on db 1: /dev/sda 🔴";
         let first = told(title);
         assert_eq!(
             first.key(),
@@ -345,7 +346,7 @@ mod tests {
 
     #[test]
     fn systems_are_not_mixed_up() {
-        let title = "web CPU above threshold";
+        let title = "db-1 CPU above threshold";
         let other = "https://beszel.example.com/system/def456";
         let now = "2026-01-01T10:00:00Z";
         assert_ne!(told(title).key(), at(title, "", other, now).key());
@@ -359,9 +360,9 @@ mod tests {
     #[test]
     fn the_message_does_not_repeat_the_title_or_the_link() {
         let now = "2026-01-01T10:00:00Z";
-        let title = "Connection to web is down";
+        let title = "Connection to db-1 is down";
         for (message, summary) in [
-            ("Connection to web is down ", ""),
+            ("Connection to db-1 is down ", ""),
             ("Unhealthy: a\n\nLogs", "Unhealthy: a\n\nLogs"),
         ] {
             let Event::Firing(details) = at(&format!("{title} 🔴"), message, LINK, now) else {

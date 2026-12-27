@@ -179,16 +179,16 @@ mod tests {
         let email = |more: &str| {
             format!(
                 "{open}[[destinations]]\nname = \"a\"\n[destinations.email]\n\
-                 from = \"a@example.com\"\n{more}\n"
+                 from = \"alerts@example.com\"\n{more}\n"
             )
         };
-        let to = "to = [\"b@example.com\"]\n";
+        let to = "to = [\"ops@example.com\"]\n";
         let smtp = |more: &str| email(&format!("{to}smtp = {{ host = \"a.example\", {more} }}"));
         let cases = [
             (&email("to = [\"nobody\"]") as &str, "to"),
             (&email("to = []\nsmtp = { host = \"a\" }"), "from 1 to 50"),
             (
-                &email("bcc = [\"b@example.com\"]\nresend = { api_key = { env = \"X\" } }"),
+                &email("bcc = [\"ops@example.com\"]\nresend = { api_key = { env = \"X\" } }"),
                 "address in `to`",
             ),
             (

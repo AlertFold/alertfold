@@ -529,7 +529,7 @@ mod tests {
             json!({"head_branch": "feat/cart"}),
             json!({"event": "pull_request"}),
             // Somebody's fork, from a branch that is also called main.
-            json!({"head_repository": {"full_name": "eve/shop"}}),
+            json!({"head_repository": {"full_name": "stranger/shop"}}),
         ] {
             assert_eq!(run(changes.clone()), None, "{changes}");
         }
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn reads_a_form_and_uses_the_nature_of_the_source() {
         let json = json!({"action": "created", "alert": {"number": 1},
-                          "repository": {"full_name": "a/b", "default_branch": "main"}});
+                          "repository": {"full_name": "acme/api", "default_branch": "main"}});
         let form: String = form_urlencoded::Serializer::new(String::new())
             .append_pair("payload", &json.to_string())
             .finish();

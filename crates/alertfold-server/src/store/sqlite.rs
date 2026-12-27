@@ -1244,11 +1244,16 @@ mod tests {
         let store = Sqlite::open(&path).unwrap();
         assert!(path.with_extension("db.v3").exists());
         // What has a message keeps it, and only what is new shares one.
-        send(&store, Event::Firing(details("web", Severity::Warning)), 1).await;
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            1,
+        )
+        .await;
         send(&store, Event::resolved("db"), 1).await;
         share(&store, "", 1).await;
         assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
-        assert_eq!(keys(&store, 1).await, ["web is down"]);
+        assert_eq!(keys(&store, 1).await, ["app-1 is down"]);
         drop(store);
         for end in ["db", "db.v3", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));

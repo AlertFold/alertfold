@@ -38,7 +38,7 @@ servers:
 
 | Server | Address | What it does |
 |---|---|---|
-| `edge-1` | 10.20.0.11, 192.0.2.10 outside | The only one open to the internet: the proxy, SSH, CrowdSec, fail2ban |
+| `edge-1` | 10.20.0.11, 192.0.2.10 outside | The only one open to the internet: the proxy (nginx), SSH, CrowdSec, fail2ban |
 | `app-1`, `app-2` | 10.20.0.21, 10.20.0.22 | The shop and its API |
 | `db-1` | 10.20.0.31 | PostgreSQL |
 | `backup-1` | 10.20.0.41 | The backups of every night |
@@ -48,7 +48,7 @@ servers:
   `prometheus.example.com` and so on.
 - **Code and images:** `acme/shop` in GitHub, and
   `registry.example.com/acme/shop`, which goes from 2.4.1 to 2.5.0.
-- **People:** Mira, `mira@example.com`, runs all of it.
+- **People:** Mira, `mira@example.com`, runs all of it, and Teo helps.
 - **Attackers:** they come from `198.51.100.0/24`.
 
 ## What the tools send

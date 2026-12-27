@@ -146,9 +146,15 @@ mod tests {
         assert!(requests[0].headers.contains_key("user-agent"));
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["from"], "Alertfold <alerts@example.com>");
-        assert_eq!(body["to"], json!(["a@example.com", "Bea <b@example.com>"]));
-        assert_eq!(body["cc"], json!(["c@example.com"]));
-        assert_eq!(body["bcc"], json!(["d@example.com", "Eve <e@example.com>"]));
+        assert_eq!(
+            body["to"],
+            json!(["ops@example.com", "Mira <mira@example.com>"])
+        );
+        assert_eq!(body["cc"], json!(["shop@example.com"]));
+        assert_eq!(
+            body["bcc"],
+            json!(["audit@example.com", "Archive <archive@example.com>"])
+        );
         assert_eq!(body["reply_to"], json!(["team@example.com"]));
         assert_eq!(body["subject"], "[outage] Shop is <down>");
         assert_eq!(body["headers"]["References"], expected.thread);
