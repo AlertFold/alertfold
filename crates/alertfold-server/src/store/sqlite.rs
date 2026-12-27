@@ -13,11 +13,11 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::de::DeserializeOwned;
 
 use super::{
-    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
+    Action, CALM, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::Grouping,
+    grouping::{Grouping, Rules},
     incident::{Change, ChangeKind, Incident, Silence, Span, Status},
 };
 
@@ -223,17 +223,18 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.shared_id
+                            d.refs, d.heard, d.tell_at, ifnull(d.tell_at <= ?2, 0) AS due, d.shared_id
                      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
-                     WHERE d.destination = ?1 AND d.revision < i.revision
+                     WHERE d.destination = ?1 AND (d.revision < i.revision OR d.tell_at <= ?2)
                        AND d.next_attempt_at <= ?2
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                        AND (s.id IS NULL OR s.not_before <= ?2)
                        -- A message is tried again as a whole.
                        AND NOT EXISTS (
                            SELECT 1 FROM deliveries o JOIN known_incidents k ON k.id = o.incident_id
-                           WHERE o.shared_id = d.shared_id AND o.revision < k.revision
+                           WHERE o.shared_id = d.shared_id
+                             AND (o.revision < k.revision OR o.tell_at <= ?2)
                              AND o.next_attempt_at > ?2
                              AND (o.status IS NOT NULL OR k.silenced_by IS NULL))
                      ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
@@ -245,7 +246,7 @@ impl Store for Sqlite {
             match next {
                 None => Ok(None),
                 Some((one, None)) => Ok(Some(Next::One(Box::new(one)))),
-                Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id)?))),
+                Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id, now)?))),
             }
         })
         .await
@@ -259,10 +260,18 @@ impl Store for Sqlite {
                      SELECT max(max(d.next_attempt_at, ifnull(s.not_before, 0))) AS due
                      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
-                     WHERE d.destination = ?1 AND d.revision < i.revision
+                     WHERE d.destination = ?1
+                       -- Or what was left for later, and failed when it was time.
+                       AND (d.revision < i.revision OR d.next_attempt_at > d.tell_at)
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                      -- What shares a message goes when the last of it can.
-                     GROUP BY ifnull(d.shared_id, -d.incident_id))",
+                     GROUP BY ifnull(d.shared_id, -d.incident_id)
+                     UNION ALL
+                     SELECT max(d.tell_at, ifnull(s.not_before, 0),
+                                (SELECT max(next_attempt_at) FROM deliveries
+                                 WHERE shared_id = d.shared_id))
+                     FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
+                     WHERE d.destination = ?1 AND d.tell_at IS NOT NULL)",
                 params![destination],
                 |row| row.get(0),
             )?;
@@ -695,11 +704,25 @@ impl Place<'_> {
                 |row| row.get(0),
             )
             .optional()?;
+        // It ended a moment ago, and here it is again.
+        let run: Option<(i64, i64)> = if before.is_none() && status == Status::Open {
+            t.query_row(
+                "SELECT episode, ifnull(recurring_since, first_seen) FROM incidents
+                 WHERE source = ?1 AND key = ?2 AND status = 'resolved' AND resolved_at > ?3
+                 ORDER BY id DESC LIMIT 1",
+                params![self.source, details.key, self.now - CALM.as_millis() as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
         // Labels may change without anybody needing to know.
         let id: i64 = t.query_row(
             "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
-                                    service, labels, links, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                                    service, labels, links, first_seen, last_seen,
+                                    episode, recurring_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)
              ON CONFLICT (source, key, status) WHERE status IN ('open', 'notice')
              DO UPDATE SET
                  count = count + 1, last_seen = excluded.last_seen, labels = excluded.labels,
@@ -722,6 +745,8 @@ impl Place<'_> {
                 labels,
                 links,
                 self.now,
+                run.map_or(1, |(episode, _)| episode + 1),
+                run.map(|(_, since)| since),
             ],
             |row| row.get(0),
         )?;
@@ -860,6 +885,25 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
+        let before = previous(t, destination, &incident)?;
+        if let Some(before) = &before
+            && let Some(heard) = before.quiet(t, &incident, rules)?
+        {
+            // However old it is: it is about the same.
+            t.execute(
+                "UPDATE deliveries SET shared_id = ?3, heard = ?4, tell_at = ?5
+                 WHERE incident_id = ?1 AND destination = ?2",
+                params![
+                    incident.id,
+                    destination,
+                    before.shared,
+                    heard.as_str(),
+                    now + CALM.as_millis() as i64,
+                ],
+            )?;
+            before.replace(t, destination)?;
+            continue;
+        }
         let key = rules.key(&incident);
         // One that has not been sent, as when the network is down, takes
         // whatever comes.
@@ -914,8 +958,88 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
+        if let Some(before) = before
+            && before.shared == Some(id)
+        {
+            before.replace(t, destination)?;
+        }
     }
     hurry(t, destination, grouping, now)
+}
+
+/// The last time that a destination was to be told of a problem that came back.
+struct Previous {
+    incident: i64,
+    episode: i64,
+    shared: Option<i64>,
+    /// Of its message, if there is one and it was sent.
+    nature: Option<Nature>,
+    heard: Option<Severity>,
+}
+
+fn previous(
+    t: &Transaction<'_>,
+    destination: &str,
+    incident: &Incident,
+) -> Result<Option<Previous>> {
+    if incident.episode < 2 {
+        return Ok(None);
+    }
+    Ok(t.query_row(
+        "SELECT p.id, p.episode, d.shared_id, d.heard, s.nature
+         FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
+             JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
+             LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
+         WHERE i.id = ?1 AND p.status = 'resolved' AND p.first_seen >= i.recurring_since
+         ORDER BY p.id DESC LIMIT 1",
+        params![incident.id, destination],
+        |row| {
+            Ok(Previous {
+                incident: row.get(0)?,
+                episode: row.get(1)?,
+                shared: row.get(2)?,
+                heard: optional(row, "heard", parse)?,
+                nature: optional(row, "nature", parse)?,
+            })
+        },
+    )
+    .optional()?)
+}
+
+impl Previous {
+    /// How severe it was when it last made a sound, if now it does not have to: the
+    /// destination knows that it keeps coming back.
+    fn quiet(
+        &self,
+        t: &Transaction<'_>,
+        incident: &Incident,
+        rules: &Rules,
+    ) -> Result<Option<Severity>> {
+        let knows = rules.unstable(self.episode) && self.nature == Some(incident.nature);
+        let Some(heard) = self
+            .heard
+            .filter(|heard| knows && incident.severity <= *heard)
+        else {
+            return Ok(None);
+        };
+        // Who silenced it is told when the silence ends.
+        let silenced: bool = t.query_row(
+            "SELECT EXISTS (SELECT 1 FROM changes WHERE incident_id = ?1
+                                AND kind IN ('silenced', 'unsilenced', 'silence_ended'))",
+            params![incident.id],
+            |row| row.get(0),
+        )?;
+        Ok((!silenced).then_some(heard))
+    }
+
+    /// The message tells of the last time, and not of each.
+    fn replace(&self, t: &Transaction<'_>, destination: &str) -> Result<()> {
+        t.execute(
+            "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
+            params![self.incident, destination],
+        )?;
+        Ok(())
+    }
 }
 
 /// A message stops waiting for others when one that it tells becomes urgent.
@@ -961,19 +1085,26 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         attempts: row.get("attempts")?,
         told: status.zip(severity),
         refs: json(row, "refs")?,
+        heard: optional(row, "heard", parse)?,
+        tell_at: row
+            .get::<_, Option<i64>>("tell_at")?
+            .map(time)
+            .transpose()?,
+        due: row.get("due")?,
     })
 }
 
-fn group(t: &Transaction<'_>, id: i64) -> Result<PendingGroup> {
+fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
-            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs
+            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
+                    d.heard, d.tell_at, ifnull(d.tell_at <= ?2, 0) AS due
              FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
                       i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id",
         )?
-        .query_map(params![id], pending)?
+        .query_map(params![id, now.as_millisecond()], pending)?
         .collect::<std::result::Result<_, _>>()?;
     Ok(t.query_row(
         "SELECT * FROM shared_messages WHERE id = ?1",
@@ -1003,11 +1134,12 @@ fn told(
     let incident = &pending.incident;
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
-                                 next_attempt_at, shared_id)
-         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7 FROM incidents WHERE id = ?1
+                                 next_attempt_at, shared_id, heard, tell_at)
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9 FROM incidents WHERE id = ?1
          ON CONFLICT DO UPDATE SET
              revision = excluded.revision, status = excluded.status,
              severity = excluded.severity, refs = excluded.refs,
+             heard = excluded.heard, tell_at = excluded.tell_at,
              attempts = 0, last_error = NULL",
         params![
             incident.id,
@@ -1017,6 +1149,8 @@ fn told(
             incident.severity.as_str(),
             to_json(&refs)?,
             shared,
+            pending.heard.map(Severity::as_str),
+            pending.tell_at.map(Timestamp::as_millisecond),
         ],
     )?;
     Ok(())
@@ -1035,6 +1169,11 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         labels: json(row, "labels")?,
         links: json(row, "links")?,
         count: row.get("count")?,
+        episode: row.get("episode")?,
+        recurring_since: match row.get("recurring_since")? {
+            Some(since) => time(since)?,
+            None => time(row.get("first_seen")?)?,
+        },
         first_seen: time(row.get("first_seen")?)?,
         last_seen: time(row.get("last_seen")?)?,
         resolved_at: row

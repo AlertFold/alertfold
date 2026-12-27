@@ -332,6 +332,9 @@ fn message(incident: &Incident, sound_from: Severity) -> Message {
     if let Some(duration) = incident.duration() {
         lines.push(format!("Resolved after {duration}"));
     }
+    if let Some(recurrence) = incident.recurrence() {
+        lines.push(format!("🔁 {recurrence}"));
+    }
     if !incident.summary.is_empty() {
         lines.push(escape(&cut(&incident.summary, MAX_SUMMARY)));
     }
@@ -372,6 +375,9 @@ fn group_message(group: &Group, sound_from: Severity) -> Message {
         let mut line = format!("{} {title}", incident.icon());
         if let Some(service) = &incident.service {
             line += &format!(" · {}", escape(&cut(&one_line(service), MAX_TITLE)));
+        }
+        if let Some(recurrence) = incident.recurrence() {
+            line += &format!(" 🔁 {recurrence}");
         }
         if incident.status == Status::Open {
             if let Some(who) = &incident.acknowledged_by {
@@ -555,6 +561,8 @@ mod tests {
                 link("Alertfold", "https://alerts.example.com/alerts/7"),
             ],
             count: 1,
+            episode: 1,
+            recurring_since: at(0),
             first_seen: at(0),
             last_seen: at(60),
             resolved_at: None,

@@ -23,7 +23,17 @@ const FIRST_VERSION: i64 = 5;
 ///
 /// Foreign keys are off while they run, so that a table can be made again without
 /// deleting what refers to it. They are checked at the end.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    // 6: what comes back again and again.
+    "-- Which time in a row it opened, and when the first of them was.
+     ALTER TABLE incidents ADD COLUMN episode INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE incidents ADD COLUMN recurring_since INTEGER;
+     CREATE INDEX incidents_key ON incidents (source, key, id);
+     -- The most severe that was told with a sound, of all the times in a row.
+     ALTER TABLE deliveries ADD COLUMN heard TEXT;
+     -- When to tell what was left for later, if it is still so.
+     ALTER TABLE deliveries ADD COLUMN tell_at INTEGER;",
+];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
 /// that is in a file is copied next to it.

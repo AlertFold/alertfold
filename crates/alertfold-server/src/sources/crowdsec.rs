@@ -442,6 +442,8 @@ mod tests {
             labels: details.labels,
             links: details.links,
             count: 1,
+            episode: 1,
+            recurring_since: Timestamp::UNIX_EPOCH,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,

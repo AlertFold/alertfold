@@ -273,6 +273,8 @@ describe('an alert', () => {
     labels: {},
     links: [],
     count: 1,
+    episode: 1,
+    recurring_since: at(0),
     first_seen: at(0),
     last_seen: at(2),
     resolved_at: null,

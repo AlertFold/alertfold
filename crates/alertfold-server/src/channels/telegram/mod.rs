@@ -514,6 +514,8 @@ mod tests {
                 url: "https://example.com/?a=1&b=2".into(),
             }],
             count: 1,
+            episode: 1,
+            recurring_since: Timestamp::UNIX_EPOCH,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,

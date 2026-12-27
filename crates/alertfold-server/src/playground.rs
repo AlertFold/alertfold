@@ -141,7 +141,9 @@ struct Values {
     labels: Option<BTreeMap<String, String>>,
     links: Option<Vec<Link>>,
     count: Option<i64>,
+    episode: Option<i64>,
     // Text, to be able to say which one is wrong.
+    recurring_since: Option<String>,
     first_seen: Option<String>,
     last_seen: Option<String>,
     resolved_at: Option<String>,
@@ -183,6 +185,12 @@ impl Values {
         }
         if let Some(count) = self.count {
             incident.count = count;
+        }
+        if let Some(episode) = self.episode {
+            incident.episode = episode;
+        }
+        if let Some(text) = self.recurring_since {
+            incident.recurring_since = time("recurring_since", &text)?;
         }
         if let Some(text) = self.first_seen {
             incident.first_seen = time("first_seen", &text)?;
@@ -375,6 +383,8 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         labels: [("team".to_owned(), "platform".to_owned())].into(),
         links: Vec::new(),
         count: 3,
+        episode: 1,
+        recurring_since: first_seen,
         first_seen,
         last_seen: now,
         resolved_at: None,

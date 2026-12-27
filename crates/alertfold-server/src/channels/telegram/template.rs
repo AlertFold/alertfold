@@ -24,6 +24,9 @@ Resolved after {{ duration }}
 {%- if quiet %}
 Closed: no news of it for {{ quiet }}
 {%- endif %}
+{%- if recurrence %}
+🔁 {{ recurrence }}
+{%- endif %}
 {%- if summary %}
 {{ summary }}
 {%- endif %}
@@ -37,6 +40,7 @@ pub const STANDARD_GROUP: &str = r#"{{ icon }} <b>{{ title }}: {{ state }}</b>
 {%- for alert in alerts %}
 {{ alert.icon }} {% if alert.url %}<a href="{{ alert.url }}">{{ alert.title }}</a>{% else %}{{ alert.title }}{% endif %}
 {%- if alert.service %} · {{ alert.service }}{% endif %}
+{%- if alert.recurrence %} 🔁 {{ alert.recurrence }}{% endif %}
 {%- if alert.acknowledged_by %} ✋ {{ alert.acknowledged_by }}{% endif %}
 {%- if alert.silenced %} 🔕{% endif %}
 {%- endfor %}
@@ -78,6 +82,8 @@ struct Variables<'a> {
     duration: Option<String>,
     /// How long without news of it, if that is why it was closed.
     quiet: Option<String>,
+    /// Which time in a row it is, if it keeps coming back.
+    recurrence: Option<String>,
 }
 
 impl<'a> Variables<'a> {
@@ -86,6 +92,7 @@ impl<'a> Variables<'a> {
             icon: incident.icon(),
             duration: incident.duration(),
             quiet: incident.quiet(),
+            recurrence: incident.recurrence(),
             incident,
         }
     }
@@ -128,10 +135,11 @@ pub fn values(incident: &Incident) -> serde_json::Value {
     serde_json::to_value(Variables::new(incident)).unwrap_or_default()
 }
 
-pub const VARIABLES: [&str; 19] = [
+pub const VARIABLES: [&str; 22] = [
     "acknowledged_by",
     "count",
     "duration",
+    "episode",
     "first_seen",
     "icon",
     "id",
@@ -140,6 +148,8 @@ pub const VARIABLES: [&str; 19] = [
     "links",
     "nature",
     "quiet",
+    "recurrence",
+    "recurring_since",
     "resolved_at",
     "service",
     "severity",
@@ -413,12 +423,37 @@ mod tests {
                 url: "https://example.com/?a=1&b=2".into(),
             }],
             count: 2,
+            episode: 1,
+            recurring_since: Timestamp::UNIX_EPOCH,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,
             acknowledged_by: None,
             silenced: None,
         }
+    }
+
+    #[test]
+    fn says_that_it_keeps_coming_back() {
+        let again = Incident {
+            episode: 3,
+            first_seen: Timestamp::from_second(1_200).unwrap(),
+            ..incident()
+        };
+        assert!(standard(&again).contains("\n🔁 3rd time in 20m\n"));
+        assert!(!standard(&incident()).contains("🔁"));
+        let group = Group {
+            id: 1,
+            nature: again.nature,
+            incidents: vec![again, incident()],
+            news: Severity::Warning,
+            list: 5,
+            page: None,
+        };
+        assert_eq!(
+            standard_group(&group).matches("🔁 3rd time in 20m").count(),
+            1
+        );
     }
 
     fn render(source: &str) -> Result<String, String> {

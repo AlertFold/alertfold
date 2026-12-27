@@ -267,7 +267,7 @@ fn subject(incident: &Incident) -> String {
 }
 
 fn state(incident: &Incident) -> String {
-    match (incident.status, incident.severity) {
+    let state = match (incident.status, incident.severity) {
         (Status::Resolved, _) => match (incident.quiet(), incident.duration()) {
             (Some(quiet), _) => format!("⚪ Closed: no news of it for {quiet}"),
             (None, Some(duration)) => format!("✅ Resolved after {duration}"),
@@ -276,6 +276,10 @@ fn state(incident: &Incident) -> String {
         (_, Severity::Critical) => "🔴 Critical".to_owned(),
         (_, Severity::Warning) => "🟠 Warning".to_owned(),
         (_, Severity::Info) => "🔵 Info".to_owned(),
+    };
+    match incident.recurrence() {
+        Some(recurrence) => format!("{state} · 🔁 {recurrence}"),
+        None => state,
     }
 }
 
@@ -325,6 +329,8 @@ mod tests {
                 url: "https://logs.example.com/?a=1&b=2".into(),
             }],
             count: 1,
+            episode: 1,
+            recurring_since: at(0),
             first_seen: at(0),
             last_seen: at(0),
             resolved_at: None,

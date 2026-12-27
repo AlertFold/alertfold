@@ -489,6 +489,8 @@ mod tests {
             labels: labels.map(|&(n, v)| (n.into(), v.into())).collect(),
             links: vec![],
             count: 1,
+            episode: 1,
+            recurring_since: at,
             first_seen: at,
             last_seen: at,
             resolved_at: None,

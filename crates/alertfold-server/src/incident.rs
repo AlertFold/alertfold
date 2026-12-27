@@ -45,6 +45,12 @@ pub struct Incident {
     /// Times it was reported.
     #[cfg_attr(test, ts(type = "number"))]
     pub count: i64,
+    /// Which time in a row it is, if it keeps ending and coming back.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub episode: i64,
+    /// When the first of those times began.
+    #[cfg_attr(test, ts(type = "string"))]
+    pub recurring_since: Timestamp,
     #[cfg_attr(test, ts(type = "string"))]
     pub first_seen: Timestamp,
     #[cfg_attr(test, ts(type = "string"))]
@@ -251,6 +257,12 @@ impl Incident {
             .map(|end| duration(end.as_second() - self.last_seen.as_second()))
     }
 
+    /// "3rd time in 20m", if it came back.
+    pub fn recurrence(&self) -> Option<String> {
+        let time = self.first_seen.as_second() - self.recurring_since.as_second();
+        (self.episode > 1).then(|| format!("{} time in {}", ordinal(self.episode), duration(time)))
+    }
+
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
         if self.quiet().is_some() {
@@ -259,6 +271,18 @@ impl Incident {
         self.resolved_at
             .map(|end| duration(end.as_second() - self.first_seen.as_second()))
     }
+}
+
+/// "1st", "2nd", "11th".
+fn ordinal(number: i64) -> String {
+    let end = match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{number}{end}")
 }
 
 /// "3d 4h", "2h 5m", "12m", "40s".
@@ -274,6 +298,15 @@ pub fn duration(seconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinals_are_as_they_are_read() {
+        let read = [1, 2, 3, 4, 11, 12, 13, 21, 102, 111].map(super::ordinal);
+        let right = [
+            "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th",
+        ];
+        assert_eq!(read, right);
+    }
+
     #[test]
     fn durations_are_short() {
         for (seconds, text) in [

@@ -23,7 +23,15 @@ export type Incident = { id: number, source: string, status: Status, nature: Nat
 /**
  * Times it was reported.
  */
-count: number, first_seen: string, last_seen: string, resolved_at: string | null, 
+count: number, 
+/**
+ * Which time in a row it is, if it keeps ending and coming back.
+ */
+episode: number, 
+/**
+ * When the first of those times began.
+ */
+recurring_since: string, first_seen: string, last_seen: string, resolved_at: string | null, 
 /**
  * Who said that they are on it.
  */

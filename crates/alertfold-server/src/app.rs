@@ -110,6 +110,7 @@ impl App {
                 page: settings.page.clone(),
                 grouping,
                 bell,
+                clock: Timestamp::now,
             });
         }
         let bells: Vec<_> = workers
