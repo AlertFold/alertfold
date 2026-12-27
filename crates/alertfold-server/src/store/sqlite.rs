@@ -17,7 +17,7 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::Grouping,
+    grouping::{Grouping, Rules},
     incident::{Change, ChangeKind, Incident, Silence, Span, Status},
 };
 
@@ -914,8 +914,35 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
+        if urgent {
+            try_early(t, id, rules, now)?;
+        }
     }
     hurry(t, destination, grouping, now)
+}
+
+/// An urgent alert has just joined a message that may be waiting after a failure. It
+/// does not wait, unless another one like it was already tried in vain: the
+/// destination is still down, and many at once would not let it rest.
+fn try_early(t: &Transaction<'_>, shared: i64, rules: &Rules, now: i64) -> Result<()> {
+    let failed = t
+        .prepare(
+            "SELECT i.severity FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+             WHERE d.shared_id = ?1 AND d.status IS NULL AND d.attempts > 0",
+        )?
+        .query_map(params![shared], |row| required(row, "severity", parse))?
+        .collect::<std::result::Result<Vec<Severity>, _>>()?;
+    if !failed
+        .into_iter()
+        .any(|severity| rules.tell_from.includes(severity))
+    {
+        t.execute(
+            "UPDATE deliveries SET next_attempt_at = ?2
+             WHERE shared_id = ?1 AND next_attempt_at > ?2",
+            params![shared, now],
+        )?;
+    }
+    Ok(())
 }
 
 /// A message stops waiting for others when one that it tells becomes urgent.

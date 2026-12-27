@@ -60,7 +60,8 @@ window_seconds = 43200
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
   receive fewer.
 - Alerts that couldn't be delivered, for example during a network outage, are grouped
-  when delivery resumes.
+  when delivery resumes. If an alert at or above `tell_from` joins them, Alertfold tries
+  again at once. If that fails too, later alerts wait for the next retry.
 - Webhook destinations don't support grouping and receive each alert separately.
 
 ## Group templates

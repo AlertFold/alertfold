@@ -58,6 +58,7 @@ macro_rules! store_suite {
             what_could_not_be_sent_goes_together,
             a_group_that_failed_is_tried_again_as_a_whole,
             a_change_after_a_long_outage_hurries_the_whole_group,
+            an_urgent_one_gets_one_early_attempt_for_its_group,
             a_button_of_a_group_is_for_the_ones_it_shows,
         }
     };
@@ -1030,6 +1031,59 @@ pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
     send(&store, Event::Firing(details("a", Severity::Warning)), 2).await;
     assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(2)));
     assert_eq!(keys(&store, 2).await, ["a is down", "b is down"]);
+}
+
+pub async fn an_urgent_one_gets_one_early_attempt_for_its_group<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    // Fails all that waits, as the worker does.
+    let fail = async |store: &S, second, next| {
+        let group = next_group(store, second).await.unwrap();
+        let waiting = group.members.iter().filter(|member| member.waits());
+        let ids = waiting.map(|member| member.incident.id).collect();
+        let failed = store.failed("ops", ids, "no".into(), at(next));
+        failed.await.unwrap();
+    };
+    let join = async |store: &S, config, key, severity, second| {
+        send(store, Event::Firing(details(key, severity)), second).await;
+        share(store, config, second).await;
+    };
+
+    let store = new().await;
+    join(&store, "", "a", warning, 0).await;
+    fail(&store, 0, 900).await;
+    join(&store, "", "b", critical, 5).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(5)));
+    fail(&store, 5, 905).await;
+
+    // The next ones wait, however many they are.
+    for (key, second) in [("c", 6), ("d", 7)] {
+        join(&store, "", key, critical, second).await;
+        assert!(next_group(&store, second).await.is_none());
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(905)));
+    }
+    assert_eq!(keys(&store, 905).await.len(), 4);
+
+    // Something arrived, so there is another attempt for the next outage.
+    let config = "window_seconds = 3000\nmax_minutes = 60";
+    join(&store, config, "e", warning, 906).await;
+    fail(&store, 906, 1_800).await;
+    join(&store, config, "f", critical, 910).await;
+    assert_eq!(keys(&store, 910).await.len(), 6);
+
+    // What is urgent can be chosen.
+    for (config, severity, early) in [
+        ("tell_from = \"never\"", critical, false),
+        ("tell_from = \"warning\"", warning, true),
+        ("", warning, false),
+    ] {
+        let store = new().await;
+        join(&store, config, "a", Severity::Info, 0).await;
+        fail(&store, 0, 900).await;
+        join(&store, config, "b", severity, 5).await;
+        assert_eq!(next_group(&store, 5).await.is_some(), early, "{config}");
+    }
 }
 
 pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl AsyncFn() -> S) {
