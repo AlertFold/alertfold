@@ -51,41 +51,50 @@
       <section id="editor">
         <div class="title">
           <h2 id="template-title">Template</h2>
-          <div class="modes" role="group" aria-label="How to write it">
-            <button type="button" id="visual" aria-pressed="true">Visual</button>
-            <button type="button" id="code" aria-pressed="false">Code</button>
+          <div class="tabs" role="tablist" aria-labelledby="template-title">
+            <button type="button" role="tab" id="visual" aria-selected="true" aria-controls="write">Visual</button>
+            <button type="button" role="tab" id="code" aria-selected="false" aria-controls="write" tabindex="-1">Code</button>
+            <button type="button" role="tab" id="configuration" aria-selected="false" aria-controls="keep" tabindex="-1">Configuration</button>
           </div>
         </div>
-        <div class="tools" role="group" aria-label="Format">
-          <button type="button" data-format="<b>" data-name="b" title="Bold" aria-label="Bold"><b>B</b></button>
-          <button type="button" data-format="<i>" data-name="i" title="Italic" aria-label="Italic"><i>I</i></button>
-          <button type="button" data-format="<u>" data-name="u" title="Underline" aria-label="Underline"><u>U</u></button>
-          <button type="button" data-format="<s>" data-name="s" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
-          <button type="button" data-format="<code>" data-name="code" title="Fixed width"><code>Code</code></button>
-          <button type="button" data-format="<blockquote>" data-name="blockquote">Quote</button>
-          <button type="button" data-format="<tg-spoiler>" data-name="span" title="Hidden until it is touched">Spoiler</button>
-          <button type="button" id="link" data-name="a" aria-expanded="false" aria-controls="address">Link</button>
-          <select id="when" aria-label="Show the selection, or its line, only if there is a value">
-            <option value="">Only if…</option>
-            <option value="summary">there is a summary</option>
-            <option value="service">there is a service</option>
-            <option value="links">there are links</option>
-            <option value="duration">it was resolved</option>
-            <option value="quiet">it was closed without news</option>
-            <option value="acknowledged_by">somebody is on it</option>
-            <option value="silenced">it is silenced</option>
-            <option value="count > 1">it was reported more than once</option>
-            <option value="severity == 'critical'">it is critical</option>
-          </select>
+        <div id="write" role="tabpanel" aria-labelledby="visual">
+          <div class="tools" role="group" aria-label="Format">
+            <button type="button" data-format="<b>" data-name="b" title="Bold" aria-label="Bold"><b>B</b></button>
+            <button type="button" data-format="<i>" data-name="i" title="Italic" aria-label="Italic"><i>I</i></button>
+            <button type="button" data-format="<u>" data-name="u" title="Underline" aria-label="Underline"><u>U</u></button>
+            <button type="button" data-format="<s>" data-name="s" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+            <button type="button" data-format="<code>" data-name="code" title="Fixed width"><code>Code</code></button>
+            <button type="button" data-format="<blockquote>" data-name="blockquote">Quote</button>
+            <button type="button" data-format="<tg-spoiler>" data-name="span" title="Hidden until it is touched">Spoiler</button>
+            <button type="button" id="link" data-name="a" aria-expanded="false" aria-controls="address">Link</button>
+            <select id="when" aria-label="Show the selection, or its line, only if there is a value">
+              <option value="">Only if…</option>
+              <option value="summary">there is a summary</option>
+              <option value="service">there is a service</option>
+              <option value="links">there are links</option>
+              <option value="duration">it was resolved</option>
+              <option value="quiet">it was closed without news</option>
+              <option value="acknowledged_by">somebody is on it</option>
+              <option value="silenced">it is silenced</option>
+              <option value="count > 1">it was reported more than once</option>
+              <option value="severity == 'critical'">it is critical</option>
+            </select>
+          </div>
+          <div id="address" class="address" hidden>
+            <input id="url" type="text" inputmode="url" placeholder="https://example.com or {{ "{{ links[0].url }}" }}" aria-label="Address of the link">
+            <button type="button" id="add-link">Add link</button>
+          </div>
+          <div id="box" class="message box" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="template-title" aria-describedby="problem" spellcheck="false"></div>
+          <textarea id="template" name="template" rows="14" spellcheck="false" aria-labelledby="template-title" aria-describedby="problem" hidden></textarea>
+          <p id="only-code" class="empty" hidden>This template can only be written as code.</p>
+          <button type="button" id="reset">Back to the one in use</button>
         </div>
-        <div id="address" class="address" hidden>
-          <input id="url" type="text" inputmode="url" placeholder="https://example.com or {{ "{{ links[0].url }}" }}" aria-label="Address of the link">
-          <button type="button" id="add-link">Add link</button>
+        <div id="keep" role="tabpanel" aria-labelledby="configuration" hidden>
+          <p class="empty">Nothing is saved here. To keep it, copy this to the <code>[destinations.telegram]</code> of <code id="owner"></code> and restart Alertfold.</p>
+          <label class="only"><input type="checkbox" id="only"> Only for this kind of alert</label>
+          <pre id="config" tabindex="0" aria-label="For the configuration"></pre>
+          <button type="button" id="copy">Copy</button>
         </div>
-        <div id="box" class="message box" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="template-title" aria-describedby="problem" spellcheck="false"></div>
-        <textarea id="template" name="template" rows="14" spellcheck="false" aria-labelledby="template-title" aria-describedby="problem" hidden></textarea>
-        <p id="only-code" class="empty" hidden>This template can only be written as code.</p>
-        <button type="button" id="reset">Back to the one in use</button>
       </section>
       <section>
         <div class="title"><h2>Message</h2></div>
@@ -103,36 +112,35 @@
           <p class="empty">Change them to try other alerts: the real one stays as it is. Choose a name to add it to the template.</p>
           <div class="values">
             <div>{% call value("title", "title") %}{% endcall %}<input data-value="title" aria-label="title"></div>
-            <div>{% call value("service", "service") %}{% endcall %}<input data-value="service" aria-label="service"></div>
-            <div>{% call value("source", "source") %}{% endcall %}<input data-value="source" aria-label="source"></div>
-            <div>{% call value("count", "count") %}{% endcall %}<input data-value="count" type="number" min="1" step="1" aria-label="count"></div>
             <div>{% call value("summary", "summary") %}{% endcall %}<textarea data-value="summary" rows="2" aria-label="summary"></textarea></div>
+            <div>{% call value("service", "service") %}{% endcall %}<input data-value="service" aria-label="service"></div>
+            <div>{% call value("count", "count") %}{% endcall %}<input data-value="count" type="number" min="1" step="1" aria-label="count"></div>
             <div>{% call value("labels", "labels") %}{% endcall %}<textarea data-value="labels" rows="3" spellcheck="false" placeholder="team = platform" aria-label="labels, one in each line: name = value"></textarea></div>
             <div>{% call value("links", "links") %}{% endcall %}<textarea data-value="links" rows="3" spellcheck="false" placeholder="Graph https://example.com" aria-label="links, one in each line: title and address"></textarea></div>
-            <div>{% call value("first_seen", "first_seen") %}{% endcall %}<input data-value="first_seen" spellcheck="false" aria-label="first_seen"></div>
-            <div>{% call value("last_seen", "last_seen") %}{% endcall %}<input data-value="last_seen" spellcheck="false" aria-label="last_seen"></div>
-            <div>{% call value("resolved_at", "resolved_at") %}{% endcall %}<input data-value="resolved_at" spellcheck="false" aria-label="resolved_at"></div>
-            <div>{% call value("acknowledged_by", "acknowledged_by") %}{% endcall %}<input data-value="acknowledged_by" placeholder="Nobody" aria-label="acknowledged_by"></div>
-            <div>{% call value("silenced", "silenced.by") %}{% endcall %}<input data-value="silenced_by" placeholder="By nobody" aria-label="silenced by"></div>
-            <div>{% call value("silenced.until", "silenced.until") %}{% endcall %}<input data-value="silenced_until" spellcheck="false" placeholder="Until it ends" aria-label="silenced until"></div>
           </div>
-          <h3>Worked out from the rest</h3>
-          <div class="values made">
-            {% for name in ["icon", "duration", "quiet", "severity", "nature", "status", "id"] %}
-            <div>{% call value(name, name) %}{% endcall %}<output data-made="{{ name }}"></output></div>
-            {% endfor %}
-          </div>
+          <details>
+            <summary>Source, times and people</summary>
+            <div class="values">
+              <div>{% call value("source", "source") %}{% endcall %}<input data-value="source" aria-label="source"></div>
+              <div>{% call value("first_seen", "first_seen") %}{% endcall %}<input data-value="first_seen" spellcheck="false" aria-label="first_seen"></div>
+              <div>{% call value("last_seen", "last_seen") %}{% endcall %}<input data-value="last_seen" spellcheck="false" aria-label="last_seen"></div>
+              <div>{% call value("resolved_at", "resolved_at") %}{% endcall %}<input data-value="resolved_at" spellcheck="false" aria-label="resolved_at"></div>
+              <div>{% call value("acknowledged_by", "acknowledged_by") %}{% endcall %}<input data-value="acknowledged_by" placeholder="Nobody" aria-label="acknowledged_by"></div>
+              <div>{% call value("silenced", "silenced.by") %}{% endcall %}<input data-value="silenced_by" placeholder="By nobody" aria-label="silenced by"></div>
+              <div>{% call value("silenced.until", "silenced.until") %}{% endcall %}<input data-value="silenced_until" spellcheck="false" placeholder="Until it ends" aria-label="silenced until"></div>
+            </div>
+          </details>
+          <details>
+            <summary>Worked out from the rest</summary>
+            <div class="values made">
+              {% for name in ["icon", "duration", "quiet", "severity", "nature", "status", "id"] %}
+              <div>{% call value(name, name) %}{% endcall %}<output data-made="{{ name }}"></output></div>
+              {% endfor %}
+            </div>
+          </details>
         </div>
       </section>
     </div>
-
-    <section id="keep">
-      <h2>To keep it</h2>
-      <p class="empty">Nothing is saved here. Copy this to the <code>[destinations.telegram]</code> of <code id="owner"></code> and restart Alertfold.</p>
-      <label class="only"><input type="checkbox" id="only"> Only for this kind of alert</label>
-      <pre id="config" tabindex="0"></pre>
-      <button type="button" id="copy">Copy</button>
-    </section>
   </form>
   {% endif %}
 </main>

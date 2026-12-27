@@ -94,19 +94,33 @@ if (form) {
     at("owner").textContent = form.elements.destination.value;
   };
 
-  /// Visual, unless the template cannot be.
+  const tabs = ["visual", "code", "configuration"].map(at);
+  let tab = "visual";
+  /// Where to write: visual, unless the template cannot be.
   let wanted = true;
-  const showMode = () => {
+  const showTab = () => {
     const visible = writer.visible();
     const visual = wanted && visible && writer.show(true);
     if (!visual) writer.show(false);
     at("box").hidden = !visual;
     template.hidden = visual;
-    at("visual").setAttribute("aria-pressed", visual);
     at("visual").disabled = !visible;
-    at("code").setAttribute("aria-pressed", !visual);
     at("only-code").hidden = visible;
+    const keep = tab === "configuration";
+    at("write").hidden = keep;
+    at("keep").hidden = !keep;
+    const open = keep ? tab : visual ? "visual" : "code";
+    if (!keep) at("write").setAttribute("aria-labelledby", open);
+    for (const { id } of tabs) {
+      at(id).setAttribute("aria-selected", id === open);
+      at(id).tabIndex = id === open ? 0 : -1;
+    }
     showFormats();
+  };
+  const openTab = (id) => {
+    tab = id;
+    if (id !== "configuration") wanted = id === "visual";
+    showTab();
   };
   const tools = [...form.querySelectorAll(".tools [data-name]")];
   const showFormats = () => {
@@ -121,9 +135,8 @@ if (form) {
     at("editor").hidden = !editable;
     at("untouchable").hidden = editable;
     at("reset").disabled = !touched;
-    at("keep").hidden = !editable;
     for (const button of form.querySelectorAll("[data-insert]")) button.disabled = !editable;
-    showMode();
+    showTab();
     showValues(answer.values);
     at("problem").textContent = answer.error ?? "";
     at("send").disabled = answer.error !== null;
@@ -186,6 +199,8 @@ if (form) {
   for (const button of form.querySelectorAll("[data-insert]")) {
     button.addEventListener("click", () => {
       const name = button.dataset.insert;
+      // To see where it goes.
+      if (tab === "configuration") openTab(wanted ? "visual" : "code");
       if (name === "links") {
         const link = '<a href="{{ link.url }}">{{ link.title }}</a>';
         writer.insert(`{% for link in links %}{% if not loop.first %} · {% endif %}${link}{% endfor %}`);
@@ -231,11 +246,25 @@ if (form) {
   at("values").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.matches("input")) event.preventDefault();
   });
-  for (const [id, visual] of [["visual", true], ["code", false]]) {
-    at(id).addEventListener("click", () => {
-      wanted = visual;
-      showMode();
-      writer.focus();
+  for (const button of tabs) {
+    button.addEventListener("click", (event) => {
+      openTab(button.id);
+      // With the keyboard, the focus stays to go on to the next one.
+      if (event.detail > 0 && tab !== "configuration") writer.focus();
+    });
+    button.addEventListener("keydown", (event) => {
+      const usable = tabs.filter((other) => !other.disabled);
+      const now = usable.indexOf(button);
+      const next = {
+        ArrowLeft: usable.at(now - 1),
+        ArrowRight: usable[(now + 1) % usable.length],
+        Home: usable[0],
+        End: usable.at(-1),
+      }[event.key];
+      if (!next) return;
+      event.preventDefault();
+      openTab(next.id);
+      next.focus();
     });
   }
   at("original").addEventListener("click", () => {
