@@ -310,6 +310,36 @@ open.
 Beszel only sends text, so this reads the titles of its version 0.21. One that it
 does not know arrives as a notice.
 
+## Healthchecks (`kind = "healthchecks"`)
+
+In Healthchecks, in Integrations, add a webhook. It has two halves, for when a
+check goes down and for when it is up again. Fill in both with the same:
+
+- **Method and URL:** `POST https://alerts.example.com/api/v1/events`
+- **Request body:**
+
+  ```
+  {
+    "status": "$STATUS",
+    "exit_status": "$EXITSTATUS",
+    "check": $JSON
+  }
+  ```
+
+- **Request headers:** `Authorization: Bearer the-token`
+
+If Alertfold has a private address, Healthchecks needs
+`INTEGRATIONS_ALLOW_PRIVATE_IPS=True`.
+
+Each check that is down is a `task` with severity `warning`, which ends when it
+is up. The title says that it failed if the job sent its exit status, and
+otherwise only that it is down, because Healthchecks does not say why.
+
+The address to ping a check is a secret: whoever has it can say that the job ran.
+Healthchecks sends it, and Alertfold keeps the identifier in its database, but
+neither is ever in a message or in the page. The link goes to the first page of
+Healthchecks for the same reason.
+
 ## GitHub (`kind = "github"`)
 
 In a repository, in Settings → Webhooks, add one:

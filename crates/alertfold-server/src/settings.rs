@@ -72,6 +72,7 @@ pub enum SourceKind {
     Crowdsec,
     Fail2ban,
     Beszel,
+    Healthchecks,
     /// Its token is the secret of the webhook.
     Github,
 }

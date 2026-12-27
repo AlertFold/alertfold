@@ -7,6 +7,7 @@ mod diun;
 mod fail2ban;
 mod gatus;
 pub mod github;
+mod healthchecks;
 mod trivy;
 
 use alertfold_sdk::{Event, Nature};
@@ -43,6 +44,7 @@ pub fn parse(
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
+        SourceKind::Healthchecks => healthchecks::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
     };
     for event in &events {
