@@ -97,6 +97,15 @@ builds it, tests it and scans it with [Trivy](https://trivy.dev).
 | [Deployment](docs/deployment.md) | Protect the web interface and monitor Alertfold itself |
 | [Example configuration](alertfold.example.toml) | Every setting, with comments |
 
+## AI agents
+
+[llms.txt](llms.txt) is a short guide for AI assistants and coding agents that configure
+Alertfold, send alerts to it or work on its code. Give them this address:
+
+```
+https://raw.githubusercontent.com/AlertFold/alertfold/main/llms.txt
+```
+
 ## Contributing
 
 Issues are welcome. Code isn't accepted yet: see [CONTRIBUTING.md](CONTRIBUTING.md). Report
