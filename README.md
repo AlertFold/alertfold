@@ -10,8 +10,10 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
   message changes to ✅ when the problem ends.
 - **Many at once, one message too.** If you want, those that come together
   [share one](#many-alerts-at-once), and you choose which and when.
-- **Nothing is lost.** Alerts are kept in SQLite before they are sent, and tried
-  again for about a day. A destination that fails does not hold up the others.
+- **Retries.** SQLite keeps alerts before sending. If a destination fails, retries
+  continue with backoff while the alert is retained. Other destinations carry on.
+  `retention_days` must be at least 1 (default 90). History cleanup also removes
+  pending deliveries for expired notices and resolved alerts.
 - **Small.** One binary, one file of configuration, no database to run.
 - **A dashboard** with what is open, what was going on at once, how it changes
   over time, and whether every source and destination is working. It is in the

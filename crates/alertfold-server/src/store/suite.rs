@@ -17,8 +17,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::Timestamp;
 
 use super::{
-    Action, Filter, Health, MANY_ATTEMPTS, MAX_ATTEMPTS, Next, Pending, PendingGroup, Routed,
-    Store, Target,
+    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, Routed, Store, Target,
 };
 use crate::{
     grouping::GroupingConfig,
@@ -36,7 +35,7 @@ macro_rules! store_suite {
             a_problem_that_comes_back_is_a_new_incident,
             a_notice_is_told_once,
             the_most_severe_goes_first,
-            a_failure_waits_and_giving_up_ends_with_a_change,
+            a_failure_waits_but_retries_continue_after_a_hundred_attempts,
             only_what_ended_is_pruned,
             filters_combine,
             only_an_open_incident_of_the_destination_can_be_acted_on,
@@ -261,7 +260,9 @@ pub async fn the_most_severe_goes_first<S: Store>(new: impl AsyncFn() -> S) {
     );
 }
 
-pub async fn a_failure_waits_and_giving_up_ends_with_a_change<S: Store>(new: impl AsyncFn() -> S) {
+pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
     let store = new().await;
     send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = pending(&store, 0).await.unwrap().incident.id;
@@ -281,13 +282,19 @@ pub async fn a_failure_waits_and_giving_up_ends_with_a_change<S: Store>(new: imp
         }
     );
 
-    for _ in 1..MAX_ATTEMPTS {
+    for _ in 1..101 {
         store
             .failed("ops", vec![id], "no".into(), at(10))
             .await
             .unwrap();
     }
-    assert!(pending(&store, 1_000).await.is_none());
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
+    let retry = pending(&store, 1_000).await.unwrap();
+    assert_eq!(retry.attempts, 101);
+    assert!(retry.waits());
+    store.delivered("ops", &retry, vec![]).await.unwrap();
+    assert!(store.next_attempt("ops").await.unwrap().is_none());
+    assert!(!store.stuck("ops").await.unwrap());
     send(&store, Event::resolved("db-1"), 1_000).await;
     assert!(pending(&store, 1_000).await.is_some());
 

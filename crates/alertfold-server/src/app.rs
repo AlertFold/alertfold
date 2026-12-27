@@ -77,6 +77,7 @@ impl App {
         store: Arc<dyn Store>,
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
+        settings.validate().map_err(ConfigError::Invalid)?;
         let tokens = tokens(&settings.sources)?;
         let password = access.password.as_ref();
         let password = password.map(|password| hash(password.expose()));

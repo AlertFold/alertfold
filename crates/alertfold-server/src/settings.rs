@@ -440,6 +440,9 @@ impl<S> Settings<S> {
     /// What the types cannot say, such as a route to a destination that does
     /// not exist.
     pub fn validate(&self) -> Result<(), String> {
+        if self.retention_days == 0 {
+            return Err("retention_days must be at least 1".into());
+        }
         let sources = names("source", self.sources.iter().map(|s| &s.name))?;
         let destinations = names("destination", self.destinations.iter().map(|d| &d.name))?;
 

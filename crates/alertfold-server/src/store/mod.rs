@@ -17,9 +17,8 @@ use crate::{
 };
 pub use sqlite::Sqlite;
 
-/// After this many failures, about a day, a delivery waits for the next change
-/// of its incident.
-pub const MAX_ATTEMPTS: i64 = 100;
+/// After a long outage, an incident change can skip the remaining backoff.
+pub const RESET_AFTER: i64 = 100;
 /// About ten minutes of failures: a short cut of the network is not a problem.
 pub const MANY_ATTEMPTS: i64 = 7;
 /// Repeats closer than this to the first of them, in milliseconds, are kept
@@ -58,9 +57,9 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Whether the destination does not know all of it, and it is not given up.
+    /// Whether the destination does not know all of it, regardless of previous failures.
     pub fn waits(&self) -> bool {
-        self.told_revision < self.revision && self.attempts < MAX_ATTEMPTS
+        self.told_revision < self.revision
     }
 }
 
@@ -213,8 +212,7 @@ pub trait Store: Send + Sync {
     /// What these sources first told after `from`, the latest first.
     async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
-    /// Whether something that the destination has to know keeps failing, or was
-    /// given up.
+    /// Whether something that the destination has to know keeps failing.
     async fn stuck(&self, destination: &str) -> Result<bool>;
 
     async fn health(&self, destination: &str) -> Result<Health>;
