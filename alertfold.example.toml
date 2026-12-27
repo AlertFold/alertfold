@@ -139,6 +139,16 @@ secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 # Set to false for iPhone, which shows a new notification for every update.
 # updates = true
 
+# Push notifications with a Gotify server.
+# [[destinations]]
+# name = "gotify"
+# [destinations.gotify]
+# url = "https://gotify.example.com"
+# The token of an application, not of a client.
+# token = { env = "ALERTFOLD_GOTIFY_TOKEN" }
+# Use other applications for specific natures:
+# tokens = { security = { env = "ALERTFOLD_GOTIFY_SECURITY_TOKEN" } }
+
 # Email. Alertfold sends one when an alert opens, when its severity changes and when
 # it is resolved, all in the same thread.
 # [[destinations]]

@@ -3,6 +3,7 @@
 
 pub mod discord;
 pub mod email;
+pub mod gotify;
 pub mod ntfy;
 pub mod slack;
 pub mod telegram;

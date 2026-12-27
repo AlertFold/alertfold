@@ -143,6 +143,7 @@ pub struct Destination<S = Secret> {
     pub webhook: Option<WebhookConfig<S>>,
     pub email: Option<EmailConfig<S>>,
     pub ntfy: Option<NtfyConfig<S>>,
+    pub gotify: Option<GotifyConfig<S>>,
     pub discord: Option<DiscordConfig<S>>,
     pub slack: Option<SlackConfig<S>>,
     /// Without it, each alert has a message of its own.
@@ -209,6 +210,17 @@ pub struct NtfyConfig<S = Secret> {
     /// for each change.
     #[serde(default = "yes")]
     pub updates: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GotifyConfig<S = Secret> {
+    pub url: String,
+    /// The one of an application, not of a client.
+    pub token: S,
+    /// Those of other applications, for some natures, instead of `token`.
+    #[serde(default = "BTreeMap::new")]
+    pub tokens: BTreeMap<Nature, S>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -401,6 +413,27 @@ impl<S> NtfyConfig<S> {
     }
 }
 
+impl<S> GotifyConfig<S> {
+    fn validate(&self) -> Result<(), String> {
+        if !(self.url.starts_with("https://") || self.url.starts_with("http://")) {
+            return Err("`url` has to start with https:// or http://".to_owned());
+        }
+        Ok(())
+    }
+
+    fn try_map<T, E>(self, mut read: impl FnMut(S) -> Result<T, E>) -> Result<GotifyConfig<T>, E> {
+        let mut tokens = BTreeMap::new();
+        for (nature, token) in self.tokens {
+            tokens.insert(nature, read(token)?);
+        }
+        Ok(GotifyConfig {
+            url: self.url,
+            token: read(self.token)?,
+            tokens,
+        })
+    }
+}
+
 /// As many as Resend takes in `to`.
 const MAX_RECIPIENTS: usize = 50;
 
@@ -578,13 +611,14 @@ impl<S> Settings<S> {
                 destination.webhook.is_some(),
                 destination.email.is_some(),
                 destination.ntfy.is_some(),
+                destination.gotify.is_some(),
                 destination.discord.is_some(),
                 destination.slack.is_some(),
             ];
             if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
                     "destination {:?} needs exactly one of `telegram`, `slack`, `discord`, \
-                     `ntfy`, `email` or `webhook`",
+                     `ntfy`, `gotify`, `email` or `webhook`",
                     destination.name
                 ));
             }
@@ -606,6 +640,11 @@ impl<S> Settings<S> {
             if let Some(ntfy) = &destination.ntfy {
                 ntfy.validate().map_err(|problem| {
                     format!("destination {:?}: `ntfy`: {problem}", destination.name)
+                })?;
+            }
+            if let Some(gotify) = &destination.gotify {
+                gotify.validate().map_err(|problem| {
+                    format!("destination {:?}: `gotify`: {problem}", destination.name)
                 })?;
             }
             let Some(telegram) = &destination.telegram else {
@@ -684,6 +723,10 @@ impl<S> Settings<S> {
                 }),
                 None => None,
             };
+            let gotify = match destination.gotify {
+                Some(gotify) => Some(gotify.try_map(&mut read)?),
+                None => None,
+            };
             let discord = match destination.discord {
                 Some(discord) => Some(DiscordConfig {
                     webhook_url: read(discord.webhook_url)?,
@@ -705,6 +748,7 @@ impl<S> Settings<S> {
                 name: destination.name,
                 email,
                 ntfy,
+                gotify,
                 discord,
                 slack,
                 telegram,

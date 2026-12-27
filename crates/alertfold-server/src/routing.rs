@@ -65,6 +65,7 @@ mod tests {
         let destination = |name: &str| Destination {
             name: name.to_owned(),
             ntfy: None,
+            gotify: None,
             discord: None,
             slack: None,
             telegram: None,
