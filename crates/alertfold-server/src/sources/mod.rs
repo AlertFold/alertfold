@@ -6,6 +6,7 @@ mod crowdsec;
 mod diun;
 mod fail2ban;
 mod gatus;
+pub mod github;
 mod trivy;
 
 use alertfold_sdk::{Event, Nature};
@@ -27,8 +28,12 @@ impl From<serde_json::Error> for SourceError {
 }
 
 /// Reads what a source sent. One bad event refuses them all, so the sender
-/// finds out.
-pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
+/// finds out. `github_event` is a header that only GitHub sends.
+pub fn parse(
+    source: &Source,
+    github_event: Option<&str>,
+    body: &[u8],
+) -> Result<Vec<Event>, SourceError> {
     let events = match source.kind {
         SourceKind::Events => events(body)?,
         SourceKind::Alertmanager => alertmanager::parse(body, source.nature)?,
@@ -38,6 +43,7 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
+        SourceKind::Github => github::parse(github_event, body, source.nature)?,
     };
     for event in &events {
         event
@@ -100,9 +106,12 @@ mod tests {
 
     #[test]
     fn takes_one_or_several() {
-        assert_eq!(parse(&source(None), TASK.as_bytes()).unwrap().len(), 1);
+        assert_eq!(
+            parse(&source(None), None, TASK.as_bytes()).unwrap().len(),
+            1
+        );
         let several = format!(" [{TASK}, {{\"status\":\"resolved\",\"key\":\"k\"}}]");
-        let events = parse(&source(None), several.as_bytes()).unwrap();
+        let events = parse(&source(None), None, several.as_bytes()).unwrap();
         assert_eq!(events[1], Event::resolved("k"));
         let Event::Firing(details) = &events[0] else {
             panic!()
@@ -112,7 +121,7 @@ mod tests {
 
     #[test]
     fn refuses_what_it_may_not_send() {
-        let result = parse(&source(Some(vec![Nature::Outage])), TASK.as_bytes());
+        let result = parse(&source(Some(vec![Nature::Outage])), None, TASK.as_bytes());
         assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
     }
 
@@ -123,7 +132,8 @@ mod tests {
             (r#"{"status":"firing","key":"k"}"#, "missing field"),
             (r#"{"status":"resolved","key":""}"#, "key is empty"),
         ] {
-            let Err(SourceError::Malformed(error)) = parse(&source(None), body.as_bytes()) else {
+            let Err(SourceError::Malformed(error)) = parse(&source(None), None, body.as_bytes())
+            else {
                 panic!("{body}")
             };
             assert!(error.contains(expected), "{error}");

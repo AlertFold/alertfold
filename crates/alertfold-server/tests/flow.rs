@@ -482,6 +482,31 @@ async fn a_token_only_does_what_it_may() {
 }
 
 #[tokio::test]
+async fn github_signs_instead_of_sending_a_token() {
+    // Cargo sets it for the tests.
+    let source = "[[sources]]\nname = \"code\"\nkind = \"github\"\n\
+                  token = { env = \"CARGO_PKG_NAME\" }";
+    let running = start_with("github", 200, source).await;
+    let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
+    let send = async |signature: &str, body: String| {
+        let request = reqwest::Client::new()
+            .post(running.url("/api/v1/events"))
+            .header("X-GitHub-Event", "secret_scanning_alert")
+            .header("X-Hub-Signature-256", signature)
+            .body(body);
+        request.send().await.unwrap().status().as_u16()
+    };
+    // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server
+    let signature = "sha256=15278430c601a917dd987b74a7f277113c1a79abca058e14b2e03119653a46ae";
+    assert_eq!(send(signature, format!("{body} ")).await, 401);
+    assert_eq!(send("sha256=00", body.to_owned()).await, 401);
+    assert_eq!(send(signature, " ".repeat(2 * 1024 * 1024)).await, 413);
+    assert_eq!(send(signature, body.to_owned()).await, 202);
+    let told = calls(&running.webhook, 1).await;
+    assert_eq!(told[0].1["source"], "code");
+}
+
+#[tokio::test]
 async fn takes_large_reports_but_not_any_size() {
     let running = start("sizes", 200).await;
     for (megabytes, status) in [(2, 422), (17, 413)] {

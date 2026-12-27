@@ -29,7 +29,8 @@ use crate::{
     },
     config::{Access, Config, ConfigError},
     routing,
-    settings::{Destination, Settings, Source},
+    settings::{Destination, Settings, Source, SourceKind},
+    sources::github,
     store::{Routed, Sqlite, Store, StoreError},
     worker::Worker,
 };
@@ -145,6 +146,14 @@ impl App {
             .iter()
             .position(|known| known.ct_eq(&token).into())
             .and_then(|index| self.settings.sources.get(index))
+    }
+
+    /// The source that signed this, for GitHub, which cannot send a token.
+    pub fn signer(&self, signature: &str, body: &[u8]) -> Option<&Source> {
+        self.settings.sources.iter().find(|source| {
+            source.kind == SourceKind::Github
+                && github::is_signed(source.token.expose(), signature, body)
+        })
     }
 
     /// Where the updates of a bot go, if whoever sends them is Telegram.
