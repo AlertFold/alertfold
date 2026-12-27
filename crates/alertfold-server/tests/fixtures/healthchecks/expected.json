@@ -1,0 +1,109 @@
+{
+  "1-test-button.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "Healthchecks",
+          "url": "https://healthchecks.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": "TEST",
+      "severity": "info",
+      "silenced": null,
+      "source": "healthchecks",
+      "status": "notice",
+      "summary": "Last report: Dec 26, 15:14 UTC",
+      "title": "TEST is down"
+    }
+  ],
+  "2-report-failed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "Healthchecks",
+          "url": "https://healthchecks.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": "Sales report",
+      "severity": "warning",
+      "silenced": null,
+      "source": "healthchecks",
+      "status": "open",
+      "summary": "Exit status: 2\nLast report: Dec 27, 15:14 UTC",
+      "title": "Sales report failed"
+    }
+  ],
+  "3-report-done.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "Healthchecks",
+          "url": "https://healthchecks.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": "Sales report",
+      "severity": "warning",
+      "silenced": null,
+      "source": "healthchecks",
+      "status": "resolved",
+      "summary": "Exit status: 2\nLast report: Dec 27, 15:14 UTC",
+      "title": "Sales report failed"
+    }
+  ],
+  "4-backup-quiet.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "tags": "backup postgres"
+      },
+      "links": [
+        {
+          "title": "Healthchecks",
+          "url": "https://healthchecks.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": "Backup of db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "healthchecks",
+      "status": "open",
+      "summary": "Every night at 3, from backup-1\nLast report: Dec 27, 15:14 UTC",
+      "title": "Backup of db-1 is down"
+    }
+  ],
+  "5-report-quiet.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "Healthchecks",
+          "url": "https://healthchecks.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": "Sales report",
+      "severity": "warning",
+      "silenced": null,
+      "source": "healthchecks",
+      "status": "open",
+      "summary": "Last report: Dec 27, 15:14 UTC",
+      "title": "Sales report is down"
+    }
+  ]
+}
