@@ -23,6 +23,7 @@ use crate::{
         email::Email,
         http_client,
         ntfy::Ntfy,
+        slack::Slack,
         telegram::{
             Telegram,
             onboarding::{self, Inbox, Listener},
@@ -295,6 +296,12 @@ fn channel(
             webhook.url.clone(),
             webhook.secret.clone(),
         ))));
+    }
+    if let Some(slack) = &destination.slack {
+        let slack = Slack::new(http, slack).map_err(|problem| {
+            ConfigError::Invalid(format!("destination {:?}: {problem}", destination.name))
+        })?;
+        return Ok(Built::Other(Arc::new(slack)));
     }
     if let Some(discord) = &destination.discord {
         let name = destination.name.clone();

@@ -109,6 +109,14 @@ name = "archive"
 url = "https://example.com/hooks/alertfold"
 secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 
+# A channel of Slack, with an app of the workspace that has chat:write.
+# [[destinations]]
+# name = "slack"
+# [destinations.slack]
+# token = { env = "ALERTFOLD_SLACK_TOKEN" }
+# channel = "C0123456789"
+# channels = { security = "C9876543210" }
+
 # A channel of Discord, with a webhook of its settings.
 # [[destinations]]
 # name = "discord"
