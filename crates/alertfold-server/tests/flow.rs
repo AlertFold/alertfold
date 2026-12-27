@@ -345,6 +345,33 @@ async fn the_playground_shows_a_message_and_sends_it() {
             .contains("\"nature\": \"task\"")
     );
 
+    // Only what is written changes, and what is worked out follows.
+    let changed = preview(json!({
+        "status": "resolved",
+        "template": "{{ title }}|{{ summary }}|{{ labels.team }}|{{ duration }}|{{ silenced.by }}",
+        "values": {"title": "<Mine>", "labels": {"team": "blue"}, "silenced_by": "Ana",
+                   "first_seen": "2030-01-01T00:00:00Z", "last_seen": "2030-01-01T02:05:00Z"},
+    }))
+    .await;
+    assert_eq!(
+        changed["text"],
+        "&lt;Mine&gt;|The disk is full &amp; nothing was &lt;kept&gt;|blue|2h 5m|Ana"
+    );
+    assert_eq!(changed["values"]["duration"], "2h 5m");
+    assert_eq!(changed["values"]["icon"], "✅");
+    for (values, expected) in [
+        (json!({"title": " "}), "title is empty"),
+        (json!({"first_seen": "today"}), "first_seen is not a time"),
+        (
+            json!({"links": [{"title": "Run", "url": "javascript:alert(1)"}]}),
+            "must start with http",
+        ),
+    ] {
+        let (status, why) = post("/playground/preview", json!({"values": values})).await;
+        assert_eq!(status, 422);
+        assert!(why.contains(expected), "{why}");
+    }
+
     // Looking sends nothing.
     calls(&running.telegram, 0).await;
     let (status, _) = post(

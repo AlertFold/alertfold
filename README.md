@@ -164,9 +164,18 @@ The page filters by status, category, severity and source, all at once, and the
 address keeps the filter: save `/?nature=security&status=open` as a bookmark.
 Choose the title of an alert to see all about it.
 
-**`/playground`** shows how a message looks while you write its template, with an
-example or a real alert, and sends a test to the destination you choose. It saves
-nothing: it gives you what to copy to the configuration.
+**`/playground`** shows how a message looks while you write its template, and sends
+a test to the destination you choose:
+
+- **Visual** shows the format as it is and each variable as a piece to move or
+  delete. **Code** is the same template as text. The few that Visual cannot show,
+  such as those that open a tag in one condition and close it in another, are only
+  for Code.
+- **Values** come from an example or a real alert. Change any of them to see what
+  happens with a long title, without a service or after three days. The real alert
+  stays as it is.
+
+It saves nothing: it gives you what to copy to the configuration.
 
 Set `url` in `[web]` to the address where you open the page, and each message
 will link to the page of its alert, `/alerts/2`, which is there until the alert is
