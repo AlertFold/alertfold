@@ -1,0 +1,227 @@
+{
+  "1-disks-almost-full.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "backup-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/DiskSpaceLow"
+        }
+      ],
+      "nature": "degradation",
+      "service": "backup-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "open",
+      "summary": "backup-1 has 12% of its disk left",
+      "title": "DiskSpaceLow"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/DiskSpaceLow"
+        }
+      ],
+      "nature": "degradation",
+      "service": "db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "open",
+      "summary": "db-1 has 9% of its disk left",
+      "title": "DiskSpaceLow"
+    }
+  ],
+  "2-postgres-down.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "PostgresDown",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "postgres",
+        "service": "postgres",
+        "severity": "critical"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=pg_up+%3D%3D+0&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/PostgresDown"
+        }
+      ],
+      "nature": "outage",
+      "service": "postgres",
+      "severity": "critical",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "open",
+      "summary": "PostgreSQL does not answer on db-1",
+      "title": "PostgresDown"
+    }
+  ],
+  "3-login.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "NewAdminLogin",
+        "cluster": "acme",
+        "instance": "edge-1",
+        "job": "sshd",
+        "nature": "security",
+        "once": "true",
+        "severity": "info"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=admin_logins&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/NewAdminLogin"
+        }
+      ],
+      "nature": "security",
+      "service": "edge-1",
+      "severity": "info",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "notice",
+      "summary": "mira signed in to edge-1 as an administrator",
+      "title": "NewAdminLogin"
+    }
+  ],
+  "4-one-disk-is-well.json": [
+    {
+      "acknowledged_by": null,
+      "count": 2,
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "backup-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/DiskSpaceLow"
+        }
+      ],
+      "nature": "degradation",
+      "service": "backup-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "open",
+      "summary": "backup-1 has 12% of its disk left",
+      "title": "DiskSpaceLow"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/DiskSpaceLow"
+        }
+      ],
+      "nature": "degradation",
+      "service": "db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "resolved",
+      "summary": "db-1 has 9% of its disk left",
+      "title": "DiskSpaceLow"
+    }
+  ],
+  "5-postgres-up.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "alertname": "PostgresDown",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "postgres",
+        "service": "postgres",
+        "severity": "critical"
+      },
+      "links": [
+        {
+          "title": "Source",
+          "url": "https://prometheus.example.com/graph?g0.expr=pg_up+%3D%3D+0&g0.tab=1"
+        },
+        {
+          "title": "Runbook",
+          "url": "https://wiki.example.com/runbooks/PostgresDown"
+        }
+      ],
+      "nature": "outage",
+      "service": "postgres",
+      "severity": "critical",
+      "silenced": null,
+      "source": "alertmanager",
+      "status": "resolved",
+      "summary": "PostgreSQL does not answer on db-1",
+      "title": "PostgresDown"
+    }
+  ]
+}

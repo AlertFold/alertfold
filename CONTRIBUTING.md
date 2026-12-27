@@ -28,4 +28,40 @@ Their types are made from the Rust ones. After changing what `api.rs` answers:
 - `crates/alertfold-server` (AGPL-3.0) is everything else. A new tool is a module
   in `sources`, and a new channel is a `Channel` in `channels`: nothing outside
   that folder should know how a channel works.
-- Examples and tests use invented names and `example.com`.
+- Examples, tests, demos and pictures use the invented network below, and never
+  anything from a real one.
+
+## The invented network
+
+Acme sells online. It has `example.com`, the network `10.20.0.0/24` and these
+servers:
+
+| Server | Address | What it does |
+|---|---|---|
+| `edge-1` | 10.20.0.11, 192.0.2.10 outside | The only one open to the internet: the proxy, SSH, CrowdSec, fail2ban |
+| `app-1`, `app-2` | 10.20.0.21, 10.20.0.22 | The shop and its API |
+| `db-1` | 10.20.0.31 | PostgreSQL |
+| `backup-1` | 10.20.0.41 | The backups of every night |
+| `monitor-1` | 10.20.0.51 | Alertfold, Prometheus, Gatus, Beszel, Diun, Trivy |
+
+- **Addresses:** `shop.example.com`, `alerts.example.com`,
+  `prometheus.example.com` and so on.
+- **Code and images:** `acme/shop` in GitHub, and
+  `registry.example.com/acme/shop`, which goes from 2.4.1 to 2.5.0.
+- **People:** Mira, `mira@example.com`, runs all of it.
+- **Attackers:** they come from `198.51.100.0/24`.
+
+## What the tools send
+
+`crates/alertfold-server/tests/fixtures` has a folder for each kind of source,
+with messages in the order in which they are sent. The test sends them to a
+server, and `expected.json` has the alerts that each one starts, changes or ends.
+After adding or changing one, make it again and read what changed:
+`UPDATE_FIXTURES=1 cargo test -p alertfold-server --test sources`.
+
+A new source needs some, from the real program and with the names above. These
+come from Alertmanager 0.35.1, Beszel 0.21.2, CrowdSec 1.8.3, Diun 4.34.0,
+fail2ban 1.1.0, Gatus 5.38.0 and Trivy 0.77.0, whose reports are here without
+their `References`. Those of GitHub are its published examples with other names
+and results, except the secret, which is written from its description of the
+format.

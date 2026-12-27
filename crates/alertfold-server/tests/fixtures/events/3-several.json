@@ -1,0 +1,21 @@
+[
+  {
+    "status": "notice",
+    "key": "deploy/shop/2.5.0",
+    "nature": "task",
+    "severity": "info",
+    "title": "shop 2.5.0 was deployed",
+    "service": "shop",
+    "labels": {
+      "hosts": "app-1, app-2"
+    }
+  },
+  {
+    "status": "firing",
+    "key": "certificate/shop.example.com",
+    "nature": "task",
+    "severity": "warning",
+    "title": "The certificate of shop.example.com expires in 7 days",
+    "service": "shop"
+  }
+]
