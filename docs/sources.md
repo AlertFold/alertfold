@@ -162,6 +162,47 @@ jq -n --slurpfile current old.json --slurpfile update new.json \
 An image is the same one in every version, so scan the one that runs. For one
 that is no longer used, send `{"ArtifactName": "nginx:1.30.9"}`.
 
+## CrowdSec (`kind = "crowdsec"`)
+
+In `/etc/crowdsec/notifications/alertfold.yaml`:
+
+```yaml
+type: http
+name: alertfold
+log_level: info
+group_wait: 10s
+max_retry: 5
+timeout: 10s
+format: |
+  {{.|toJson}}
+url: https://alerts.example.com/api/v1/events
+method: POST
+headers:
+  Authorization: Bearer the-token
+```
+
+And in each profile of `profiles.yaml` that should tell:
+
+```yaml
+notifications:
+  - alertfold
+```
+
+`cscli notifications test alertfold` sends an example. Each alert is a notice,
+told once. Nobody is told when a ban ends.
+
+| CrowdSec | The message | Severity |
+|---|---|---|
+| Decided something | "192.0.2.7 was banned: ssh-bf" | `info` |
+| Is simulating | "192.0.2.7 would have been banned: ssh-bf" | `info` |
+| Only saw it | "192.0.2.7 was not blocked: ssh-bf" | `warning` |
+
+The last one needs a profile without decisions: with the standard ones, CrowdSec
+only tells what it decides. What its `contexts` add is in the message.
+
+On a server that anyone can reach, this is many messages a day. A route with
+`min_severity = "warning"` leaves the bans only in the page.
+
 # Receiving Alertfold's webhook
 
 A `webhook` destination gets the incident as JSON when it starts, when its

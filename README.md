@@ -18,7 +18,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 
 | | Now | Planned |
 |---|---|---|
-| **Sources** | Alertmanager, Gatus, Diun, Trivy, anything that can `POST` JSON | |
+| **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, anything that can `POST` JSON | |
 | **Destinations** | Telegram, email, webhook | Slack, Discord |
 | **Web** | What is going on, a playground for messages | Acknowledge, silence, OIDC |
 

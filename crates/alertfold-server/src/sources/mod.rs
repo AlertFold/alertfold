@@ -1,6 +1,7 @@
 //! One module per tool, each turning that tool's payload into events.
 
 mod alertmanager;
+mod crowdsec;
 mod diun;
 mod gatus;
 mod trivy;
@@ -32,6 +33,7 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
         SourceKind::Gatus => gatus::parse(body, source.nature)?,
         SourceKind::Diun => diun::parse(body, source.nature)?,
         SourceKind::Trivy => trivy::parse(body, source.nature)?,
+        SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
     };
     for event in &events {
         event

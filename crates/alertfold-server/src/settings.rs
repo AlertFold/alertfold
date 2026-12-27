@@ -49,6 +49,7 @@ pub enum SourceKind {
     Gatus,
     Diun,
     Trivy,
+    Crowdsec,
 }
 
 #[derive(Debug, Deserialize)]
