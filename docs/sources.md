@@ -200,6 +200,17 @@ told once. Nobody is told when a ban ends.
 The last one needs a profile without decisions: with the standard ones, CrowdSec
 only tells what it decides. What its `contexts` add is in the message.
 
+The page has an area for CrowdSec: who attacks, from where, what and how. Its
+bans are only there, and not in the lists of all the alerts. To tell apart the
+servers of an attack that is not on a website, such as SSH, add a context named
+`server`, for example in `/etc/crowdsec/contexts/alertfold.yaml`:
+
+```yaml
+context:
+  server:
+    - evt.Meta.machine
+```
+
 On a server that anyone can reach, this is many messages a day. A route with
 `min_severity = "warning"` leaves the bans only in the page.
 

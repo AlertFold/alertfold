@@ -44,6 +44,7 @@ macro_rules! store_suite {
             a_silence_does_not_hide_what_gets_worse,
             the_history_says_what_happened,
             spans_are_those_going_on_since_then,
+            some_sources_can_be_read_apart,
             a_destination_is_stuck_until_something_arrives,
             who_shares_a_message_can_be_chosen,
             a_message_does_not_take_more_than_it_may,
@@ -512,6 +513,34 @@ pub async fn spans_are_those_going_on_since_then<S: Store>(new: impl AsyncFn() -
         ..Filter::default()
     };
     assert_eq!(store.spans(at(0), filter, 10).await.unwrap().len(), 1);
+}
+
+pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    for (source, key, second) in [
+        ("a", "old", 0),
+        ("a", "x", 10),
+        ("b", "y", 20),
+        ("a", "z", 30),
+    ] {
+        let events = vec![Routed {
+            event: Event::Notice(details(key, Severity::Info)),
+            destinations: vec![],
+        }];
+        store.ingest(source, events, at(second)).await.unwrap();
+    }
+    let titles = |found: Vec<Incident>| -> Vec<_> { found.into_iter().map(|i| i.title).collect() };
+    let of_a = store.since(vec!["a".into()], at(10)).await.unwrap();
+    assert_eq!(titles(of_a), ["z is down", "x is down"]);
+    assert!(store.since(vec![], at(0)).await.unwrap().is_empty());
+
+    let others = Filter {
+        except: vec!["a".into()],
+        ..Filter::default()
+    };
+    let found = store.incidents(false, others.clone(), 10).await.unwrap();
+    assert_eq!(titles(found), ["y is down"]);
+    assert_eq!(store.spans(at(0), others, 10).await.unwrap().len(), 1);
 }
 
 pub async fn a_destination_is_stuck_until_something_arrives<S: Store>(new: impl AsyncFn() -> S) {

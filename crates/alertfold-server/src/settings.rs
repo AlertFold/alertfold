@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt};
 
 use alertfold_sdk::{Nature, Severity};
 use lettre::message::Mailbox;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     channels::telegram::template::{GroupTemplate, Template},
@@ -43,7 +43,8 @@ pub struct Source<S = Secret> {
     pub stale_after_hours: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     /// Alertfold's own format, for scripts and plugins.

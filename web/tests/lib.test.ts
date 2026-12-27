@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { countryName, readAttackFilter } from '../src/lib/crowdsec'
 import { readFilter, summary } from '../src/lib/filter'
+import { counted, modulesOf } from '../src/lib/modules'
 import { around, byNature, fold, loudest, median, perDay } from '../src/lib/spans'
-import { DAY, days, duration, HOUR, ticks } from '../src/lib/time'
+import { DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import type { Span, Tally } from '../src/lib/types'
 
 const T0 = Date.UTC(2030, 0, 10)
@@ -117,5 +119,42 @@ describe('the time', () => {
       expect(marks.every((mark) => new Date(mark.at).getMinutes() === 0)).toBe(true)
     }
     expect(days(3, T0)).toHaveLength(3)
+  })
+})
+
+describe('the sources with a page of their own', () => {
+  const tally = (source: string): Tally => ({
+    status: 'notice',
+    nature: 'security',
+    severity: 'info',
+    source,
+    count: 1,
+  })
+  const overview = {
+    sources: [
+      { name: 'shield', kind: 'crowdsec' as const, last_event_at: null },
+      { name: 'gone', kind: null, last_event_at: null },
+    ],
+    tallies: [tally('shield'), tally('gone')],
+  }
+  test('are not counted with the rest, unless asked for', () => {
+    expect(modulesOf(overview).map(({ title }) => title)).toEqual(['CrowdSec'])
+    expect(counted(overview, {}).map(({ source }) => source)).toEqual(['gone'])
+    expect(counted(overview, { source: 'shield' })).toHaveLength(2)
+  })
+  test('the filter of the attacks ignores what it does not know', () => {
+    const search = { outcome: 'huge', rule: 'ssh-bf', country: '', days: 7 }
+    expect(readAttackFilter(search)).toEqual({ rule: 'ssh-bf' })
+    expect(countryName('not a country')).toBe('not a country')
+  })
+  test('each part of the days follows the one before, up to now', () => {
+    for (const [count, most] of [[1, 25], [7, 29], [30, 31], [90, 91]]) {
+      const found = slots(count, T0)
+      expect(found.length).toBeGreaterThanOrEqual(count)
+      expect(found.length).toBeLessThanOrEqual(most + 1)
+      expect(found[0].start).toBeLessThanOrEqual(T0 - count * DAY)
+      expect(slotOf(found, T0)).toBe(found.length - 1)
+      expect(found.some((slot) => slot.label)).toBe(true)
+    }
   })
 })

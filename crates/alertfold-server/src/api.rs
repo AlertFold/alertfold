@@ -17,6 +17,8 @@ use crate::{
     app::App,
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Span, Status},
+    modules,
+    settings::SourceKind,
     store::{Filter, StoreError, Tally},
 };
 
@@ -40,8 +42,8 @@ struct SourceState {
     name: String,
     #[cfg_attr(test, ts(type = "string | null"))]
     last_event_at: Option<Timestamp>,
-    /// Whether it still is in the configuration.
-    configured: bool,
+    /// None if it is no longer in the configuration.
+    kind: Option<SourceKind>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +85,9 @@ pub struct IncidentsQuery {
     nature: Option<Nature>,
     severity: Option<Severity>,
     source: Option<String>,
+    /// Without the sources that have a page of their own.
+    #[serde(default)]
+    general: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +97,9 @@ pub struct HistoryQuery {
     nature: Option<Nature>,
     severity: Option<Severity>,
     source: Option<String>,
+    /// Without the sources that have a page of their own.
+    #[serde(default)]
+    general: bool,
 }
 
 pub async fn overview(State(app): State<Arc<App>>) -> Response {
@@ -107,6 +115,7 @@ pub async fn incidents(
         nature: query.nature,
         severity: query.severity,
         source: query.source,
+        except: except(&app, query.general),
     };
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
     answer(
@@ -130,15 +139,13 @@ pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Respo
 
 pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQuery>) -> Response {
     let to = Timestamp::now();
-    let hours = i64::from(query.days.clamp(1, MAX_DAYS)) * 24;
-    let from = to
-        .checked_sub(SignedDuration::from_hours(hours))
-        .unwrap_or(Timestamp::MIN);
+    let from = before(to, query.days);
     let filter = Filter {
         status: query.status,
         nature: query.nature,
         severity: query.severity,
         source: query.source,
+        except: except(&app, query.general),
     };
     let spans = app.store.spans(from, filter, MAX_SPANS + 1).await;
     answer(spans.map(|mut spans| {
@@ -153,11 +160,25 @@ pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQue
     }))
 }
 
+fn except(app: &App, general: bool) -> Vec<String> {
+    if general {
+        modules::sources(&app.settings)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Some days before, one at least.
+pub fn before(now: Timestamp, days: u32) -> Timestamp {
+    let hours = i64::from(days.clamp(1, MAX_DAYS)) * 24;
+    now.checked_sub(SignedDuration::from_hours(hours))
+        .unwrap_or(Timestamp::MIN)
+}
+
 async fn read_overview(app: &App) -> Result<Overview, StoreError> {
     let tallies = app.store.tallies().await?;
     // Those of the configuration, and those that were in it.
     let mut names: Vec<&str> = app.settings.sources.iter().map(|s| &*s.name).collect();
-    let configured = names.len();
     for tally in &tallies {
         if !names.contains(&&*tally.source) {
             names.push(&tally.source);
@@ -168,7 +189,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         sources.push(SourceState {
             name: name.to_owned(),
             last_event_at: app.store.last_event(name).await?,
-            configured: index < configured,
+            kind: app.settings.sources.get(index).map(|source| source.kind),
         });
     }
     let mut destinations = Vec::new();
@@ -194,7 +215,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
     })
 }
 
-fn answer<T: Serialize>(read: Result<Option<T>, StoreError>) -> Response {
+pub fn answer<T: Serialize>(read: Result<Option<T>, StoreError>) -> Response {
     let headers = [(header::CACHE_CONTROL, "no-store")];
     match read {
         Ok(Some(value)) => (headers, Json(value)).into_response(),
@@ -232,10 +253,13 @@ mod tests {
             History::decl(&config),
             Tally::decl(&config),
             Links::decl(&config),
+            SourceKind::decl(&config),
             SourceState::decl(&config),
             DestinationState::decl(&config),
             Overview::decl(&config),
-        ];
+        ]
+        .into_iter()
+        .chain(modules::crowdsec::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\
                         // UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages\n"
             .to_owned();

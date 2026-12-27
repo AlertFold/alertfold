@@ -18,6 +18,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
 
 const EVENTS_TOKEN: &str = "events-token-0123456789";
 const GATUS_TOKEN: &str = "gatus-token-0123456789";
+const CROWDSEC_TOKEN: &str = "crowdsec-token-0123456789";
 
 struct Running {
     address: SocketAddr,
@@ -77,6 +78,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         ("gatus", GATUS_TOKEN),
         ("bot", "1:bot"),
         ("web", "web-password"),
+        ("crowdsec", CROWDSEC_TOKEN),
     ];
     let files: Vec<_> = secrets
         .iter()
@@ -97,6 +99,10 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         name = "gatus"
         kind = "gatus"
         token = {{ file = '{gatus}' }}
+        [[sources]]
+        name = "shield"
+        kind = "crowdsec"
+        token = {{ file = '{crowdsec}' }}
         [[destinations]]
         name = "hook"
         webhook = {{ url = "{hook}" }}
@@ -109,6 +115,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         gatus = file(1),
         bot = file(2),
         web = file(3),
+        crowdsec = file(4),
         hook = webhook.uri(),
         api = telegram.uri(),
     ))
@@ -267,7 +274,12 @@ async fn the_pages_and_what_they_read_need_the_password() {
         "/",
         "/alerts/1",
         "/trends",
-        "/connections",
+        "/alerts",
+        "/crowdsec",
+        "/crowdsec/attacks",
+        "/config",
+        "/config/sources",
+        "/api/v1/crowdsec?days=7",
         "/api/v1/overview",
         "/api/v1/incidents?open=true",
         "/api/v1/incidents/1",
@@ -353,6 +365,49 @@ async fn what_the_pages_read_is_filtered_by_everything_at_once() {
     );
     assert!(overview["sources"][0]["last_event_at"].is_string());
     assert_eq!(overview["sources"][1]["last_event_at"], Value::Null);
+}
+
+#[tokio::test]
+async fn what_crowdsec_sends_has_a_page_of_its_own() {
+    let running = start("crowdsec", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    let ban = |id: &str, ip: &str, simulated: bool| {
+        json!({
+            "uuid": id, "scenario": "crowdsecurity/ssh-bf", "simulated": simulated,
+            "source": {"scope": "Ip", "value": ip, "cn": "FR", "as_name": "Example SAS"},
+            "decisions": [{"type": "ban", "value": ip, "duration": "4h"}],
+            "events": [{"meta": [{"key": "service", "value": "ssh"}]}],
+        })
+    };
+    let alerts = json!([ban("a", "192.0.2.1", false), ban("b", "192.0.2.2", true)]);
+    let request = reqwest::Client::new().post(running.url("/api/v1/events"));
+    let request = request.bearer_auth(CROWDSEC_TOKEN).json(&alerts);
+    assert_eq!(request.send().await.unwrap().status(), 202);
+
+    let all = running.read("crowdsec?days=1").await;
+    assert_eq!(
+        all["counts"],
+        json!({"blocked": 1, "simulated": 1, "allowed": 0})
+    );
+    assert_eq!(
+        (&all["addresses"], &all["blocked_now"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(all["countries"][0]["name"], "FR");
+    let one = running
+        .read("crowdsec?days=1&address=192.0.2.2&network=Example%20SAS")
+        .await;
+    assert_eq!(one["attacks"].as_array().unwrap().len(), 1);
+    assert_eq!(one["attacks"][0]["outcome"], "simulated");
+
+    // The general lists can do without it.
+    let count = async |path: &str| running.read(path).await.as_array().unwrap().len();
+    assert_eq!(count("incidents?open=false").await, 2);
+    assert_eq!(count("incidents?open=false&general=true").await, 0);
+    let history = running.read("history?days=1&general=true").await;
+    assert_eq!(history["spans"].as_array().unwrap().len(), 1);
+    let overview = running.read("overview").await;
+    assert_eq!(overview["sources"][2]["kind"], "crowdsec");
 }
 
 #[tokio::test]

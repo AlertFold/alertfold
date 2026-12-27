@@ -1,6 +1,7 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import type { Filter } from './filter'
-import type { History, Incident, IncidentPage, Overview } from './types'
+import type { AttackFilter } from './crowdsec'
+import type { Crowdsec, History, Incident, IncidentPage, Overview } from './types'
 
 /** How often everything is read again. */
 const REFRESH = 15_000
@@ -32,7 +33,8 @@ export const overviewQuery = queryOptions({
 export const incidentsQuery = (open: boolean, filter: Filter, limit: number) =>
   queryOptions({
     queryKey: ['incidents', open, filter, limit],
-    queryFn: ({ signal }) => read<Incident[]>('incidents', { ...filter, open, limit }, signal),
+    queryFn: ({ signal }) =>
+      read<Incident[]>('incidents', { ...filter, open, limit, general: !filter.source }, signal),
     refetchInterval: REFRESH,
     placeholderData: keepPreviousData,
   })
@@ -48,7 +50,15 @@ export const incidentQuery = (id: string) =>
 export const historyQuery = (days: number, filter: Filter) =>
   queryOptions({
     queryKey: ['history', days, filter],
-    queryFn: ({ signal }) => read<History>('history', { ...filter, days }, signal),
+    queryFn: ({ signal }) => read<History>('history', { ...filter, days, general: !filter.source }, signal),
     refetchInterval: REFRESH * (days > 7 ? 4 : 1),
+    placeholderData: keepPreviousData,
+  })
+
+export const crowdsecQuery = (days: number, filter: AttackFilter) =>
+  queryOptions({
+    queryKey: ['crowdsec', days, filter],
+    queryFn: ({ signal }) => read<Crowdsec>('crowdsec', { ...filter, days }, signal),
+    refetchInterval: REFRESH * 4,
     placeholderData: keepPreviousData,
   })

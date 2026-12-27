@@ -23,6 +23,7 @@ use crate::{
     app::App,
     channels::{Channel, telegram::template},
     incident::{Incident, Silence, Status},
+    modules,
     store::{Filter, StoreError},
     web,
 };
@@ -34,7 +35,7 @@ const BETWEEN_TESTS: Duration = Duration::from_secs(2);
 
 /// Its scripts are Alertfold's own, and only talk to it.
 const POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
-                      connect-src 'self'; form-action 'none'; base-uri 'none'; \
+                      font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; \
                       frame-ancestors 'none'";
 
 #[derive(Template)]
@@ -43,6 +44,7 @@ struct Page<'a> {
     destinations: Vec<&'a str>,
     natures: Vec<(&'static str, &'static str)>,
     real: Vec<Incident>,
+    crowdsec: bool,
 }
 
 pub async fn index(State(app): State<Arc<App>>) -> Response {
@@ -102,6 +104,7 @@ async fn page(app: &App) -> Result<Page<'_>, StoreError> {
             .map(|&nature| (nature.as_str(), web::title(nature)))
             .collect(),
         real,
+        crowdsec: !modules::sources(&app.settings).is_empty(),
     })
 }
 

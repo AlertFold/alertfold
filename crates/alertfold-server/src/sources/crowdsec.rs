@@ -1,12 +1,17 @@
 //! CrowdSec's `http` notifications: a list of its alerts, as `toJson` writes
 //! them. A field without a value may be `null`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+};
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
-use serde::Deserialize;
+use jiff::SignedDuration;
+use serde::{Deserialize, Serialize};
 
 use super::SourceError;
+use crate::incident::Incident;
 
 #[derive(Deserialize)]
 struct Alert {
@@ -80,19 +85,27 @@ impl Alert {
             Some(other) => format!("given {other}"),
         };
         // Only what nobody stopped may need somebody.
-        let (was, severity) = match (decision, self.simulated) {
-            (None, _) => (was, Severity::Warning),
-            (Some(_), Some(true)) => ("would have been", Severity::Info),
-            (Some(_), _) => (was, Severity::Info),
+        let (was, severity, outcome) = match (decision, self.simulated) {
+            (None, _) => (was, Severity::Warning, Outcome::Allowed),
+            (Some(_), Some(true)) => ("would have been", Severity::Info, Outcome::Simulated),
+            (Some(_), _) => (was, Severity::Info, Outcome::Blocked),
         };
         let rule = rule(&self.scenario);
 
         let mut lines = Vec::new();
+        let mut known = vec![("outcome", outcome.as_str().to_owned())];
         if let Some(count @ 1..) = self.events_count {
             lines.push(format!("Events: {count}"));
+            known.push(("events", count.to_string()));
         }
-        if let Some(duration) = decision.and_then(|decision| decision.duration.as_deref()) {
+        if let Some(duration) = decision.and_then(|decision| decision.duration.clone()) {
             lines.push(format!("Duration: {duration}"));
+            known.push(("duration", duration));
+        }
+        for (name, value) in [("country", &source.cn), ("network", &source.as_name)] {
+            if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+                known.push((name, value.clone()));
+            }
         }
         let from: Vec<_> = [source.cn, source.as_name]
             .into_iter()
@@ -116,9 +129,13 @@ impl Alert {
         });
         let mut details =
             Details::new(key, nature, severity, format!("{who} {was} {done}: {rule}"))
-                .summary(lines.join("\n"))
-                .label("scenario", &self.scenario);
+                .summary(lines.join("\n"));
         for (name, value) in context {
+            details = details.label(name, value);
+        }
+        // The page reads these, so they are not of the context.
+        details = details.label("scenario", &self.scenario);
+        for (name, value) in known {
             details = details.label(name, value);
         }
         if let Some(service) = service {
@@ -154,6 +171,104 @@ impl Alert {
     }
 }
 
+/// What CrowdSec did about an attack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    /// A ban, a captcha or any other decision.
+    Blocked,
+    /// It would have been, but its rule is being tried.
+    Simulated,
+    /// It was only seen.
+    Allowed,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Simulated => "simulated",
+            Self::Allowed => "allowed",
+        }
+    }
+}
+
+/// What an incident of CrowdSec tells about an attack.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Attack {
+    /// An address or a range. Not for a list that was imported.
+    pub address: Option<String>,
+    pub rule: String,
+    pub country: Option<String>,
+    pub network: Option<String>,
+    /// The website, or the service and its server.
+    pub target: Option<String>,
+    pub outcome: Outcome,
+    pub events: Option<u32>,
+    pub duration: Option<SignedDuration>,
+}
+
+impl Attack {
+    pub fn read(incident: &Incident) -> Self {
+        let label = |name: &str| incident.labels.get(name).cloned();
+        // Before there were labels for these, only the message had them.
+        let old = !incident.labels.contains_key("outcome");
+        let line = |name: &str| {
+            let mut lines = incident.summary.lines().filter(|_| old);
+            lines.find_map(|line| Some(line.strip_prefix(name)?.strip_prefix(": ")?.to_owned()))
+        };
+        let (country, network) = match line("From") {
+            None => (None, None),
+            Some(from) => match from.split_once(", ") {
+                Some((country, network)) if country.len() == 2 => {
+                    (Some(country.to_owned()), Some(network.to_owned()))
+                }
+                _ if from.len() == 2 => (Some(from), None),
+                _ => (None, Some(from)),
+            },
+        };
+        let outcome = match label("outcome").as_deref() {
+            Some("simulated") => Outcome::Simulated,
+            Some("allowed") => Outcome::Allowed,
+            Some(_) => Outcome::Blocked,
+            None if incident.severity > Severity::Info => Outcome::Allowed,
+            None if incident.title.contains(" would have been ") => Outcome::Simulated,
+            None => Outcome::Blocked,
+        };
+        // The title begins with who it was, which may be a range.
+        let who = incident.title.split(' ').next().unwrap_or_default();
+        let is_address = |text: &&str| {
+            let ip = text.split('/').next().unwrap_or_default();
+            ip.parse::<IpAddr>().is_ok()
+        };
+        // Many tools name only the kind of service, the same in every server.
+        let target = match (&incident.service, label("server")) {
+            (Some(service), Some(server)) if !service.contains('.') => {
+                Some(format!("{service} on {server}"))
+            }
+            (service, _) => service.clone(),
+        };
+        Self {
+            address: Some(who)
+                .filter(is_address)
+                .map(str::to_owned)
+                .or_else(|| label("ip")),
+            rule: rule(&label("scenario").unwrap_or_default()).to_owned(),
+            country: label("country").or(country),
+            network: label("network").or(network),
+            target,
+            outcome,
+            events: label("events")
+                .or_else(|| line("Events"))
+                .and_then(|count| count.parse().ok()),
+            duration: label("duration")
+                .or_else(|| line("Duration"))
+                .and_then(|duration| duration.parse().ok()),
+        }
+    }
+}
+
 /// "crowdsecurity/ssh-bf" is "ssh-bf". The ones of `cscli` are a sentence.
 fn rule(scenario: &str) -> &str {
     match scenario.split_once('/') {
@@ -178,9 +293,11 @@ fn context(meta: Vec<Meta>) -> BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::incident::Status;
 
     fn alert() -> Value {
         json!({
@@ -229,7 +346,20 @@ mod tests {
         );
         assert_eq!(details.key, "0b5c");
         assert_eq!(details.service.as_deref(), Some("ssh"));
-        assert_eq!(details.labels["scenario"], "crowdsecurity/ssh-bf");
+        let labels: Vec<_> = details.labels.iter().map(|(n, v)| (&**n, &**v)).collect();
+        assert_eq!(
+            labels,
+            [
+                ("country", "FR"),
+                ("duration", "4h"),
+                ("events", "6"),
+                ("ip", "192.0.2.7"),
+                ("network", "Example SAS"),
+                ("outcome", "blocked"),
+                ("scenario", "crowdsecurity/ssh-bf"),
+                ("server", "web-1, web-2"),
+            ]
+        );
         assert_eq!(
             details.links[0].url,
             "https://app.crowdsec.net/cti/192.0.2.7"
@@ -297,6 +427,64 @@ mod tests {
             "crowdsecurity/ssh-bf/192.0.2.7/2026-01-01T00:00:00Z"
         );
         assert_ne!(first.key, second.key);
+    }
+
+    fn kept(details: Details) -> Incident {
+        Incident {
+            id: 1,
+            source: "crowdsec".into(),
+            status: Status::Notice,
+            nature: details.nature,
+            severity: details.severity,
+            title: details.title,
+            summary: details.summary,
+            service: details.service,
+            labels: details.labels,
+            links: details.links,
+            count: 1,
+            first_seen: Timestamp::UNIX_EPOCH,
+            last_seen: Timestamp::UNIX_EPOCH,
+            resolved_at: None,
+            acknowledged_by: None,
+            silenced: None,
+        }
+    }
+
+    /// Those kept before the labels were there have to say the same.
+    #[test]
+    fn an_attack_is_read_from_its_incident_with_or_without_labels() {
+        let decision = json!([{"type": "ban", "value": "192.0.2.0/24", "duration": "3h59m49s"}]);
+        for (changes, address, outcome) in [
+            (json!({}), "192.0.2.7", Outcome::Blocked),
+            (json!({"simulated": true}), "192.0.2.7", Outcome::Simulated),
+            (json!({"decisions": null}), "192.0.2.7", Outcome::Allowed),
+            (
+                json!({"decisions": decision}),
+                "192.0.2.0/24",
+                Outcome::Blocked,
+            ),
+        ] {
+            let new = kept(with(changes));
+            let mut old = new.clone();
+            old.labels
+                .retain(|name, _| ["ip", "scenario", "server"].contains(&&**name));
+            let attack = Attack::read(&new);
+            assert_eq!(attack, Attack::read(&old));
+            assert_eq!(attack.address.as_deref(), Some(address));
+            assert_eq!((attack.outcome, attack.events), (outcome, Some(6)));
+            assert_eq!(attack.country.as_deref(), Some("FR"));
+            assert_eq!(attack.network.as_deref(), Some("Example SAS"));
+            assert_eq!(attack.target.as_deref(), Some("ssh on web-1, web-2"));
+            assert_eq!(attack.duration.is_some(), outcome != Outcome::Allowed);
+        }
+    }
+
+    #[test]
+    fn an_attack_may_say_little() {
+        let attack = Attack::read(&kept(told(json!({"scenario": "import a: 2 IPs"}))));
+        assert_eq!((attack.address, attack.duration), (None, None));
+        assert_eq!((attack.country, attack.target), (None, None));
+        assert_eq!(attack.rule, "import a: 2 IPs");
     }
 
     #[test]

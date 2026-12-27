@@ -45,6 +45,8 @@ export default defineConfig({
   // An inlined file would need a looser content security policy.
   build: {
     assetsInlineLimit: 0,
+    // One script for everything: it comes from next door, and is kept.
+    chunkSizeWarningLimit: 700,
     modulePreload: { polyfill: false },
     // Of what is in the scripts, which has to go with them.
     license: { fileName: 'assets/licenses.md' },

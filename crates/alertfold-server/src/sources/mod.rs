@@ -2,7 +2,7 @@
 
 mod alertmanager;
 mod beszel;
-mod crowdsec;
+pub mod crowdsec;
 mod diun;
 mod fail2ban;
 mod gatus;

@@ -71,11 +71,13 @@ export type Tally = { status: Status, nature: Nature, severity: Severity, source
 
 export type Links = { you: string, group: string, };
 
+export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "github";
+
 export type SourceState = { name: string, last_event_at: string | null, 
 /**
- * Whether it still is in the configuration.
+ * None if it is no longer in the configuration.
  */
-configured: boolean, };
+kind: SourceKind | null, };
 
 export type DestinationState = { name: string, waiting: number, error: string | null, 
 /**
@@ -84,3 +86,49 @@ export type DestinationState = { name: string, waiting: number, error: string | 
 links: Links | null, };
 
 export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, };
+
+export type Outcome = "blocked" | "simulated" | "allowed";
+
+export type Counts = { blocked: number, simulated: number, allowed: number, };
+
+export type Hour = { at: string, counts: Counts, };
+
+export type Share = { name: string, counts: Counts, };
+
+export type Attacker = { address: string, country: string | null, network: string | null, counts: Counts, 
+/**
+ * The most used first.
+ */
+rules: Array<string>, targets: Array<string>, last: string, 
+/**
+ * Only if it has not ended.
+ */
+blocked_until: string | null, };
+
+export type AttackRow = { id: number, at: string, 
+/**
+ * Instead of the address, if there is none.
+ */
+title: string, address: string | null, country: string | null, network: string | null, rule: string, target: string | null, outcome: Outcome, events: number | null, };
+
+export type Crowdsec = { from: string, to: string, counts: Counts, 
+/**
+ * Different addresses.
+ */
+addresses: number, 
+/**
+ * Addresses whose block has not ended, if nobody ended it before.
+ */
+blocked_now: number, 
+/**
+ * Only those with something, in order.
+ */
+hours: Array<Hour>, rules: Array<Share>, targets: Array<Share>, countries: Array<Share>, networks: Array<Share>, 
+/**
+ * Not all of them, if there are many.
+ */
+attackers: Array<Attacker>, 
+/**
+ * The latest ones.
+ */
+attacks: Array<AttackRow>, };

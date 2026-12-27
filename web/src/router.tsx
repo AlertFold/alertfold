@@ -1,43 +1,94 @@
-import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
+import { createRootRoute, createRoute, createRouter, Link, redirect } from '@tanstack/react-router'
+import { Area } from '@/components/area'
+import { Shell } from '@/components/shell'
+import { type AttackFilter, readAttackFilter } from '@/lib/crowdsec'
 import { type Filter, readFilter } from '@/lib/filter'
 import { AlertPage } from './routes/alert'
-import { Board, BOARD_RANGES } from './routes/board'
-import { Connections } from './routes/connections'
-import { Layout, Nothing } from './routes/layout'
-import { Trends } from './routes/trends'
+import { Alerts } from './routes/alerts'
+import { Destinations, Sources } from './routes/config'
+import { CROWDSEC_RANGES, CrowdsecAddresses, CrowdsecAttacks, CrowdsecOverview } from './routes/crowdsec'
+import { Dashboard, DASHBOARD_RANGES } from './routes/dashboard'
+import { Trends, TRENDS_RANGES } from './routes/trends'
 
-const root = createRootRoute({ component: Layout, notFoundComponent: Nothing })
+type Search = Record<string, unknown>
 
-const days = (value: unknown, known: readonly { days: number }[]) =>
-  known.find((range) => range.days === Number(value))?.days
+const root = createRootRoute({ component: Shell, notFoundComponent: Nothing })
 
-const board = createRoute({
+function Nothing() {
+  return (
+    <Area title="There is no such page" tabs={null}>
+      <Link to="/" className="underline underline-offset-4">
+        Go to the dashboard
+      </Link>
+    </Area>
+  )
+}
+
+const days = (value: unknown, known: readonly { days: number }[]): { days?: number } => {
+  const found = known.find((range) => range.days === Number(value))
+  return found ? { days: found.days } : {}
+}
+
+const dashboard = createRoute({
   getParentRoute: () => root,
   path: '/',
-  validateSearch: (search: Record<string, unknown>): Filter & { days?: number } => {
-    const chosen = days(search.days, BOARD_RANGES)
-    return { ...readFilter(search), ...(chosen && { days: chosen }) }
+  validateSearch: (search: Search): { days?: number } => days(search.days, DASHBOARD_RANGES),
+  // The alerts were here before.
+  beforeLoad: ({ location }) => {
+    const filter = readFilter(Object.fromEntries(new URLSearchParams(location.searchStr)))
+    if (Object.keys(filter).length > 0) throw redirect({ to: '/alerts', search: filter })
   },
-  component: Board,
+  component: Dashboard,
 })
-const alert = createRoute({ getParentRoute: () => root, path: '/alerts/$id', component: AlertPage })
 const trends = createRoute({
   getParentRoute: () => root,
   path: '/trends',
-  validateSearch: (search: Record<string, unknown>): { days?: number } => {
-    const chosen = Number(search.days)
-    return [7, 30, 90].includes(chosen) ? { days: chosen } : {}
-  },
+  validateSearch: (search: Search): { days?: number } => days(search.days, TRENDS_RANGES),
   component: Trends,
 })
+const alerts = createRoute({
+  getParentRoute: () => root,
+  path: '/alerts',
+  validateSearch: (search: Search): Filter => readFilter(search),
+  component: Alerts,
+})
+const alert = createRoute({ getParentRoute: () => root, path: '/alerts/$id', component: AlertPage })
+
+const crowdsec = createRoute({
+  getParentRoute: () => root,
+  path: '/crowdsec',
+  validateSearch: (search: Search): AttackFilter & { days?: number } => ({
+    ...days(search.days, CROWDSEC_RANGES),
+    ...readAttackFilter(search),
+  }),
+})
+const crowdsecPages = [
+  createRoute({ getParentRoute: () => crowdsec, path: '/', component: CrowdsecOverview }),
+  createRoute({ getParentRoute: () => crowdsec, path: '/attacks', component: CrowdsecAttacks }),
+  createRoute({ getParentRoute: () => crowdsec, path: '/addresses', component: CrowdsecAddresses }),
+] as const
+
+const destinations = createRoute({ getParentRoute: () => root, path: '/config', component: Destinations })
+const sources = createRoute({ getParentRoute: () => root, path: '/config/sources', component: Sources })
 const connections = createRoute({
   getParentRoute: () => root,
   path: '/connections',
-  component: Connections,
+  beforeLoad: () => {
+    throw redirect({ to: '/config', replace: true })
+  },
 })
 
 export const router = createRouter({
-  routeTree: root.addChildren([board, alert, trends, connections]),
+  routeTree: root.addChildren([
+    dashboard,
+    trends,
+    alerts,
+    alert,
+    crowdsec.addChildren(crowdsecPages),
+    destinations,
+    sources,
+    connections,
+  ]),
   scrollRestoration: true,
 })
 
