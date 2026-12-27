@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tracing::info;
 
 use super::{Result, StoreError};
@@ -36,32 +36,37 @@ fn migrate_with(
     path: Option<&Path>,
     migrations: &[&str],
 ) -> Result<()> {
-    let found = version(connection)?;
-    if pending(found, migrations)?.is_none() {
+    if pending(version(connection)?, migrations)?.is_none() {
         return Ok(());
     }
-    let copy = match path {
-        Some(path) if found != 0 => Some(copy(connection, path, found)?),
-        _ => None,
-    };
     // It does nothing inside a transaction.
     connection.pragma_update(None, "foreign_keys", false)?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Another process may have done it in the meantime.
-    let from = version(&transaction)?;
-    if let Some(pending) = pending(from, migrations)? {
-        let to = FIRST_VERSION + migrations.len() as i64;
-        apply(&transaction, from, pending).map_err(|error| StoreError::Migration(to, error))?;
-        transaction.pragma_update(None, "user_version", to)?;
-        transaction.commit()?;
-        if let Some(copy) = copy {
-            let copy = copy.display();
-            info!(from, to, %copy, "updated the database, and kept a copy of the old one");
-        }
-    } else {
-        drop(transaction);
-    }
+    update(connection, path, migrations)?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    Ok(())
+}
+
+/// Nobody else can write from before the copy until the end, so the copy has all that
+/// the update finds.
+fn update(connection: &mut Connection, path: Option<&Path>, migrations: &[&str]) -> Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have done it while this one waited for its turn.
+    let from = version(&transaction)?;
+    let Some(pending) = pending(from, migrations)? else {
+        return Ok(());
+    };
+    let copy = match path {
+        Some(path) if from != 0 => Some(copy(path, from)?),
+        _ => None,
+    };
+    let to = FIRST_VERSION + migrations.len() as i64;
+    apply(&transaction, from, pending).map_err(|error| StoreError::Migration(to, error))?;
+    transaction.pragma_update(None, "user_version", to)?;
+    transaction.commit()?;
+    if let Some(copy) = copy {
+        let copy = copy.display();
+        info!(from, to, %copy, "updated the database, and kept a copy of the old one");
+    }
     Ok(())
 }
 
@@ -100,15 +105,23 @@ fn apply(
 }
 
 /// Writes `alertfold.db.schema-5`, for whoever needs to go back. It only gets its
-/// name once it is whole.
-fn copy(connection: &Connection, path: &Path, version: i64) -> Result<PathBuf> {
-    let copy = beside(path, &format!(".schema-{version}"));
+/// name once it is whole and of that version.
+///
+/// It reads with a connection of its own, because the one that updates is in a
+/// transaction, where SQLite cannot copy.
+fn copy(path: &Path, from: i64) -> Result<PathBuf> {
+    let copy = beside(path, &format!(".schema-{from}"));
     let partial = beside(&copy, ".partial");
     let write = || -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // As private as the database, before there is something in it.
         File::create(&partial)?.set_permissions(fs::metadata(path)?.permissions())?;
         let name = partial.to_str().ok_or("its name is not UTF-8")?;
-        connection.execute("VACUUM INTO ?1", [name])?;
+        let read = |path| Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        read(path)?.execute("VACUUM INTO ?1", [name])?;
+        let copied = version(&read(&partial)?)?;
+        if copied != from {
+            return Err(format!("the copy has schema {copied} and not {from}").into());
+        }
         File::open(&partial)?.sync_all()?;
         Ok(fs::rename(&partial, &copy)?)
     };
@@ -239,6 +252,41 @@ mod tests {
         migrate_with(&mut connection, Some(&path), &[ADD, REBUILD]).unwrap();
         drop(connection);
         assert_eq!(folder.files(), ["a.db"]);
+    }
+
+    /// One that saw the old version, and got its turn when another had updated it.
+    #[test]
+    fn who_comes_late_leaves_the_copy_alone() {
+        let folder = Folder::new("late");
+        let path = folder.database();
+        let mut late = open(&path);
+        migrate_with(&mut open(&path), Some(&path), &[ADD]).unwrap();
+        update(&mut late, Some(&path), &[ADD]).unwrap();
+        let copy = open(&folder.0.join("a.db.schema-5"));
+        assert_eq!(version(&copy).unwrap(), 5);
+        assert_eq!(version(&late).unwrap(), 6);
+    }
+
+    #[test]
+    fn several_that_start_at_once_leave_the_old_copy() {
+        for round in 0..10 {
+            let folder = Folder::new(&format!("race-{round}"));
+            let path = folder.database();
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        let mut connection = open(&path);
+                        start.wait();
+                        migrate_with(&mut connection, Some(&path), &[ADD]).unwrap();
+                        assert_eq!(version(&connection).unwrap(), 6);
+                    });
+                }
+            });
+            let copy = open(&folder.0.join("a.db.schema-5"));
+            assert_eq!(version(&copy).unwrap(), 5);
+            assert!(!schema(&copy).contains("episode"));
+        }
     }
 
     #[test]

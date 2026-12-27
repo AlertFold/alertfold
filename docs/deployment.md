@@ -57,11 +57,17 @@ database stays as it was.
 An older version can't open an updated database. To go back:
 
 1. Stop Alertfold.
-2. Delete `alertfold.db`, `alertfold.db-wal` and `alertfold.db-shm`.
-3. Rename the copy to `alertfold.db` and start the older version.
+2. Move `alertfold.db` to another folder, together with `alertfold.db-wal` and
+   `alertfold.db-shm` if they exist. Don't rename or delete them: the last changes may
+   only be in those files.
+3. Copy `alertfold.db.schema-5` to `alertfold.db`. Keep the original.
+4. Start the older version, and check that your alerts are there.
 
-Anything that happened after the upgrade is lost. Alertfold never deletes the copies, so
-delete them when you no longer need them.
+Keep both databases until you have checked it. The older version won't have anything that
+happened after the upgrade, but the database that you moved does. If the older version
+doesn't start, put those files back and start the newer one.
+
+Alertfold never deletes the copies, so delete them when you no longer need them.
 
 ## Monitoring Alertfold
 
