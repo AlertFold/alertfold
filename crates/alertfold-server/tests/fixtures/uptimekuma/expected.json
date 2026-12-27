@@ -1,0 +1,146 @@
+{
+  "1-test-button.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": null,
+      "severity": "info",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "notice",
+      "summary": "",
+      "title": "Alertfold Testing"
+    }
+  ],
+  "2-certificate.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "Shop",
+      "severity": "warning",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "notice",
+      "summary": "",
+      "title": "Shop: self-signed certificate shop.example.com will expire in 13 days"
+    }
+  ],
+  "3-shop-down.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "group": "Public",
+        "team": "shop"
+      },
+      "links": [
+        {
+          "title": "Page",
+          "url": "https://shop.example.com"
+        }
+      ],
+      "nature": "outage",
+      "service": "Shop",
+      "severity": "critical",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "open",
+      "summary": "What everybody sees\nRequest failed with status code 503",
+      "title": "Shop is down"
+    }
+  ],
+  "4-database-down.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "outage",
+      "service": "PostgreSQL of db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "open",
+      "summary": "Connection failed",
+      "title": "PostgreSQL of db-1 is down"
+    }
+  ],
+  "5-shop-up.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "group": "Public",
+        "team": "shop"
+      },
+      "links": [
+        {
+          "title": "Page",
+          "url": "https://shop.example.com"
+        }
+      ],
+      "nature": "outage",
+      "service": "Shop",
+      "severity": "critical",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "resolved",
+      "summary": "What everybody sees\nRequest failed with status code 503",
+      "title": "Shop is down"
+    }
+  ],
+  "6-database-up.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "outage",
+      "service": "PostgreSQL of db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "resolved",
+      "summary": "Connection failed",
+      "title": "PostgreSQL of db-1 is down"
+    }
+  ],
+  "7-backup-quiet.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "Backup of db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "open",
+      "summary": "No heartbeat in the time window",
+      "title": "Backup of db-1 is down"
+    }
+  ],
+  "8-backup-done.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "Backup of db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "uptimekuma",
+      "status": "resolved",
+      "summary": "No heartbeat in the time window",
+      "title": "Backup of db-1 is down"
+    }
+  ]
+}

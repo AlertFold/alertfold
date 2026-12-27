@@ -20,6 +20,7 @@ const KINDS: Record<SourceKind, string> = {
   fail2ban: 'fail2ban',
   beszel: 'Beszel',
   healthchecks: 'Healthchecks',
+  uptimekuma: 'Uptime Kuma',
   jobs: 'Jobs that report',
   github: 'GitHub',
 }
