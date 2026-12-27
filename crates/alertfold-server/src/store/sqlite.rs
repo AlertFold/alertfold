@@ -284,7 +284,7 @@ impl Store for Sqlite {
         refs: Vec<String>,
     ) -> Result<()> {
         let (destination, pending) = (destination.to_owned(), pending.clone());
-        self.run(move |t| told(t, &destination, &pending, &refs))
+        self.run(move |t| told(t, &destination, &pending, &refs, None))
             .await
     }
 
@@ -298,7 +298,7 @@ impl Store for Sqlite {
         let destination = destination.to_owned();
         self.run(move |t| {
             for member in &group.members {
-                told(t, &destination, member, &[])?;
+                told(t, &destination, member, &[], Some(group.id))?;
             }
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
@@ -774,10 +774,11 @@ impl Place<'_> {
         record(t, id, kind, self.now, author)
     }
 
-    /// Whoever was not told of it because of a silence does not hear of its end.
+    /// Whoever was not told of it because of a silence does not hear of its end. One
+    /// with messages was told before, and `told` brings back one that was on its way.
     fn ended(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
         t.execute(
-            "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND EXISTS (
+            "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND refs = '[]' AND EXISTS (
                  SELECT 1 FROM incidents i JOIN silences s ON s.source = i.source AND s.key = i.key
                  WHERE i.id = ?1
                    AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity))",
@@ -955,19 +956,33 @@ fn group(t: &Transaction<'_>, id: i64) -> Result<PendingGroup> {
     )?)
 }
 
-fn told(t: &Transaction<'_>, destination: &str, pending: &Pending, refs: &[String]) -> Result<()> {
+/// Writes down what a destination knows now. The delivery may be gone, if its incident
+/// was silenced and ended while the message was on its way: it is needed again, to
+/// tell the end.
+fn told(
+    t: &Transaction<'_>,
+    destination: &str,
+    pending: &Pending,
+    refs: &[String],
+    shared: Option<i64>,
+) -> Result<()> {
     let incident = &pending.incident;
     t.execute(
-        "UPDATE deliveries SET revision = ?3, status = ?4, severity = ?5, refs = ?6,
-                attempts = 0, last_error = NULL
-         WHERE incident_id = ?1 AND destination = ?2",
+        "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
+                                 next_attempt_at, shared_id)
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7 FROM incidents WHERE id = ?1
+         ON CONFLICT DO UPDATE SET
+             revision = excluded.revision, status = excluded.status,
+             severity = excluded.severity, refs = excluded.refs,
+             attempts = 0, last_error = NULL",
         params![
             incident.id,
             destination,
             pending.revision,
             incident.status.as_str(),
             incident.severity.as_str(),
-            to_json(&refs)?
+            to_json(&refs)?,
+            shared,
         ],
     )?;
     Ok(())
