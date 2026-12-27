@@ -1,7 +1,7 @@
 import { cn } from 'cn'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { Slot } from '@/lib/time'
+import { type Slot, slotOf } from '@/lib/time'
 
 export interface Series<K extends string> {
   key: K
@@ -15,19 +15,26 @@ function ceiling(most: number) {
   return Math.max(4, [1, 2, 4, 6, 8, 10].map((n) => n * size).find((n) => n >= most) ?? most)
 }
 
+const SHORT = new Intl.NumberFormat(undefined, { notation: 'compact' })
+
 /** How many of each in each slot of time, one over the other. The first is the lowest. */
 export function TimeBars<K extends string>(props: {
   slots: Slot[]
   counts: Record<K, number>[]
   series: Series<K>[]
   nothing: string
+  /** Before this nothing is known, which is not the same as nothing. */
+  since?: number
 }) {
   const { slots, counts, series } = props
   const total = (index: number) => series.reduce((sum, { key }) => sum + counts[index][key], 0)
   const top = ceiling(Math.max(...slots.map((_, index) => total(index))))
+  // From the last one, which always stays.
+  const labels = slots.flatMap((slot, index) => (slot.label ? [index] : [])).reverse()
+  const unknown = props.since ? Math.max(0, slotOf(slots, props.since)) / slots.length : 0
   const some = (index: number) => series.filter(({ key }) => counts[index][key] > 0)
   return (
-    <div className="px-4 pt-3 pb-3">
+    <div className="@container px-4 pt-3 pb-3">
       <div className="relative ml-8 h-48">
         {[top, top / 2, 0].map((value) => (
           <div
@@ -36,10 +43,18 @@ export function TimeBars<K extends string>(props: {
             style={{ bottom: `${(value / top) * 100}%` }}
           >
             <span className="absolute -left-8 w-6 -translate-y-1/2 text-right text-xs text-muted-foreground tabular-nums">
-              {value}
+              {SHORT.format(value)}
             </span>
           </div>
         ))}
+        {unknown > 0 && (
+          <p
+            className="absolute inset-y-0 left-0 grid place-items-center overflow-hidden border-r border-dashed bg-muted/50 text-center text-sm text-muted-foreground"
+            style={{ width: `${unknown * 100}%` }}
+          >
+            {unknown > 0.25 && <span className="rounded bg-card px-2 py-0.5">Not known yet</span>}
+          </p>
+        )}
         <div className="absolute inset-0 flex">
           {slots.map((slot, index) => (
             <Tooltip key={slot.start}>
@@ -61,7 +76,7 @@ export function TimeBars<K extends string>(props: {
                 {some(index).map(({ key, title, fill }) => (
                   <p key={key} className="flex items-center gap-2">
                     <span className={cn('size-2 rounded-xs', fill)} aria-hidden />
-                    {counts[index][key]} {title.toLowerCase()}
+                    {counts[index][key].toLocaleString()} {title.toLowerCase()}
                   </p>
                 ))}
               </TooltipContent>
@@ -70,10 +85,17 @@ export function TimeBars<K extends string>(props: {
         </div>
       </div>
       <div className="mt-1.5 ml-8 flex text-xs text-muted-foreground" aria-hidden>
-        {slots.map((slot) => (
+        {slots.map((slot, index) => (
           <span key={slot.start} className="relative h-4 min-w-0 flex-1">
             {slot.label && (
-              <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">
+              <span
+                className={cn(
+                  'absolute whitespace-nowrap',
+                  index === slots.length - 1 ? '-right-3' : 'left-1/2 -translate-x-1/2',
+                  // They are over each other if there is no room.
+                  labels.indexOf(index) % 2 === 1 && '@max-lg:hidden',
+                )}
+              >
                 {slot.label}
               </span>
             )}

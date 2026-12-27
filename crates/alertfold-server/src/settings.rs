@@ -41,6 +41,8 @@ pub struct Source<S = Secret> {
     /// Closes an alert that the source has not repeated for this long, if it is
     /// still sending others. Only for one that repeats what is going on.
     pub stale_after_hours: Option<u32>,
+    /// Where CrowdSec has its metrics, to know how it is doing.
+    pub metrics_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -395,6 +397,20 @@ impl<S> Settings<S> {
         let destinations = names("destination", self.destinations.iter().map(|d| &d.name))?;
 
         for source in &self.sources {
+            if let Some(url) = &source.metrics_url {
+                if source.kind != SourceKind::Crowdsec {
+                    return Err(format!(
+                        "source {:?}: only a \"crowdsec\" has `metrics_url`",
+                        source.name
+                    ));
+                }
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return Err(format!(
+                        "source {:?}: `metrics_url` has to start with http:// or https://",
+                        source.name
+                    ));
+                }
+            }
             if source.stale_after_hours == Some(0) {
                 return Err(format!(
                     "source {:?}: `stale_after_hours` is at least 1",
@@ -484,6 +500,7 @@ impl<S> Settings<S> {
                 allowed_natures: source.allowed_natures,
                 allowed_destinations: source.allowed_destinations,
                 stale_after_hours: source.stale_after_hours,
+                metrics_url: source.metrics_url,
             });
         }
         let mut destinations = Vec::new();

@@ -251,6 +251,20 @@ mod tests {
             ),
             (
                 &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = {{ env = \"X\" }}\n\
+                     metrics_url = \"http://a\"\n"
+                ),
+                "only a \"crowdsec\" has",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"crowdsec\"\ntoken = {{ env = \"X\" }}\n\
+                     metrics_url = \"crowdsec:6060\"\n"
+                ),
+                "has to start with http://",
+            ),
+            (
+                &format!(
                     "{open}{}",
                     "[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = { env = \"X\" }\n"
                         .repeat(2)

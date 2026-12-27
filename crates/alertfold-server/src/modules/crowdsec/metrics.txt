@@ -1,0 +1,65 @@
+cs_active_decisions{action="ban",origin="crowdsec",reason="crowdsecurity/ssh-bf"} 2
+cs_active_decisions{action="ban",origin="crowdsec",reason="crowdsecurity/ssh-bf_user-enum"} 2
+cs_active_decisions{action="ban",origin="crowdsec",reason="crowdsecurity/ssh-slow-bf"} 2
+cs_alerts{kind="crowdsec",reason="crowdsecurity/ssh-bf"} 2
+cs_alerts{kind="crowdsec",reason="crowdsecurity/ssh-bf_user-enum"} 2
+cs_alerts{kind="crowdsec",reason="crowdsecurity/ssh-slow-bf"} 2
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-bf"} 8
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-bf_user-enum"} 8
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-slow-bf"} 4
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-slow-bf_user-enum"} 2
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-time-based-bf"} 2
+cs_bucket_instantiation_total{name="crowdsecurity/ssh-time-based-bf_user-enum"} 2
+cs_bucket_overflowed_total{name="crowdsecurity/ssh-bf"} 6
+cs_bucket_overflowed_total{name="crowdsecurity/ssh-bf_user-enum"} 6
+cs_bucket_overflowed_total{name="crowdsecurity/ssh-slow-bf"} 2
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.001"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.002"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.005"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.01"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.015"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.02"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.03"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.04"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="0.05"} 4
+cs_bucket_pour_seconds_bucket{source="",type="",le="+Inf"} 4
+cs_bucket_pour_seconds_sum{source="",type=""} 1.7333e-05
+cs_bucket_pour_seconds_count{source="",type=""} 4
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.001"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.002"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.005"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.01"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.015"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.02"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.03"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.04"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="0.05"} 40
+cs_bucket_pour_seconds_bucket{source="/var/log/auth.log",type="file",le="+Inf"} 40
+cs_bucket_pour_seconds_sum{source="/var/log/auth.log",type="file"} 0.00217396
+cs_bucket_pour_seconds_count{source="/var/log/auth.log",type="file"} 40
+cs_bucket_poured_total{name="crowdsecurity/ssh-bf",source="/var/log/auth.log",type="file"} 40
+cs_bucket_poured_total{name="crowdsecurity/ssh-bf_user-enum",source="/var/log/auth.log",type="file"} 40
+cs_bucket_poured_total{name="crowdsecurity/ssh-slow-bf",source="/var/log/auth.log",type="file"} 40
+cs_bucket_poured_total{name="crowdsecurity/ssh-slow-bf_user-enum",source="/var/log/auth.log",type="file"} 18
+cs_bucket_poured_total{name="crowdsecurity/ssh-time-based-bf",source="/var/log/auth.log",type="file"} 40
+cs_bucket_poured_total{name="crowdsecurity/ssh-time-based-bf_user-enum",source="/var/log/auth.log",type="file"} 18
+cs_bucket_underflowed_total{name="crowdsecurity/ssh-bf"} 2
+cs_bucket_underflowed_total{name="crowdsecurity/ssh-bf_user-enum"} 2
+cs_buckets{name="crowdsecurity/ssh-bf"} 0
+cs_buckets{name="crowdsecurity/ssh-bf_user-enum"} 0
+cs_buckets{name="crowdsecurity/ssh-slow-bf"} 2
+cs_buckets{name="crowdsecurity/ssh-slow-bf_user-enum"} 2
+cs_buckets{name="crowdsecurity/ssh-time-based-bf"} 2
+cs_buckets{name="crowdsecurity/ssh-time-based-bf_user-enum"} 2
+cs_info{version="v1.8.3-8a7a1774"} 0
+cs_lapi_bouncer_requests_total{bouncer="edge-1",method="GET",route="/v1/decisions/stream"} 1
+cs_node_wl_hits_ok_total{acquis_type="syslog",name="crowdsecurity/whitelists",reason="private ipv4/ipv6 ip/ranges",source="/var/log/auth.log",stage="s02-enrich",type="file"} 12
+cs_node_wl_hits_total{acquis_type="syslog",name="crowdsecurity/public-dns-allowlist",reason="public DNS server",source="/var/log/auth.log",stage="s02-enrich",type="file"} 52
+cs_node_wl_hits_total{acquis_type="syslog",name="crowdsecurity/whitelists",reason="private ipv4/ipv6 ip/ranges",source="/var/log/auth.log",stage="s02-enrich",type="file"} 52
+cs_node_wl_hits_total{acquis_type="unknown",name="crowdsecurity/cdn-whitelist",reason="CDN provider",source="",stage="s01-whitelist",type=""} 6
+cs_node_wl_hits_total{acquis_type="unknown",name="crowdsecurity/google-special-crawlers-whitelist",reason="Google special crawlers ip range",source="",stage="s01-whitelist",type=""} 6
+cs_node_wl_hits_total{acquis_type="unknown",name="crowdsecurity/seo-bots-whitelist",reason="good bots (search engine crawlers)",source="",stage="s01-whitelist",type=""} 6
+cs_parser_hits_ko_total{acquis_type="syslog",source="/var/log/auth.log",type="file"} 1
+cs_parser_hits_ok_total{acquis_type="syslog",source="/var/log/auth.log",type="file"} 52
+cs_parser_hits_total{source="/var/log/auth.log",type="file"} 53
+process_start_time_seconds 1.7983803188e+09

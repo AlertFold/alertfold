@@ -59,6 +59,7 @@ mod tests {
             allowed_natures: None,
             allowed_destinations,
             stale_after_hours: None,
+            metrics_url: None,
         };
         let destination = |name: &str| Destination {
             name: name.to_owned(),

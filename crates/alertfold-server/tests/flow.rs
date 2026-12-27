@@ -24,6 +24,7 @@ struct Running {
     address: SocketAddr,
     telegram: MockServer,
     webhook: MockServer,
+    _crowdsec: MockServer,
     _stop: watch::Sender<bool>,
     _files: Vec<TempFile>,
 }
@@ -73,6 +74,13 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         .mount(&webhook)
         .await;
 
+    let crowdsec = MockServer::start().await;
+    let metrics = include_str!("../src/modules/crowdsec/metrics.txt");
+    Mock::given(path_regex("^/metrics$"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(metrics))
+        .mount(&crowdsec)
+        .await;
+
     let secrets = [
         ("events", EVENTS_TOKEN),
         ("gatus", GATUS_TOKEN),
@@ -104,6 +112,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         name = "shield"
         kind = "crowdsec"
         token = {{ file = '{crowdsec}' }}
+        metrics_url = "{metrics}/metrics"
         [[destinations]]
         name = "hook"
         webhook = {{ url = "{hook}" }}
@@ -117,6 +126,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         bot = file(2),
         web = file(3),
         crowdsec = file(4),
+        metrics = crowdsec.uri(),
         hook = webhook.uri(),
         api = telegram.uri(),
     ))
@@ -140,6 +150,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         address,
         telegram,
         webhook,
+        _crowdsec: crowdsec,
         _stop: stop,
         _files: files,
     }
@@ -403,6 +414,24 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
         .await;
     assert_eq!(one["attacks"].as_array().unwrap().len(), 1);
     assert_eq!(one["attacks"][0]["outcome"], "simulated");
+
+    // It is read when it starts, which may not have ended.
+    let mut health = running.read("crowdsec/health").await;
+    for _ in 0..100 {
+        if !health[0]["reading"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        health = running.read("crowdsec/health").await;
+    }
+    assert_eq!(health[0]["source"], "shield");
+    assert_eq!(health[0]["servers"][0]["name"], "edge-1");
+    let rules = health[0]["reading"]["rules"].as_array().unwrap();
+    let rule = rules.iter().find(|rule| rule["name"] == "ssh-bf").unwrap();
+    assert_eq!((&rule["alerts"], &rule["told"]), (&json!(2), &json!(2)));
+    let address = running.url("/api/v1/crowdsec/health");
+    let nobody = reqwest::get(address).await.unwrap();
+    assert_eq!(nobody.status(), 401);
 
     // The general lists can do without it.
     let count = async |path: &str| running.read(path).await.as_array().unwrap().len();

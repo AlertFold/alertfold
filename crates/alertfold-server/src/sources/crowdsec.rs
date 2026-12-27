@@ -270,7 +270,7 @@ impl Attack {
 }
 
 /// "crowdsecurity/ssh-bf" is "ssh-bf". The ones of `cscli` are a sentence.
-fn rule(scenario: &str) -> &str {
+pub fn rule(scenario: &str) -> &str {
     match scenario.split_once('/') {
         Some((_, name)) if !name.is_empty() && !scenario.contains(' ') => name,
         _ => scenario,
