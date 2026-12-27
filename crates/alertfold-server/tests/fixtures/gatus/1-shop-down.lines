@@ -1,0 +1,7 @@
+status=TRIGGERED
+probe=monitor-1
+group=Public
+name=Shop
+url=http://shop.example.com/health
+description=Nobody can buy
+errors=Get \"http://shop.example.com/health\": dial tcp 10.20.0.21:80: connect: connection refused

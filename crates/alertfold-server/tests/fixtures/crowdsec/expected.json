@@ -1,0 +1,55 @@
+{
+  "1-ssh.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "ip": "198.51.100.23",
+        "scenario": "crowdsecurity/ssh-bf",
+        "target_user": "root"
+      },
+      "links": [
+        {
+          "title": "CrowdSec",
+          "url": "https://app.crowdsec.net/cti/198.51.100.23"
+        }
+      ],
+      "nature": "security",
+      "service": "ssh",
+      "severity": "info",
+      "silenced": null,
+      "source": "crowdsec",
+      "status": "notice",
+      "summary": "Events: 6\nDuration: 4h\ntarget_user: root",
+      "title": "198.51.100.23 was banned: ssh-bf"
+    }
+  ],
+  "2-web.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "ip": "198.51.100.40",
+        "method": "GET",
+        "scenario": "crowdsecurity/http-sensitive-files",
+        "status": "404",
+        "target_uri": "/.env, /.git/config, /backup.sql, /.aws/credentials, /db.sql",
+        "user_agent": "Mozilla/5.0"
+      },
+      "links": [
+        {
+          "title": "CrowdSec",
+          "url": "https://app.crowdsec.net/cti/198.51.100.40"
+        }
+      ],
+      "nature": "security",
+      "service": "shop.example.com",
+      "severity": "info",
+      "silenced": null,
+      "source": "crowdsec",
+      "status": "notice",
+      "summary": "Events: 5\nDuration: 4h\nmethod: GET\nstatus: 404\ntarget_uri: /.env, /.git/config, /backup.sql, /.aws/credentials, /db.sql\nuser_agent: Mozilla/5.0",
+      "title": "198.51.100.40 was banned: http-sensitive-files"
+    }
+  ]
+}

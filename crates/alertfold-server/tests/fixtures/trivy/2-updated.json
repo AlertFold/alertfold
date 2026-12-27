@@ -1,0 +1,214 @@
+{
+  "current": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ReportID": "01a2b7aa-1687-7750-b342-e4c4c75ad308",
+    "CreatedAt": "2026-12-27T13:21:47.143482004Z",
+    "ArtifactID": "sha256:f0581dff88493e6dfe7d3cd8ae8f8bfc10586e30f57094d239fd52d9a1918285",
+    "ArtifactName": "registry.example.com/acme/shop:2.5.0",
+    "ArtifactType": "container_image",
+    "Metadata": {
+      "Size": 8749568,
+      "OS": {
+        "Family": "alpine",
+        "Name": "3.25.1"
+      },
+      "ImageID": "sha256:ed10c2f72b2bd8180941d2de2414f2358410d0132ccc21863a8ea10989e0fe67",
+      "DiffIDs": [
+        "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+      ],
+      "RepoTags": [
+        "registry.example.com/acme/shop:2.5.0"
+      ],
+      "RepoDigests": [
+        "registry.example.com/acme/shop@sha256:ed1605754cde128382c1939780a002a159a93039729b159533ebd64177cdaa91"
+      ],
+      "Reference": "registry.example.com/acme/shop:2.5.0",
+      "ImageConfig": {
+        "architecture": "amd64",
+        "created": "2026-12-16T01:13:48.182679512Z",
+        "history": [
+          {
+            "created": "2026-12-16T01:13:48.182679512Z",
+            "created_by": "ADD alpine-minirootfs-3.25.1-x86_64.tar.gz / # buildkit",
+            "comment": "buildkit.dockerfile.v0"
+          },
+          {
+            "created": "2026-12-16T01:13:48.182679512Z",
+            "created_by": "CMD [\"/bin/sh\"]",
+            "comment": "buildkit.dockerfile.v0",
+            "empty_layer": true
+          },
+          {
+            "created": "2026-12-16T01:13:48.182679512Z",
+            "created_by": "LABEL org.opencontainers.image.title=shop org.opencontainers.image.version=2.5.0",
+            "comment": "buildkit.dockerfile.v0",
+            "empty_layer": true
+          }
+        ],
+        "os": "linux",
+        "rootfs": {
+          "type": "layers",
+          "diff_ids": [
+            "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+          ]
+        },
+        "config": {
+          "Cmd": [
+            "/bin/sh"
+          ],
+          "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          ],
+          "Labels": {
+            "org.opencontainers.image.title": "shop",
+            "org.opencontainers.image.version": "2.5.0"
+          },
+          "WorkingDir": "/"
+        }
+      },
+      "Layers": [
+        {
+          "Size": 8749568,
+          "Digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+          "DiffID": "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+        }
+      ]
+    },
+    "Results": [
+      {
+        "Target": "registry.example.com/acme/shop:2.5.0 (alpine 3.25.1)",
+        "Class": "os-pkgs",
+        "Type": "alpine",
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2026-124747",
+            "PkgID": "busybox@1.38.0-r9",
+            "PkgName": "busybox",
+            "PkgIdentifier": {
+              "PURL": "pkg:apk/alpine/busybox@1.38.0-r9?arch=x86_64&distro=3.25.1",
+              "UID": "4192c7a8c91e27a8"
+            },
+            "InstalledVersion": "1.38.0-r9",
+            "FixedVersion": "1.38.0-r12",
+            "Status": "fixed",
+            "Layer": {
+              "Digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+              "DiffID": "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+            },
+            "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124747",
+            "DataSource": {
+              "ID": "alpine",
+              "Name": "Alpine Secdb",
+              "URL": "https://secdb.alpinelinux.org/"
+            },
+            "Fingerprint": "sha256:3438c39511f04bfba9d9882cde7bbb98f678ce796f94a2c24d7ebeddc3acbe14",
+            "Title": "busybox: Heap buffer overflow in wget FTP resume when the resume offset exceeds the reported file size",
+            "Description": "A flaw was found in BusyBox. When resuming a download over File Transfer Protocol (FTP), the wget utility fails to verify that the resume offset does not exceed the file size reported by the server, resulting in an integer calculation error. A malicious FTP server or an on-path network attacker can exploit this issue by returning crafted file size metadata, triggering a heap-based buffer overflow with attacker-controlled data. Successful exploitation may allow an attacker to execute arbitrary code or crash the application, resulting in a denial of service (DoS).",
+            "Severity": "HIGH",
+            "CweIDs": [
+              "CWE-787"
+            ],
+            "VendorSeverity": {
+              "redhat": 3,
+              "ubuntu": 2
+            },
+            "CVSS": {
+              "redhat": {
+                "V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H",
+                "V3Score": 7.5
+              }
+            },
+            "PublishedDate": "2026-11-10T13:18:22.343Z",
+            "LastModifiedDate": "2026-11-14T03:17:23.86Z"
+          },
+          {
+            "VulnerabilityID": "CVE-2026-124747",
+            "PkgID": "busybox-binsh@1.38.0-r9",
+            "PkgName": "busybox-binsh",
+            "PkgIdentifier": {
+              "PURL": "pkg:apk/alpine/busybox-binsh@1.38.0-r9?arch=x86_64&distro=3.25.1",
+              "UID": "48629a8347323c3e"
+            },
+            "InstalledVersion": "1.38.0-r9",
+            "FixedVersion": "1.38.0-r12",
+            "Status": "fixed",
+            "Layer": {
+              "Digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+              "DiffID": "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+            },
+            "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124747",
+            "DataSource": {
+              "ID": "alpine",
+              "Name": "Alpine Secdb",
+              "URL": "https://secdb.alpinelinux.org/"
+            },
+            "Fingerprint": "sha256:adad767825b2dc538e167358a94360ceeacbf327c113919aa9c6ca15e190da3d",
+            "Title": "busybox: Heap buffer overflow in wget FTP resume when the resume offset exceeds the reported file size",
+            "Description": "A flaw was found in BusyBox. When resuming a download over File Transfer Protocol (FTP), the wget utility fails to verify that the resume offset does not exceed the file size reported by the server, resulting in an integer calculation error. A malicious FTP server or an on-path network attacker can exploit this issue by returning crafted file size metadata, triggering a heap-based buffer overflow with attacker-controlled data. Successful exploitation may allow an attacker to execute arbitrary code or crash the application, resulting in a denial of service (DoS).",
+            "Severity": "HIGH",
+            "CweIDs": [
+              "CWE-787"
+            ],
+            "VendorSeverity": {
+              "redhat": 3,
+              "ubuntu": 2
+            },
+            "CVSS": {
+              "redhat": {
+                "V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H",
+                "V3Score": 7.5
+              }
+            },
+            "PublishedDate": "2026-11-10T13:18:22.343Z",
+            "LastModifiedDate": "2026-11-14T03:17:23.86Z"
+          },
+          {
+            "VulnerabilityID": "CVE-2026-124747",
+            "PkgID": "ssl_client@1.38.0-r9",
+            "PkgName": "ssl_client",
+            "PkgIdentifier": {
+              "PURL": "pkg:apk/alpine/ssl_client@1.38.0-r9?arch=x86_64&distro=3.25.1",
+              "UID": "ec82c431ba667847"
+            },
+            "InstalledVersion": "1.38.0-r9",
+            "FixedVersion": "1.38.0-r12",
+            "Status": "fixed",
+            "Layer": {
+              "Digest": "sha256:da0a1c98e295b19bf90c5840431e659b00b7b814a34fb0f154b38040131cf2a1",
+              "DiffID": "sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3"
+            },
+            "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-124747",
+            "DataSource": {
+              "ID": "alpine",
+              "Name": "Alpine Secdb",
+              "URL": "https://secdb.alpinelinux.org/"
+            },
+            "Fingerprint": "sha256:9a8e95d8c13cd7765af3ead46f1f75228f05a117d43907bf5a2fbd9fc959ad8c",
+            "Title": "busybox: Heap buffer overflow in wget FTP resume when the resume offset exceeds the reported file size",
+            "Description": "A flaw was found in BusyBox. When resuming a download over File Transfer Protocol (FTP), the wget utility fails to verify that the resume offset does not exceed the file size reported by the server, resulting in an integer calculation error. A malicious FTP server or an on-path network attacker can exploit this issue by returning crafted file size metadata, triggering a heap-based buffer overflow with attacker-controlled data. Successful exploitation may allow an attacker to execute arbitrary code or crash the application, resulting in a denial of service (DoS).",
+            "Severity": "HIGH",
+            "CweIDs": [
+              "CWE-787"
+            ],
+            "VendorSeverity": {
+              "redhat": 3,
+              "ubuntu": 2
+            },
+            "CVSS": {
+              "redhat": {
+                "V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H",
+                "V3Score": 7.5
+              }
+            },
+            "PublishedDate": "2026-11-10T13:18:22.343Z",
+            "LastModifiedDate": "2026-11-14T03:17:23.86Z"
+          }
+        ]
+      }
+    ]
+  },
+  "update": null
+}

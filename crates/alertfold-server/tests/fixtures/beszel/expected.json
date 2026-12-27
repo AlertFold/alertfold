@@ -1,0 +1,115 @@
+{
+  "1-test-button.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "Beszel",
+          "url": "https://beszel.example.com"
+        }
+      ],
+      "nature": "task",
+      "service": null,
+      "severity": "info",
+      "silenced": null,
+      "source": "beszel",
+      "status": "notice",
+      "summary": "This is a notification from Beszel.",
+      "title": "Test Alert"
+    }
+  ],
+  "2-memory-high.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "system": "db-1"
+      },
+      "links": [
+        {
+          "title": "Beszel",
+          "url": "https://beszel.example.com/system/h8c94woh5bae5r3"
+        }
+      ],
+      "nature": "degradation",
+      "service": "db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "beszel",
+      "status": "open",
+      "summary": "Memory averaged 57.00% for the previous 1 minute.",
+      "title": "db-1 memory above threshold"
+    }
+  ],
+  "3-memory-normal.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "system": "db-1"
+      },
+      "links": [
+        {
+          "title": "Beszel",
+          "url": "https://beszel.example.com/system/h8c94woh5bae5r3"
+        }
+      ],
+      "nature": "degradation",
+      "service": "db-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "beszel",
+      "status": "resolved",
+      "summary": "Memory averaged 57.00% for the previous 1 minute.",
+      "title": "db-1 memory above threshold"
+    }
+  ],
+  "4-system-down.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "system": "db-1"
+      },
+      "links": [
+        {
+          "title": "Beszel",
+          "url": "https://beszel.example.com/system/h8c94woh5bae5r3"
+        }
+      ],
+      "nature": "outage",
+      "service": "db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "beszel",
+      "status": "open",
+      "summary": "",
+      "title": "Connection to db-1 is down"
+    }
+  ],
+  "5-system-up.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "system": "db-1"
+      },
+      "links": [
+        {
+          "title": "Beszel",
+          "url": "https://beszel.example.com/system/h8c94woh5bae5r3"
+        }
+      ],
+      "nature": "outage",
+      "service": "db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "beszel",
+      "status": "resolved",
+      "summary": "",
+      "title": "Connection to db-1 is down"
+    }
+  ]
+}

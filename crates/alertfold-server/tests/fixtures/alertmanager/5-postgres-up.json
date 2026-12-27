@@ -1,0 +1,46 @@
+{
+  "receiver": "alertfold",
+  "status": "resolved",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "PostgresDown",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "postgres",
+        "service": "postgres",
+        "severity": "critical"
+      },
+      "annotations": {
+        "runbook_url": "https://wiki.example.com/runbooks/PostgresDown",
+        "summary": "PostgreSQL does not answer on db-1"
+      },
+      "startsAt": "2026-12-27T13:17:39Z",
+      "endsAt": "2026-12-27T13:18:46Z",
+      "generatorURL": "https://prometheus.example.com/graph?g0.expr=pg_up+%3D%3D+0&g0.tab=1",
+      "fingerprint": "00f05d5d079f155a"
+    }
+  ],
+  "notification_reason": "all alerts resolved",
+  "groupLabels": {
+    "alertname": "PostgresDown"
+  },
+  "commonLabels": {
+    "alertname": "PostgresDown",
+    "cluster": "acme",
+    "instance": "db-1",
+    "job": "postgres",
+    "service": "postgres",
+    "severity": "critical"
+  },
+  "commonAnnotations": {
+    "runbook_url": "https://wiki.example.com/runbooks/PostgresDown",
+    "summary": "PostgreSQL does not answer on db-1"
+  },
+  "routeLabels": {},
+  "externalURL": "https://alertmanager.example.com",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"PostgresDown\"}",
+  "truncatedAlerts": 0
+}

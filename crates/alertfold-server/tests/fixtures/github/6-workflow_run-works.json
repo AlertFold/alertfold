@@ -1,0 +1,104 @@
+{
+  "action": "completed",
+  "repository": {
+    "id": 1001,
+    "name": "shop",
+    "full_name": "acme/shop",
+    "private": true,
+    "owner": {
+      "login": "acme"
+    },
+    "html_url": "https://github.com/acme/shop",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "mira",
+    "type": "User"
+  },
+  "workflow": {
+    "badge_url": "https://github.com/acme/shop/workflows/test/badge.svg",
+    "created_at": "2020-10-02T12:42:30.000Z",
+    "html_url": "https://github.com/acme/shop/blob/master/.github/workflows/test.yml",
+    "id": 16340987,
+    "name": "Release",
+    "node_id": "MDg6V29ya2Zsb3cyODIzNTI1",
+    "path": ".github/workflows/release.yml",
+    "state": "active",
+    "updated_at": "2020-10-03T19:24:48.000Z",
+    "url": "https://api.github.com/repos/acme/shop/actions/workflows/2823525"
+  },
+  "workflow_run": {
+    "name": "Release",
+    "artifacts_url": "https://api.github.com/repos/acme/shop/actions/runs/289782451/artifacts",
+    "cancel_url": "https://api.github.com/repos/acme/shop/actions/runs/289782451/cancel",
+    "check_suite_url": "https://api.github.com/repos/acme/shop/check-suites/1291536064",
+    "check_suite_id": 1291536064,
+    "check_suite_node_id": "MDg6V29ya2Zsb3cyODIzNTI1",
+    "conclusion": "success",
+    "created_at": "2020-10-05T16:33:24Z",
+    "event": "push",
+    "head_branch": "main",
+    "head_commit": {
+      "author": {
+        "name": "Mira",
+        "email": "mira@example.com"
+      },
+      "committer": {
+        "name": "Mira",
+        "email": "mira@example.com"
+      },
+      "id": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+      "message": "Show the stock in the cart",
+      "timestamp": "2020-10-05T16:32:07Z",
+      "tree_id": "c30f6c3377009c4c91c85d1f15deb6f2b7c2eb37"
+    },
+    "head_repository": {
+      "id": 1001,
+      "name": "shop",
+      "full_name": "acme/shop",
+      "private": true,
+      "owner": {
+        "login": "acme"
+      },
+      "html_url": "https://github.com/acme/shop",
+      "default_branch": "main"
+    },
+    "head_sha": "3484a3fb816e0859fd6e1cea078d76385ff50625",
+    "path": ".github/workflows/test.yml",
+    "html_url": "https://github.com/acme/shop/actions/runs/289782451",
+    "id": 289782451,
+    "jobs_url": "https://api.github.com/repos/acme/shop/actions/runs/289782451/jobs",
+    "logs_url": "https://api.github.com/repos/acme/shop/actions/runs/289782451/logs",
+    "node_id": "MDExOldvcmtmbG93UnVuMjg5NzgyNDUx",
+    "pull_requests": [],
+    "repository": {
+      "id": 1001,
+      "name": "shop",
+      "full_name": "acme/shop",
+      "private": true,
+      "owner": {
+        "login": "acme"
+      },
+      "html_url": "https://github.com/acme/shop",
+      "default_branch": "main"
+    },
+    "rerun_url": "https://api.github.com/repos/acme/shop/actions/runs/289782451/rerun",
+    "run_number": 163,
+    "run_attempt": 1,
+    "run_started_at": "2020-10-05T16:33:49Z",
+    "previous_attempt_url": null,
+    "status": "completed",
+    "updated_at": "2020-10-05T16:33:49Z",
+    "url": "https://api.github.com/repos/acme/shop/actions/runs/289782451",
+    "workflow_id": 16340987,
+    "workflow_url": "https://api.github.com/repos/acme/shop/actions/workflows/2823525",
+    "actor": {
+      "login": "mira",
+      "type": "User"
+    },
+    "triggering_actor": {
+      "login": "mira",
+      "type": "User"
+    }
+  }
+}

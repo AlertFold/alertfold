@@ -1,0 +1,42 @@
+{
+  "1-new-version.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "digest": "sha256:ed1605754cde128382c1939780a002a159a93039729b159533ebd64177cdaa91",
+        "host": "monitor-1",
+        "platform": "linux/amd64"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "registry.example.com/acme/shop:2.5.0",
+      "severity": "info",
+      "silenced": null,
+      "source": "diun",
+      "status": "notice",
+      "summary": "",
+      "title": "acme/shop 2.5.0 is available"
+    }
+  ],
+  "2-rebuilt.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "digest": "sha256:5f36401656060d5a2a86c73bb8e784ebada5c4832e8b9cc4664c24a27030408f",
+        "host": "monitor-1",
+        "platform": "linux/amd64"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "registry.example.com/acme/shop:2.4.1",
+      "severity": "info",
+      "silenced": null,
+      "source": "diun",
+      "status": "notice",
+      "summary": "The same version, often with security fixes. Deploy it again to get them.",
+      "title": "acme/shop 2.4.1 was rebuilt"
+    }
+  ]
+}

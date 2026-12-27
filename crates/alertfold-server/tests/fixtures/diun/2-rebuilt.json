@@ -1,0 +1,13 @@
+{
+  "diun_version": "v4.34.0",
+  "hostname": "monitor-1",
+  "status": "update",
+  "provider": "file",
+  "image": "registry.example.com/acme/shop:2.4.1",
+  "hub_link": "",
+  "mime_type": "application/vnd.docker.distribution.manifest.v2+json",
+  "digest": "sha256:5f36401656060d5a2a86c73bb8e784ebada5c4832e8b9cc4664c24a27030408f",
+  "created": "2025-02-14T03:03:06Z",
+  "platform": "linux/amd64",
+  "metadata": null
+}

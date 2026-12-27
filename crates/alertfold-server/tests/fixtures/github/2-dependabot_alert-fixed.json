@@ -1,0 +1,94 @@
+{
+  "action": "fixed",
+  "alert": {
+    "number": 20,
+    "state": "fixed",
+    "dependency": {
+      "package": {
+        "ecosystem": "npm",
+        "name": "semver"
+      },
+      "manifest_path": "package-lock.json",
+      "scope": "runtime"
+    },
+    "security_advisory": {
+      "ghsa_id": "GHSA-c2qf-rxjj-qqgw",
+      "cve_id": "CVE-2022-25883",
+      "summary": "semver vulnerable to Regular Expression Denial of Service",
+      "description": "Versions of the package semver before 7.5.2 are vulnerable to Regular Expression Denial of Service (ReDoS) via the function new Range, when untrusted user data is provided as a range.\n\n\n",
+      "severity": "medium",
+      "identifiers": [
+        {
+          "value": "GHSA-c2qf-rxjj-qqgw",
+          "type": "GHSA"
+        },
+        {
+          "value": "CVE-2022-25883",
+          "type": "CVE"
+        }
+      ],
+      "published_at": "2023-06-21T06:30:28Z",
+      "updated_at": "2023-06-22T16:52:56Z",
+      "withdrawn_at": null,
+      "vulnerabilities": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "semver"
+          },
+          "severity": "medium",
+          "vulnerable_version_range": "< 7.5.2",
+          "first_patched_version": {
+            "identifier": "7.5.2"
+          }
+        }
+      ],
+      "cvss": {
+        "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        "score": 5.3
+      },
+      "cwes": [
+        {
+          "cwe_id": "CWE-1333",
+          "name": "Inefficient Regular Expression Complexity"
+        }
+      ]
+    },
+    "security_vulnerability": {
+      "package": {
+        "ecosystem": "npm",
+        "name": "semver"
+      },
+      "severity": "medium",
+      "vulnerable_version_range": "< 7.5.2",
+      "first_patched_version": {
+        "identifier": "7.5.2"
+      }
+    },
+    "url": "https://api.github.com/repos/acme/shop/dependabot/alerts/20",
+    "html_url": "https://github.com/acme/shop/security/dependabot/20",
+    "created_at": "2023-06-24T13:57:12Z",
+    "updated_at": "2023-06-24T13:57:12Z",
+    "dismissed_at": null,
+    "dismissed_by": null,
+    "dismissed_reason": null,
+    "dismissed_comment": null,
+    "fixed_at": "2026-12-27T13:00:00Z",
+    "auto_dismissed_at": null
+  },
+  "repository": {
+    "id": 1001,
+    "name": "shop",
+    "full_name": "acme/shop",
+    "private": true,
+    "owner": {
+      "login": "acme"
+    },
+    "html_url": "https://github.com/acme/shop",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "mira",
+    "type": "User"
+  }
+}
