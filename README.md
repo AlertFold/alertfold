@@ -95,7 +95,7 @@ builds it, tests it and scans it with [Trivy](https://trivy.dev).
 | [Message templates](docs/templates.md) | Customize the Telegram messages |
 | [Web interface](docs/web-interface.md) | Dashboard, filters, links to alerts and the playground |
 | [Deployment](docs/deployment.md) | Protect the web interface and monitor Alertfold itself |
-| [Example configuration](alertfold.example.toml) | Every setting, with comments |
+| [Example configuration](alertfold.example.toml) | The main settings, with comments |
 
 ## AI agents
 
