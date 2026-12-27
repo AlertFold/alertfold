@@ -18,7 +18,7 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-exceptions = [{ crate = "alertfold-server", allow = ["AGPL-3.0-only"] }]
+exceptions = [{ crate = "alertfold", allow = ["AGPL-3.0-only"] }]
 unused-allowed-license = "allow"
 
 [bans]

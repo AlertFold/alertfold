@@ -1,5 +1,5 @@
 // Made from the Rust types. To make it again:
-// UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages
+// UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages
 
 export type Nature = "outage" | "degradation" | "security" | "vulnerability" | "update" | "task";
 

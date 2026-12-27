@@ -1,13 +1,16 @@
 [package]
-name = "alertfold-server"
+name = "alertfold"
 description = "Collects alerts from every tool and sends each one to the right place"
 license = "AGPL-3.0-only"
+readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
-
-[lib]
-name = "alertfold"
+repository.workspace = true
+homepage.workspace = true
+keywords = ["alerts", "monitoring", "notifications", "self-hosted", "telegram"]
+categories = ["command-line-utilities"]
+# The pages are not in Git, so what goes to crates.io is said here.
+include = ["LICENSE", "build.rs", "pages/", "src/", "templates/"]
 
 [[bin]]
 name = "alertfold"

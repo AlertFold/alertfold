@@ -15,13 +15,13 @@ cd web && bun install
 bun run lint && bun run test && bun run build
 ```
 
-The pages are in `web`, and `bun run build` leaves them in `web/dist`, from where
-`cargo build --release` puts them in the binary. A debug build reads them from
-there each time. To change them, run Alertfold and, in `web`,
-`ALERTFOLD_URL=http://127.0.0.1:8080 bun run dev`.
+The pages are in `web`, and `bun run build` leaves them in
+`crates/alertfold-server/pages`, from where `cargo build --release` puts them in the
+binary. A debug build reads them from there each time. To change them, run Alertfold
+and, in `web`, `ALERTFOLD_URL=http://127.0.0.1:8080 bun run dev`.
 
 Their types are made from the Rust ones. After changing what `api.rs` answers:
-`UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages`.
+`UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages`.
 
 - `crates/alertfold-sdk` (Apache-2.0) is the event format and the client. It
   never depends on the server, or on anything copyleft.
@@ -60,7 +60,7 @@ servers:
 with messages in the order in which they are sent. The test sends them to a
 server, and `expected.json` has the alerts that each one starts, changes or ends.
 After adding or changing one, make it again and read what changed:
-`UPDATE_FIXTURES=1 cargo test -p alertfold-server --test sources`.
+`UPDATE_FIXTURES=1 cargo test -p alertfold --test sources`.
 
 A new source needs some, from the real program and with the names above. These
 come from Alertmanager 0.35.1, Beszel 0.21.2, CrowdSec 1.8.3, Diun 4.34.0,

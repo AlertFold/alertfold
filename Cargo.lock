@@ -12,20 +12,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "alertfold-sdk"
-version = "0.0.1"
-dependencies = [
- "reqwest",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "ts-rs",
- "wiremock",
-]
-
-[[package]]
-name = "alertfold-server"
+name = "alertfold"
 version = "0.0.1"
 dependencies = [
  "alertfold-sdk",
@@ -51,6 +38,19 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "ts-rs",
+ "wiremock",
+]
+
+[[package]]
+name = "alertfold-sdk"
+version = "0.0.1"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
  "ts-rs",
  "wiremock",
 ]

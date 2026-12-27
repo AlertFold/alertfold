@@ -630,10 +630,12 @@ async fn a_token_only_does_what_it_may() {
 
 #[tokio::test]
 async fn github_signs_instead_of_sending_a_token() {
-    // Cargo sets it for the tests.
-    let source = "[[sources]]\nname = \"code\"\nkind = \"github\"\n\
-                  token = { env = \"CARGO_PKG_NAME\" }";
-    let running = start_with("github", 200, source).await;
+    let token = TempFile::new("github-code", "alertfold-server");
+    let source = format!(
+        "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
+        token.0.display()
+    );
+    let running = start_with("github", 200, &source).await;
     let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
     let send = async |signature: &str, body: String| {
         let request = reqwest::Client::new()
