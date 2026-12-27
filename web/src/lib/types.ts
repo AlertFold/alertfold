@@ -71,7 +71,7 @@ export type Tally = { status: Status, nature: Nature, severity: Severity, source
 
 export type Links = { you: string, group: string, };
 
-export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "github";
+export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "github";
 
 export type SourceState = { name: string, last_event_at: string | null, 
 /**
@@ -85,7 +85,17 @@ export type DestinationState = { name: string, waiting: number, error: string | 
  */
 links: Links | null, };
 
-export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, };
+export type Place = { 
+/**
+ * What people call it, such as "Lisbon".
+ */
+name: string, latitude: number, longitude: number, servers: Array<string>, };
+
+export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, 
+/**
+ * Where the servers are, as in the configuration.
+ */
+places: Array<Place>, };
 
 export type Act = { "action": "acknowledge" } | { "action": "release" } | { "action": "silence", 
 /**

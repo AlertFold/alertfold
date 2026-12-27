@@ -1,8 +1,10 @@
+import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
 import { countryName, readAttackFilter } from '../src/lib/crowdsec'
+import { pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
 import { counted, modulesOf } from '../src/lib/modules'
-import { around, byNature, fold, loudest, median, perDay } from '../src/lib/spans'
+import { byNature, lasting, loudest, median, moments, perDay, problems, recap } from '../src/lib/spans'
 import { DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import type { Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
@@ -52,28 +54,76 @@ describe('the filter', () => {
   })
 })
 
-describe('the lanes', () => {
+describe('the timeline', () => {
   const [from, to] = [T0, T0 + DAY]
-  test('fold what goes on at once, with the worst on top', () => {
-    const spans = [
-      span(-5, 2),
-      span(1, 4),
-      span(10, null),
-      span(3, 5, { severity: 'critical' }),
-      span(-9, -8),
-    ]
-    expect(fold(spans, from, to)).toEqual([
-      { start: from, end: from + 4 * HOUR, severity: 'warning' },
-      { start: from + 10 * HOUR, end: to, severity: 'warning' },
-      { start: from + 3 * HOUR, end: from + 5 * HOUR, severity: 'critical' },
+  test('one row for each problem, the worst first and what never changed last', () => {
+    const rows = problems(
+      [
+        span(-50, null, { title: 'Old', severity: 'critical' }),
+        span(5, 6, { title: 'Disk', nature: 'degradation' }),
+        span(1, 2, { title: 'Disk', nature: 'degradation' }),
+        span(3, 4, { title: 'Disk', nature: 'degradation', service: 'db' }),
+        span(20, null, { title: 'Slow' }),
+        span(8, 9, { title: 'Down', severity: 'critical' }),
+        span(8, null, { title: 'New version', status: 'notice' }),
+      ],
+      from,
+      to,
+    )
+    expect(rows.map((row) => [row.title, row.service, row.spans.length, row.open])).toEqual([
+      ['Down', null, 1, false],
+      ['Slow', null, 1, true],
+      ['Disk', null, 2, false],
+      ['Disk', 'db', 1, false],
+      ['Old', null, 1, true],
+    ])
+    expect(rows[2].spans[0].start).toBe(at(1))
+    expect(rows[2].lasted).toBe(2 * HOUR)
+  })
+  test('what overlaps lasts once', () => {
+    expect(lasting([span(4, 5), span(1, 3), span(2, 4.5), span(23, null)], to)).toBe(5 * HOUR)
+    expect(lasting([span(-3, 2)], to, from)).toBe(2 * HOUR)
+  })
+  test('notices that are close are together', () => {
+    const found = moments([span(9, null), span(1, null), span(1.5, null, { severity: 'critical' })], HOUR)
+    expect(found.map((moment) => [moment.spans.length, moment.severity])).toEqual([
+      [2, 'critical'],
+      [1, 'warning'],
     ])
   })
-  test('a notice is a moment', () => {
-    const notice = span(6, null, { status: 'notice' })
-    expect(fold([notice], from, to)[0].end).toBe(from + 6 * HOUR)
-    expect(around([notice], from + 7 * HOUR, HOUR, to)).toHaveLength(1)
-    expect(around([notice], from + 8 * HOUR, HOUR, to)).toHaveLength(0)
+  test('the recap is about what changed', () => {
+    const ended = [span(-2, 1), span(3, 4), span(2, null, { status: 'notice' })]
+    expect(recap(ended, from, to)).toEqual({
+      quietSince: T0 + 4 * HOUR,
+      natures: [{ nature: 'outage', count: 2, lasted: 2 * HOUR }],
+    })
+    const old = span(-9, null)
+    expect(recap([old], from, to)).toEqual({ quietSince: undefined, natures: [] })
+    expect(recap([], from, to).quietSince).toBeUndefined()
   })
+})
+
+test('a place is where the map was drawn', () => {
+  const { scale, x, y } = world.projection
+  const drawn = geoEqualEarth().scale(scale).translate([x, y])
+  for (const [latitude, longitude] of [[38.72, -9.14], [-33.9, 151.2], [0, 0], [40.7, -74]]) {
+    const [atX, atY] = drawn([longitude, latitude])!
+    const found = project(latitude, longitude)
+    expect(found.x).toBeCloseTo(atX, 3)
+    expect(found.y).toBeCloseTo(atY, 3)
+  }
+})
+
+test('places that are too close share a pin', () => {
+  const place = (name: string, latitude: number, longitude: number) => ({ name, latitude, longitude, servers: ['a'] })
+  const found = pins(
+    [place('Lisbon', 38.72, -9.14), place('Tokyo', 35.68, 139.69), place('Porto', 41.15, -8.61)],
+    10,
+  )
+  expect(found.map(({ places }) => places.map(({ name }) => name))).toEqual([
+    ['Lisbon', 'Porto'],
+    ['Tokyo'],
+  ])
 })
 
 describe('the trends', () => {

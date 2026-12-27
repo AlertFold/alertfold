@@ -19,6 +19,7 @@ const KINDS: Record<SourceKind, string> = {
   crowdsec: 'CrowdSec',
   fail2ban: 'fail2ban',
   beszel: 'Beszel',
+  healthchecks: 'Healthchecks',
   github: 'GitHub',
 }
 const LINK = 'underline underline-offset-4'
@@ -39,7 +40,7 @@ function ConfigArea(props: { page: 'destinations' | 'sources'; children: (data: 
             Sources
           </Link>
           <a href="/playground" className={tab(false).className}>
-            Messages
+            Playground
           </a>
         </>
       }

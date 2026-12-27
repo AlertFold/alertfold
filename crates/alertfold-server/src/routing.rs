@@ -80,6 +80,7 @@ mod tests {
             ],
             destinations: vec![destination("a"), destination("b")],
             routes: toml::from_str::<Routes>(routes).unwrap().routes,
+            places: Vec::new(),
         }
     }
 
