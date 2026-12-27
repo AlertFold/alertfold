@@ -1,20 +1,33 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { Bell, LayoutDashboard, type LucideIcon, Menu, Settings2, X } from 'lucide-react'
+import {
+  Bell,
+  LayoutDashboard,
+  type LucideIcon,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings2,
+  X,
+} from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
 import { failing as notWorking } from '@/lib/health'
+import { useFolded } from '@/lib/menu'
 import { kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
+import type { Severity } from '@/lib/types'
 import { Mark } from './severity'
 
 /** The menu of the areas, on the side, and the area that is open. */
 export function Shell() {
   const { data, isError, dataUpdatedAt } = useQuery(overviewQuery)
   const { pathname } = useLocation()
+  const [folded, fold] = useFolded()
   const [menuAt, setMenuAt] = useState<string>()
   // Going to another page closes it.
   const menu = menuAt === pathname
@@ -32,10 +45,20 @@ export function Shell() {
   }, [open])
 
   return (
-    <div className="min-h-dvh lg:grid lg:grid-cols-[14.5rem_minmax(0,1fr)]">
+    <div
+      className={cn(
+        'min-h-dvh transition-[grid-template-columns] motion-reduce:transition-none lg:grid',
+        folded ? 'lg:grid-cols-[3.75rem_minmax(0,1fr)]' : 'lg:grid-cols-[14.5rem_minmax(0,1fr)]',
+      )}
+    >
       <header className="border-b bg-card lg:sticky lg:top-0 lg:h-dvh lg:overflow-y-auto lg:border-r lg:border-b-0">
-        <div className="flex h-14 items-center justify-between pr-2 pl-4 lg:pl-5">
-          <Link to="/" className="rounded text-lg font-bold tracking-tight">
+        <div
+          className={cn(
+            'flex h-14 items-center justify-between pr-2 pl-4 lg:pl-5',
+            folded && 'lg:justify-center lg:p-0',
+          )}
+        >
+          <Link to="/" className={cn('rounded text-lg font-bold tracking-tight', folded && 'lg:hidden')}>
             alertfold
           </Link>
           <Button
@@ -49,41 +72,63 @@ export function Shell() {
           >
             {menu ? <X /> : <Menu />}
           </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="text-muted-foreground max-lg:hidden"
+            aria-label="Names in the menu"
+            aria-expanded={!folded}
+            aria-controls="menu"
+            title={folded ? 'Unfold the menu' : 'Fold the menu'}
+            onClick={() => fold(!folded)}
+          >
+            {folded ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </Button>
         </div>
         <nav
           id="menu"
           aria-label="Areas"
-          className={cn('gap-0.5 px-3 pb-4 lg:grid', menu ? 'grid' : 'hidden')}
+          className={cn('gap-0.5 px-3 pb-4 lg:grid', menu ? 'grid' : 'hidden', folded && 'lg:px-2.5')}
         >
-          <Item to="/" icon={LayoutDashboard} active={['/', '/trends'].includes(pathname)}>
-            Dashboard
-          </Item>
-          <Item to="/alerts" icon={Bell} active={inside(area, '/alerts')}>
-            <span className="flex-1">Alerts</span>
-            {worst && (
-              <span className="flex items-center gap-1.5 text-sm font-normal tabular-nums">
-                <Mark severity={worst} />
-                {open}
-                <span className="sr-only"> open</span>
-              </span>
-            )}
-          </Item>
-          {modules.length > 0 && <Group>Sources</Group>}
+          <Item
+            to="/"
+            icon={LayoutDashboard}
+            title="Dashboard"
+            active={['/', '/trends'].includes(pathname)}
+            folded={folded}
+          />
+          <Item
+            to="/alerts"
+            icon={Bell}
+            title="Alerts"
+            active={inside(area, '/alerts')}
+            folded={folded}
+            notice={worst && { severity: worst, count: open, text: `${open} open` }}
+          />
+          {modules.length > 0 && <Group folded={folded}>Sources</Group>}
           {modules.map(({ kind, title, icon, to }) => (
-            <Item key={kind} to={to} icon={icon} active={inside(area, to)}>
-              <span className="flex-1">{title}</span>
-              {notWorking(engines).length > 0 && (
-                <span title="It does not work well">
-                  <Mark severity="warning" />
-                  <span className="sr-only">It does not work well</span>
-                </span>
-              )}
-            </Item>
+            <Item
+              key={kind}
+              to={to}
+              icon={icon}
+              title={title}
+              active={inside(area, to)}
+              folded={folded}
+              notice={
+                notWorking(engines).length > 0
+                  ? { severity: 'warning', text: 'It does not work well' }
+                  : undefined
+              }
+            />
           ))}
-          <Group>Setup</Group>
-          <Item to="/config" icon={Settings2} active={inside(pathname, '/config')}>
-            Configuration
-          </Item>
+          <Group folded={folded}>Setup</Group>
+          <Item
+            to="/config"
+            icon={Settings2}
+            title="Configuration"
+            active={inside(pathname, '/config')}
+            folded={folded}
+          />
         </nav>
       </header>
       <div className="min-w-0">
@@ -115,31 +160,65 @@ export function Shell() {
 const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
-function Group({ children }: { children: ReactNode }) {
-  return <p className="px-2.5 pt-5 pb-1 text-sm text-muted-foreground">{children}</p>
+/** Folded, it is a line. */
+function Group({ folded, children }: { folded: boolean; children: ReactNode }) {
+  return (
+    <p className={cn('px-2.5 pt-5 pb-1 text-sm text-muted-foreground', folded && 'lg:mx-1 lg:my-2 lg:border-t lg:p-0')}>
+      <span className={cn(folded && 'lg:sr-only')}>{children}</span>
+    </p>
+  )
 }
 
 function Item(props: {
   to: '/' | '/alerts' | '/crowdsec' | '/config'
   icon: LucideIcon
+  title: string
   active: boolean
-  children: ReactNode
+  folded: boolean
+  /** What needs somebody. Folded, only its mark is seen, and the text is in the tooltip. */
+  notice?: { severity: Severity; count?: number; text: string }
 }) {
-  const Icon = props.icon
-  return (
+  const { icon: Icon, title, active, folded, notice } = props
+  const link = (
     <Link
       to={props.to}
-      aria-current={props.active ? 'page' : undefined}
-      activeProps={{ 'aria-current': props.active ? 'page' : undefined }}
+      aria-current={active ? 'page' : undefined}
+      activeProps={{ 'aria-current': active ? 'page' : undefined }}
       className={cn(
-        'flex items-center gap-2.5 rounded-md px-2.5 py-1.5',
-        props.active
+        'relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5',
+        folded && 'lg:h-9 lg:justify-center lg:p-0',
+        active
           ? 'bg-foreground font-medium text-background'
           : 'text-muted-foreground hover:bg-muted hover:text-foreground',
       )}
     >
       <Icon className="size-4 shrink-0" aria-hidden />
-      {props.children}
+      <span className={cn('flex-1', folded && 'lg:sr-only')}>{title}</span>
+      {notice && (
+        <span
+          title={folded ? undefined : notice.text}
+          className={cn(
+            'flex items-center gap-1.5 text-sm font-normal tabular-nums',
+            folded && 'lg:absolute lg:top-0.5 lg:right-1',
+          )}
+        >
+          <Mark severity={notice.severity} />
+          <span className={cn(folded && 'lg:hidden')} aria-hidden>
+            {notice.count}
+          </span>
+          <span className="sr-only">, {notice.text}</span>
+        </span>
+      )}
     </Link>
+  )
+  if (!folded) return link
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{link}</TooltipTrigger>
+      <TooltipContent side="right" sideOffset={6} className="text-sm max-lg:hidden">
+        <p className="font-medium">{title}</p>
+        {notice && <p className="opacity-75">{notice.text}</p>}
+      </TooltipContent>
+    </Tooltip>
   )
 }
