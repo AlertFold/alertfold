@@ -1,0 +1,85 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:best-practices"
+  ],
+  "timezone": "UTC",
+  "schedule": [
+    "before 7am on monday"
+  ],
+  "minimumReleaseAge": "7 days",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "prBodyTemplate": "## What\n{{{header}}}{{{table}}}\n\n## Why\nKeeps dependencies and tooling up to date.{{{warnings}}}{{{notes}}}{{{changelogs}}}{{{configDescription}}}\n\n## Tested\nAutomated CI checks run on this pull request.\n\n## Risks\nReview release notes and changelogs before merging.{{{controls}}}{{{footer}}}",
+  "prConcurrentLimit": 5,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "security"
+    ],
+    "schedule": [
+      "at any time"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Group non-major Rust updates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "rust dependencies (non-major)"
+    },
+    {
+      "description": "Group non-major web updates",
+      "matchManagers": [
+        "bun"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "web dependencies (non-major)"
+    },
+    {
+      "description": "Group non-major GitHub Actions updates",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin"
+      ],
+      "semanticCommitScope": "ci",
+      "groupName": "github actions (non-major)"
+    },
+    {
+      "description": "Scope Dockerfile updates to docker",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "semanticCommitScope": "docker"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update Trivy version input in release workflow",
+      "managerFilePatterns": [
+        ".github/workflows/release.yml"
+      ],
+      "matchStrings": [
+        "aquasecurity/setup-trivy@[0-9a-f]+(?:\\s+#\\s*v[^\\n]+)?\\n\\s+with:\\n\\s+version:\\s*(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "aquasecurity/trivy",
+      "datasourceTemplate": "github-releases"
+    }
+  ]
+}
