@@ -20,6 +20,8 @@ const SCHEMA_VERSION: i64 = 3;
 /// After this many failures, about a day, a delivery waits for the next change
 /// of its incident.
 pub const MAX_ATTEMPTS: i64 = 100;
+/// About ten minutes of failures: a short cut of the network is not a problem.
+const MANY_ATTEMPTS: i64 = 7;
 
 #[derive(Clone)]
 pub struct Store {
@@ -468,6 +470,23 @@ impl Store {
                 incident,
             )
             .optional()?)
+        })
+        .await
+    }
+
+    /// Whether something that the destination has to know keeps failing, or was
+    /// given up.
+    pub async fn stuck(&self, destination: &str) -> Result<bool> {
+        let destination = destination.to_owned();
+        self.run(move |t| {
+            Ok(t.query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                     WHERE d.destination = ?1 AND d.revision < i.revision AND d.attempts >= ?2
+                       AND (d.status IS NOT NULL OR i.silenced_by IS NULL))",
+                params![destination, MANY_ATTEMPTS],
+                |row| row.get(0),
+            )?)
         })
         .await
     }
@@ -1202,6 +1221,20 @@ mod tests {
         for end in ["db", "db.v2", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));
         }
+    }
+
+    #[tokio::test]
+    async fn a_destination_is_stuck_until_something_arrives() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        for _ in 0..MANY_ATTEMPTS {
+            assert!(!store.stuck("ops").await.unwrap());
+            store.failed("ops", 1, "no".into(), at(0)).await.unwrap();
+        }
+        assert!(store.stuck("ops").await.unwrap());
+        assert!(!store.stuck("other").await.unwrap());
+        told(&store, 0).await.unwrap();
+        assert!(!store.stuck("ops").await.unwrap());
     }
 
     #[tokio::test]

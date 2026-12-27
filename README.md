@@ -207,8 +207,8 @@ How to protect it is up to you. Some ways, which can be combined:
 
 With a proxy that asks for a login:
 
-- Leave out `/api/v1/events`, `/healthz` and `/telegram/`: tools cannot sign in.
-  The first and the last have secrets of their own.
+- Leave out `/api/v1/events`, `/healthz`, `/healthz/deliveries` and `/telegram/`:
+  tools cannot sign in. The first and the last have secrets of their own.
 - Protect everything else, `/playground/` included, and not only `/`.
 - Let nothing reach Alertfold without going through the proxy, or it can skip the
   login. That includes other containers on the same network. If you cannot, set a
@@ -232,7 +232,13 @@ Alertfold know are refused anyway.
 ## Do not let it be your only alarm
 
 Alertfold cannot tell you that the server it runs on is down. Run it away from
-what it watches, and have something outside check `/healthz`.
+what it watches, and have something outside check these two, and tell you in
+another way than Alertfold:
+
+- `/healthz` answers 200 while Alertfold works. Use it to restart it, too.
+- `/healthz/deliveries` answers 503 when an alert has not reached a destination
+  after about ten minutes, as when a bot was removed from its group. The page
+  says which one and why. Restarting does not fix it.
 
 ## License
 

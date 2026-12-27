@@ -30,6 +30,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/index.js", get(web::script))
         .route("/playground.js", get(playground::script))
         .route("/healthz", get(healthz))
+        .route("/healthz/deliveries", get(deliveries))
         .route("/api/v1/events", post(events))
         .route("/telegram/{destination}", post(telegram))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -97,6 +98,23 @@ async fn healthz(State(app): State<Arc<App>>) -> StatusCode {
             StatusCode::SERVICE_UNAVAILABLE
         }
     }
+}
+
+/// Whether the alerts get where they have to. Not in `/healthz`: restarting
+/// Alertfold does not fix a bot that was removed from its group. It does not say
+/// which destination, because anyone can ask.
+async fn deliveries(State(app): State<Arc<App>>) -> StatusCode {
+    for destination in &app.settings.destinations {
+        match app.store.stuck(&destination.name).await {
+            Ok(false) => {}
+            Ok(true) => return StatusCode::SERVICE_UNAVAILABLE,
+            Err(error) => {
+                error!(%error, "cannot read the deliveries");
+                return StatusCode::SERVICE_UNAVAILABLE;
+            }
+        }
+    }
+    StatusCode::OK
 }
 
 async fn password(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
