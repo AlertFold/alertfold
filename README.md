@@ -17,7 +17,8 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
   over time, and whether every source and destination is working. It is in the
   same binary.
 
-> Early days: the first version, not yet released.
+> **Alpha.** It works, but anything can change from one version to the next. Read what
+> changed before you update, and keep a copy of the database.
 
 | | Now | Planned |
 |---|---|---|
@@ -27,21 +28,27 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 
 ## Try it
 
+With Docker, for Intel, AMD and ARM:
+
+```sh
+curl -o alertfold.toml https://raw.githubusercontent.com/AlertFold/alertfold/main/alertfold.example.toml
+docker run -p 127.0.0.1:8080:8080 --env-file .env \
+  -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data \
+  ghcr.io/alertfold/alertfold:0.0.1
+```
+
+Before the second one, edit `alertfold.toml`, which needs `listen = "0.0.0.0:8080"`
+and `database = "/data/alertfold.db"`, and put the secrets that it names in `.env`,
+such as `ALERTFOLD_WEB_PASSWORD=...`.
+
+Or from the code, where `docker build -t alertfold .` makes the same image:
+
 ```sh
 cp alertfold.example.toml alertfold.toml   # and edit it
 export ALERTFOLD_WEB_PASSWORD=...         # and the others that it names
 (cd web && bun install && bun run build)   # the pages, with https://bun.sh
 cargo run --release -- check             # is everything there?
 cargo run --release
-```
-
-Or with Docker, where the configuration needs `listen = "0.0.0.0:8080"` and
-`database = "/data/alertfold.db"`:
-
-```sh
-docker build -t alertfold .
-docker run -p 127.0.0.1:8080:8080 --env-file .env \
-  -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data alertfold
 ```
 
 Alertfold speaks plain HTTP: put a reverse proxy with TLS in front of it.

@@ -3,12 +3,13 @@ resolver = "3"
 members = ["crates/alertfold-sdk", "crates/alertfold-server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
-publish = false
+repository = "https://github.com/AlertFold/alertfold"
+homepage = "https://alertfold.com"
 
 [workspace.dependencies]
-alertfold-sdk = { path = "crates/alertfold-sdk", default-features = false }
+alertfold-sdk = { version = "0.0.1", path = "crates/alertfold-sdk", default-features = false }
 
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 async-trait = "0.1"

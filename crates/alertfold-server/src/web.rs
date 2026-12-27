@@ -19,7 +19,7 @@ const NOT_BUILT: &str = "<!doctype html><html lang=\"en\"><title>Alertfold</titl
 
 /// Read from the disk in a debug build.
 #[derive(RustEmbed)]
-#[folder = "../../web/dist"]
+#[folder = "pages"]
 struct Files;
 
 /// The same for every address: the script shows the one that it is.
