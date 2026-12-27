@@ -8,6 +8,13 @@
  */
 :root {
   color-scheme: light dark;
+  /* What `theme.js` of the server says: the one of the system, or the one that was chosen. */
+  &[data-theme="light"] {
+    color-scheme: light;
+  }
+  &[data-theme="dark"] {
+    color-scheme: dark;
+  }
   /* The mat, and the bar on top of it. The ink and the field are those of alertfold.com. */
   --background: light-dark(#dfe6eb, #0d1445);
   --bar: light-dark(#17268c, #080d33);
@@ -37,6 +44,8 @@
   --critical-text: light-dark(#b02216, #ff9484);
   --good-text: light-dark(#0a6b53, #6fd9b8);
 }
+
+@custom-variant dark (&:where([data-theme="dark"] *));
 
 @theme inline {
   --font-sans: "Special Gothic Variable", system-ui, sans-serif;

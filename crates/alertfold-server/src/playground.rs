@@ -71,6 +71,11 @@ pub async fn script() -> impl IntoResponse {
     javascript(include_str!("../templates/playground.js"))
 }
 
+/// Of all the pages, and not only of this one.
+pub async fn theme() -> impl IntoResponse {
+    javascript(include_str!("../templates/theme.js"))
+}
+
 pub async fn editor() -> impl IntoResponse {
     javascript(include_str!("../templates/editor.js"))
 }
