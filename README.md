@@ -27,6 +27,15 @@ vulnerabilities, updates and tasks) rather than by the tool that sent them.
 
 ## Quick start
 
+### Try it
+
+`alertfold demo` runs Alertfold with an invented company. It needs no configuration, sends
+nothing, keeps everything in memory and starts over every 30 minutes:
+
+```sh
+docker run -p 127.0.0.1:8080:8080 ghcr.io/alertfold/alertfold:latest demo --listen 0.0.0.0:8080
+```
+
 ### Docker
 
 Images are available for `amd64` and `arm64`. Download the example configuration:

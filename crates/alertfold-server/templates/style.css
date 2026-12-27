@@ -36,6 +36,8 @@ body {
 .areas .theme:focus-visible { outline-color: currentColor; }
 .theme svg { width: 1.125rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 :root:not([data-theme=dark]) .sun, [data-theme=dark] .moon { display: none; }
+.demo { margin: 0; background: var(--card); border-bottom: 1px solid var(--line); }
+.demo span { display: block; max-width: 90rem; margin: 0 auto; padding: .5rem 1rem; }
 main { max-width: 90rem; margin: 0 auto; padding: 1.25rem 1rem 5rem; }
 h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pages { display: flex; align-items: center; gap: 1.25rem; min-height: 2rem; margin-bottom: 1.75rem; overflow-x: auto; }
@@ -48,7 +50,7 @@ h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; c
   .areas > div { flex-wrap: nowrap; height: 3.5rem; }
   .areas nav { order: 0; width: auto; }
   .areas nav a { display: flex; align-items: center; height: 3.5rem; padding-block: 3px 0; }
-  .areas > div, main { padding-inline: 2rem; }
+  .areas > div, .demo span, main { padding-inline: 2rem; }
 }
 
 a:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }

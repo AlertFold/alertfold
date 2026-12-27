@@ -234,6 +234,12 @@ impl Engine {
             .ok_or_else(|| "what it answered are not the metrics of CrowdSec".to_owned())
     }
 
+    /// As if its metrics had said this, for the demo.
+    pub fn take(&self, metrics: &str, now: Timestamp) {
+        let reading = Reading::parse(metrics).ok_or_else(|| "not of CrowdSec".to_owned());
+        self.lock().take(reading, now);
+    }
+
     fn health(&self, told: &HashMap<String, usize>, now: Timestamp) -> EngineHealth {
         self.lock().health(&self.source, told, now)
     }

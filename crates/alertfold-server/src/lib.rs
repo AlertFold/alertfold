@@ -11,6 +11,7 @@ pub mod api;
 pub mod app;
 pub mod channels;
 pub mod config;
+pub mod demo;
 pub mod grouping;
 pub mod http;
 pub mod incident;

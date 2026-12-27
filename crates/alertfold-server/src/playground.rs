@@ -45,6 +45,7 @@ struct Page<'a> {
     natures: Vec<(&'static str, &'static str)>,
     real: Vec<Incident>,
     crowdsec: bool,
+    demo: bool,
 }
 
 pub async fn index(State(app): State<Arc<App>>) -> Response {
@@ -110,6 +111,7 @@ async fn page(app: &App) -> Result<Page<'_>, StoreError> {
             .collect(),
         real,
         crowdsec: !modules::sources(&app.settings).is_empty(),
+        demo: app.settings.demo,
     })
 }
 

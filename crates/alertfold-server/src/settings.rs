@@ -27,6 +27,8 @@ pub struct Settings<S = Secret> {
     pub routes: Vec<Route>,
     /// Only to draw them in the map.
     pub places: Vec<Place>,
+    /// Everything is invented and nothing may leave. Not in the file: see `demo`.
+    pub demo: bool,
 }
 
 /// Where some servers are.
@@ -763,6 +765,7 @@ impl<S> Settings<S> {
             destinations,
             routes: self.routes,
             places: self.places,
+            demo: self.demo,
         })
     }
 }

@@ -84,6 +84,14 @@ export function Shell() {
           </div>
         </div>
       </header>
+      {data?.demo && (
+        <p className="border-b bg-card">
+          <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
+            This is a demo: the alerts are invented, nothing is sent, and it
+             starts over every 30 minutes.
+          </span>
+        </p>
+      )}
       {isError && (
         <div role="alert" className="bg-critical text-white">
           <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
