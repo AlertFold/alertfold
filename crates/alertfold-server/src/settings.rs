@@ -127,6 +127,7 @@ pub enum SourceKind {
     Fail2ban,
     Beszel,
     Healthchecks,
+    UptimeKuma,
     /// Each one says when it ends, and Alertfold when it does not.
     Jobs,
     /// Its token is the secret of the webhook.

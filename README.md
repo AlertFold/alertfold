@@ -22,7 +22,7 @@ vulnerabilities, updates and tasks) rather than by the tool that sent them.
 
 | | Supported |
 |---|---|
-| **Sources** | Alertmanager, Gatus, Beszel, Healthchecks, GitHub, Trivy, Diun, CrowdSec, fail2ban, [scheduled jobs](docs/sources.md#scheduled-jobs-kind--jobs) and any tool that can send JSON over HTTP |
+| **Sources** | Alertmanager, Gatus, Uptime Kuma, Beszel, Healthchecks, GitHub, Trivy, Diun, CrowdSec, fail2ban, [scheduled jobs](docs/sources.md#scheduled-jobs-kind--jobs) and any tool that can send JSON over HTTP |
 | **Destinations** | Telegram, Slack, Discord, ntfy, email and webhook |
 
 ## Quick start

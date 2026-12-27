@@ -59,7 +59,7 @@ servers:
 | `app-1`, `app-2` | 10.20.0.21, 10.20.0.22 | The shop and its API |
 | `db-1` | 10.20.0.31 | PostgreSQL |
 | `backup-1` | 10.20.0.41 | The backups of every night |
-| `monitor-1` | 10.20.0.51 | Alertfold, Prometheus, Gatus, Beszel, Healthchecks, Diun, Trivy |
+| `monitor-1` | 10.20.0.51 | Alertfold, Prometheus, Gatus, Uptime Kuma, Beszel, Healthchecks, Diun, Trivy |
 
 - **Addresses:** `shop.example.com`, `alerts.example.com`,
   `prometheus.example.com` and so on.
@@ -78,7 +78,7 @@ After adding or changing one, make it again and read what changed:
 
 A new source needs some, from the real program and with the names above. These
 come from Alertmanager 0.35.1, Beszel 0.21.2, CrowdSec 1.8.3, Diun 4.34.0,
-fail2ban 1.1.0, Gatus 5.38.0, Healthchecks 5.1 and Trivy 0.77.0, whose reports
-are here without their `References`. Those of GitHub are its published examples with other names
-and results, except the secret, which is written from its description of the
+fail2ban 1.1.0, Gatus 5.38.0, Healthchecks 5.1, Uptime Kuma 2.5.13 and Trivy
+0.77.0, whose reports are here without their `References`. Those of GitHub are its
+published examples with other names and results, except the secret, which is written from its description of the
 format.

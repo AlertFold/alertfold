@@ -10,6 +10,7 @@ pub mod github;
 mod healthchecks;
 mod jobs;
 mod trivy;
+mod uptimekuma;
 
 use alertfold_sdk::{Event, Nature};
 
@@ -47,6 +48,7 @@ pub fn parse(
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
         SourceKind::Jobs => vec![jobs::parse(source, body)?],
         SourceKind::Healthchecks => healthchecks::parse(body, source.nature)?,
+        SourceKind::UptimeKuma => uptimekuma::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
     };
     for event in &events {
