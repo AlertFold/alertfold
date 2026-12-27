@@ -29,7 +29,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test -p alertfold-sdk --no-default-features --lib --locked
-      - run: node --test crates/alertfold-server/tests/js/
+      - run: node --test crates/alertfold-server/tests/js/*.test.mjs
 
   web:
     runs-on: ubuntu-latest
