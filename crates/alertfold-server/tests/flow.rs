@@ -29,6 +29,10 @@ struct Running {
     _files: Vec<TempFile>,
 }
 
+/// To go over a limit, one byte more is enough. With many more, the connection may
+/// close while they are being sent, and then there is no answer to read.
+const MEGABYTE: usize = 1024 * 1024;
+
 struct TempFile(std::path::PathBuf);
 
 impl TempFile {
@@ -643,7 +647,7 @@ async fn github_signs_instead_of_sending_a_token() {
     let signature = "sha256=15278430c601a917dd987b74a7f277113c1a79abca058e14b2e03119653a46ae";
     assert_eq!(send(signature, format!("{body} ")).await, 401);
     assert_eq!(send("sha256=00", body.to_owned()).await, 401);
-    assert_eq!(send(signature, " ".repeat(2 * 1024 * 1024)).await, 413);
+    assert_eq!(send(signature, " ".repeat(MEGABYTE + 1)).await, 413);
     assert_eq!(send(signature, body.to_owned()).await, 202);
     let told = calls(&running.webhook, 1).await;
     assert_eq!(told[0].1["source"], "code");
@@ -652,11 +656,11 @@ async fn github_signs_instead_of_sending_a_token() {
 #[tokio::test]
 async fn takes_large_reports_but_not_any_size() {
     let running = start("sizes", 200).await;
-    for (megabytes, status) in [(2, 422), (17, 413)] {
+    for (size, status) in [(16 * MEGABYTE, 422), (16 * MEGABYTE + 1, 413)] {
         let response = reqwest::Client::new()
             .post(running.url("/api/v1/events"))
             .bearer_auth(EVENTS_TOKEN)
-            .body(" ".repeat(megabytes * 1024 * 1024))
+            .body(" ".repeat(size))
             .send()
             .await
             .unwrap();
