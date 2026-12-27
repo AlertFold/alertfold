@@ -73,7 +73,7 @@ pub enum StartError {
 
 impl App {
     /// Starts a worker per destination, which end after `stop` changes.
-    pub fn start(
+    pub async fn start(
         access: Access,
         settings: Settings,
         store: Arc<dyn Store>,
@@ -122,6 +122,20 @@ impl App {
             .iter()
             .map(|worker| Arc::clone(&worker.channel))
             .collect();
+
+        // Only after all configuration checks, before any worker can deliver.
+        let names = settings
+            .destinations
+            .iter()
+            .map(|d| d.name.clone())
+            .collect();
+        let forgotten = store.retain_destinations(names).await?;
+        if forgotten > 0 {
+            warn!(
+                forgotten,
+                "removed delivery records for destinations absent from configuration"
+            );
+        }
 
         let mut tasks = JoinSet::new();
         for worker in workers {

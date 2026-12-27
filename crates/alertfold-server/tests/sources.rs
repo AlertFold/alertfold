@@ -56,7 +56,9 @@ async fn start(kind: &str) -> (String, watch::Sender<bool>) {
     fs::remove_file(token).unwrap();
     let (stop, stopped) = watch::channel(false);
     let store = Arc::new(Sqlite::in_memory().unwrap());
-    let (app, _) = App::start(config.access, config.settings, store, &stopped).unwrap();
+    let (app, _) = App::start(config.access, config.settings, store, &stopped)
+        .await
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, http::router(app)).await });

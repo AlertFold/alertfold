@@ -342,6 +342,17 @@ group_template = '''
 {% endfor %}{% if more %}+{{ more }}{% endif %}'''
 ```
 
+## Removing a destination
+
+Starting with a destination missing from the configuration permanently drops
+its queued notifications, message references and saved channel settings,
+including Telegram links. Incident history remains. This also applies to an
+accidental omission or rename. Review the file before restarting.
+
+Use a fresh destination name when changing recipients, including a different
+Telegram chat ID. Replacing an account under an unchanged name in one restart
+does not count as a removal.
+
 ## Connect your tools
 
 [docs/sources.md](docs/sources.md) has the configuration for each one. For

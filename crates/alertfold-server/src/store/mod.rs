@@ -132,6 +132,10 @@ pub struct Health {
 /// not at all. What they have to do is in `suite`, which tests any of them.
 #[async_trait]
 pub trait Store: Send + Sync {
+    /// Forget deliveries, groups and saved channel state for absent destinations.
+    /// Returns the number of delivery records removed, including completed ones.
+    async fn retain_destinations(&self, names: Vec<String>) -> Result<u64>;
+
     /// Records what a source sent: all of it, or nothing.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 

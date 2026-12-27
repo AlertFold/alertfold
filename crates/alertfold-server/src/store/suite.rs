@@ -36,6 +36,7 @@ macro_rules! store_suite {
             a_notice_is_told_once,
             the_most_severe_goes_first,
             a_failure_waits_but_retries_continue_after_a_hundred_attempts,
+            removed_destinations_cannot_pass_on_old_deliveries,
             only_what_ended_is_pruned,
             filters_combine,
             only_an_open_incident_of_the_destination_can_be_acted_on,
@@ -304,6 +305,66 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
         .unwrap();
     store.retry_now("ops").await.unwrap();
     assert!(pending(&store, 1_000).await.is_some());
+}
+
+pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    for name in ["ops", "keep"] {
+        store
+            .set_channel_state(name, "chat", Some("old".into()))
+            .await
+            .unwrap();
+    }
+    let event = Event::Firing(details("old", Severity::Warning));
+    let routed = Routed {
+        event,
+        destinations: vec!["ops".into(), "keep".into()],
+    };
+    store.ingest("test", vec![routed], at(0)).await.unwrap();
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let old_id = group.id;
+    store
+        .group_delivered("ops", group, vec!["old-message".into()], at(0))
+        .await
+        .unwrap();
+    send(&store, Event::Notice(details("queued", Severity::Info)), 1).await;
+
+    assert_eq!(
+        store
+            .retain_destinations(vec!["keep".into()])
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(store.channel_state("ops", "chat").await.unwrap(), None);
+    assert_eq!(
+        store
+            .channel_state("keep", "chat")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("old")
+    );
+    assert!(store.next_attempt("keep").await.unwrap().is_some());
+    assert_eq!(all(&store).await.len(), 2);
+
+    store
+        .retain_destinations(vec!["keep".into(), "ops".into()])
+        .await
+        .unwrap();
+    assert!(store.next_attempt("ops").await.unwrap().is_none());
+    send(&store, Event::Firing(details("new", Severity::Warning)), 2).await;
+    share(&store, "", 2).await;
+    let fresh = next_group(&store, 2).await.unwrap();
+    assert_ne!(fresh.id, old_id);
+    assert!(fresh.refs.is_empty());
+    assert_eq!(fresh.members.len(), 1);
+    store.retain_destinations(vec![]).await.unwrap();
+    assert!(store.next_attempt("keep").await.unwrap().is_none());
+    assert!(store.next_attempt("ops").await.unwrap().is_none());
 }
 
 pub async fn only_what_ended_is_pruned<S: Store>(new: impl AsyncFn() -> S) {
