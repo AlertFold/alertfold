@@ -22,7 +22,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
 const IDLE: Duration = Duration::from_secs(60);
 
 pub struct Worker {
-    pub store: Store,
+    pub store: Arc<dyn Store>,
     pub destination: String,
     pub channel: Arc<dyn Channel>,
     /// The address of the page.
@@ -301,7 +301,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::store::{Routed, Target};
+    use crate::store::{Routed, Sqlite, Target};
 
     /// Writes down what it is asked, and fails as it is told.
     #[derive(Clone, Default)]
@@ -358,7 +358,7 @@ mod tests {
 
     fn worker(fake: &Fake) -> Worker {
         Worker {
-            store: Store::in_memory().unwrap(),
+            store: Arc::new(Sqlite::in_memory().unwrap()),
             destination: "ops".into(),
             channel: Arc::new(fake.clone()),
             page: None,

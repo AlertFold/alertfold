@@ -177,7 +177,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         let links = if app.access.password.is_none() {
             None
         } else {
-            onboarding::links(&app.store, &destination.name).await?
+            onboarding::links(&*app.store, &destination.name).await?
         };
         destinations.push(DestinationState {
             name: destination.name.clone(),

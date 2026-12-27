@@ -1,4 +1,6 @@
-use std::{error::Error, io::IsTerminal, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    error::Error, io::IsTerminal, path::PathBuf, process::ExitCode, sync::Arc, time::Duration,
+};
 
 use alertfold::{
     app::{self, App},
@@ -6,7 +8,7 @@ use alertfold::{
     config::Config,
     http,
     settings::Destination,
-    store::Store,
+    store::{Sqlite, Store},
 };
 use tokio::{net::TcpListener, sync::watch};
 use tracing::{error, info, warn};
@@ -78,7 +80,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let store = Store::open(&config.database)?;
+    let store: Arc<dyn Store> = Arc::new(Sqlite::open(&config.database)?);
     if let Command::Unlink(name) = arguments.command {
         let linkable =
             |d: &Destination<_>| d.telegram.as_ref().is_some_and(|t| t.chat_id.is_none());
@@ -90,7 +92,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         {
             return Err(format!("{name:?} is not a Telegram destination without chat_id").into());
         }
-        onboarding::unlink(&store, &name).await?;
+        onboarding::unlink(&*store, &name).await?;
         println!("Forgotten. Alertfold shows a new link in less than a minute, or when it starts");
         return Ok(());
     }

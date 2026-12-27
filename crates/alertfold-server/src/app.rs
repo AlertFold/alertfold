@@ -31,7 +31,7 @@ use crate::{
     routing,
     settings::{Destination, Settings, Source, SourceKind},
     sources::github,
-    store::{Routed, Store, StoreError},
+    store::{Routed, Sqlite, Store, StoreError},
     worker::Worker,
 };
 
@@ -40,7 +40,7 @@ type Hash = [u8; 32];
 pub struct App {
     pub access: Access,
     pub settings: Settings,
-    pub store: Store,
+    pub store: Arc<dyn Store>,
     /// One per source, in the same order.
     tokens: Vec<Hash>,
     password: Option<Hash>,
@@ -68,7 +68,7 @@ impl App {
     pub fn start(
         access: Access,
         settings: Settings,
-        store: Store,
+        store: Arc<dyn Store>,
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
         let tokens = tokens(&settings.sources)?;
@@ -89,7 +89,7 @@ impl App {
             let grouping = destination.grouping.as_ref();
             let grouping = grouping.map(|g| g.rules(channel.can_edit()));
             let grouping = Arc::new(grouping.unwrap_or_default());
-            let (store, destination) = (store.clone(), destination.name.clone());
+            let (store, destination) = (Arc::clone(&store), destination.name.clone());
             workers.push(Worker {
                 store,
                 destination,
@@ -217,7 +217,8 @@ impl App {
 pub fn check(config: &Config) -> Result<(), StartError> {
     let settings = &config.settings;
     tokens(&settings.sources)?;
-    let (http, store) = (http_client()?, Store::in_memory()?);
+    let http = http_client()?;
+    let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory()?);
     let mut telegrams = Vec::new();
     for destination in &settings.destinations {
         if let Built::Telegram(telegram) = channel(destination, &http, &store)? {
@@ -256,7 +257,7 @@ enum Built {
 fn channel(
     destination: &Destination,
     http: &reqwest::Client,
-    store: &Store,
+    store: &Arc<dyn Store>,
 ) -> Result<Built, ConfigError> {
     let http = http.clone();
     if let Some(telegram) = &destination.telegram {
@@ -289,7 +290,7 @@ fn hash(secret: &str) -> Hash {
 }
 
 /// Ends the silences on time.
-async fn wake(store: Store, bells: Vec<Arc<Notify>>, mut stop: watch::Receiver<bool>) {
+async fn wake(store: Arc<dyn Store>, bells: Vec<Arc<Notify>>, mut stop: watch::Receiver<bool>) {
     while !*stop.borrow() {
         match store.wake(Timestamp::now()).await {
             Ok(0) => {}
@@ -303,7 +304,7 @@ async fn wake(store: Store, bells: Vec<Arc<Notify>>, mut stop: watch::Receiver<b
     }
 }
 
-async fn prune(store: Store, days: u32, mut stop: watch::Receiver<bool>) {
+async fn prune(store: Arc<dyn Store>, days: u32, mut stop: watch::Receiver<bool>) {
     while !*stop.borrow() {
         let before = Timestamp::now().checked_sub(SignedDuration::from_hours(i64::from(days) * 24));
         match store.prune(before.unwrap_or(Timestamp::MIN)).await {
