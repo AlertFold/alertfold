@@ -59,7 +59,8 @@ cargo run --release -- check               # validate the configuration
 cargo run --release
 ```
 
-To build the Docker image instead, run `docker build -t alertfold .`.
+To build the Docker image instead, run `docker build -t alertfold .`. `scripts/image.sh`
+builds it, tests it and scans it with [Trivy](https://trivy.dev).
 
 ## Destinations
 
