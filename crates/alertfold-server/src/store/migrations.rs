@@ -28,6 +28,8 @@ const MIGRATIONS: &[&str] = &[
     "-- Which time in a row it opened, and when the first of them was.
      ALTER TABLE incidents ADD COLUMN episode INTEGER NOT NULL DEFAULT 1;
      ALTER TABLE incidents ADD COLUMN recurring_since INTEGER;
+     -- How severe it was when it came back, if it did.
+     ALTER TABLE incidents ADD COLUMN returned_as TEXT;
      CREATE INDEX incidents_key ON incidents (source, key, id);
      -- The most severe that was told with a sound, of all the times in a row.
      ALTER TABLE deliveries ADD COLUMN heard TEXT;
@@ -36,18 +38,23 @@ const MIGRATIONS: &[&str] = &[
      -- When to tell what was left for later.
      ALTER TABLE deliveries ADD COLUMN tell_at INTEGER;
      -- A delivery and when to tell what was left for later, if it still has to be:
-     -- not of one that is silenced, or that came back since. What decides what to
+     -- not of one that is silenced, or that came back since,
+     -- if the destination hears of that. What decides what to
      -- send, and when, reads them from here.
      CREATE VIEW known_deliveries AS
      SELECT d.*, CASE WHEN d.tell_at IS NOT NULL
          AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
          AND NOT EXISTS (
-             SELECT 1 FROM incidents n
+             SELECT 1 FROM incidents n JOIN deliveries o ON o.incident_id = n.id
              WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
-               AND (n.status = 'open' OR n.status = 'resolved' AND EXISTS (
-                   SELECT 1 FROM deliveries o
-                   WHERE o.incident_id = n.id AND o.destination = d.destination)))
-         THEN d.tell_at END AS late_at
+               AND n.status <> 'notice' AND o.destination = d.destination)
+         THEN d.tell_at END AS late_at,
+         -- Whether another message of the destination tells how it came back.
+         i.returned_as IS NOT NULL AND EXISTS (
+             SELECT 1 FROM known_incidents n JOIN deliveries o ON o.incident_id = n.id
+             WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
+               AND n.status <> 'notice' AND o.destination = d.destination
+               AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
 ];
 

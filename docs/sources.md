@@ -596,6 +596,7 @@ changes and when it is resolved:
   "first_seen": "2026-12-27T05:12:04Z",
   "last_seen": "2026-12-27T05:12:04Z",
   "resolved_at": null,
+  "returned_as": null,
   "acknowledged_by": null,
   "silenced": null
 }

@@ -95,7 +95,7 @@ impl Worker {
                 Ok(refs) => {
                     let (id, incidents) = (group.id, group.members.len());
                     let rules = self.rules(group);
-                    let settled = settle(group.clone(), &rules, self.channel.can_edit(), now);
+                    let settled = settle(group.clone(), &rules, self.channel.can_edit());
                     let pause = SignedDuration::from_secs(rules.update_seconds.into());
                     let not_before = (self.clock)().checked_add(pause);
                     let not_before = not_before.unwrap_or(Timestamp::MAX);
@@ -291,9 +291,12 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
         // It keeps coming back, so its end is told if it does not.
         let held =
             rules.unstable(member.incident.episode) && (now.0 == Status::Resolved || member.knows);
-        // One that is open is told if it has to be noticed.
-        let ended = member.due && now.0 == Status::Resolved;
-        member.incident.silenced.is_none() && (ended || !held && member.told != Some(now))
+        // What was left for later may be that it was open, and not that it ended.
+        let end = calm_at(&member.incident);
+        let ended = member.due && end.is_some() && member.tell_at >= end;
+        member.incident.silenced.is_none()
+            && member.incident.returned_as.is_none()
+            && (ended || !held && member.told != Some(now))
     };
     if news(group, rules).is_some() {
         Plan::Send
@@ -306,9 +309,14 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     }
 }
 
+/// When it has been calm for long enough to say that it ended, if it did.
+fn calm_at(incident: &Incident) -> Option<Timestamp> {
+    incident.resolved_at?.checked_add(CALM).ok()
+}
+
 /// What to remember of each one once it is told: if it made a sound, and what is left
 /// for later.
-fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp) -> PendingGroup {
+fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGroup {
     let plan = plan_group(&group, rules, can_edit);
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
@@ -325,7 +333,7 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
             // The message says it.
             None
         } else if ended && rules.unstable(incident.episode) {
-            now.checked_add(CALM).ok()
+            calm_at(incident)
         } else if member.due || sound || incident.acknowledged_by.is_some() {
             None
         } else {
@@ -353,6 +361,8 @@ fn plan(pending: &Pending, can_edit: bool) -> Plan {
         // Editing makes no sound, and this has to be noticed.
         Some((_, before)) if now.0 == Status::Open && now.1 > before && !silenced => Plan::Send,
         Some(_) if can_edit => Plan::Edit,
+        // The message about how it came back says it.
+        Some(_) if pending.incident.returned_as.is_some() => Plan::Nothing,
         Some(before) if before != now => Plan::Send,
         Some(_) => Plan::Nothing,
     }
@@ -414,7 +424,11 @@ mod tests {
         async fn edit(&self, message: &str, i: &Incident) -> Result<(), ChannelError> {
             self.act(format!(
                 "edit {message} {} {}",
-                i.status.as_str(),
+                match i.returned_as {
+                    Some(now) if now > i.severity => "escalated",
+                    Some(_) => "continued",
+                    None => i.status.as_str(),
+                },
                 i.severity
             ))
         }
@@ -984,6 +998,12 @@ mod tests {
 
         /// What the channel is asked after these events, at this minute.
         async fn at(&self, minute: i64, events: Vec<Event>) -> Vec<String> {
+            self.arrive(minute, events).await;
+            self.work().await
+        }
+
+        /// While the worker does nothing.
+        async fn arrive(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
                 event,
@@ -992,7 +1012,6 @@ mod tests {
             let events = events.collect();
             let store = &self.worker.store;
             store.ingest("test", events, self.now()).await.unwrap();
-            self.work().await
         }
 
         async fn work(&self) -> Vec<String> {
@@ -1040,8 +1059,8 @@ mod tests {
         for minute in [30, 40, 50] {
             // Always the same message, however old it is.
             let log = story.opens(minute).await;
-            assert_eq!(log, ["edit m1 open warning"]);
-            assert_eq!(story.ends(minute + 5).await, ["edit m1 resolved warning"]);
+            assert_eq!(log, ["edit m2 open warning"]);
+            assert_eq!(story.ends(minute + 5).await, ["edit m2 resolved warning"]);
         }
         // Long after, it is another one.
         assert_eq!(story.opens(86).await, ["send open warning"]);
@@ -1291,7 +1310,7 @@ mod tests {
         let story = unstable(true, "").await;
         story.wait_until(59 * 60);
         story.act(crate::store::Action::Acknowledge).await;
-        assert_eq!(story.work().await, ["edit m1 open warning"]);
+        assert_eq!(story.work().await, ["edit m2 open warning"]);
         assert!(story.at(60, vec![]).await.is_empty());
     }
 
@@ -1347,7 +1366,10 @@ mod tests {
         use crate::store::Action;
         for seed in 1..=8_u64 {
             let can_edit = seed % 2 == 0;
-            let story = Story::new(can_edit, "");
+            // With another that may share the message, what makes a sound depends on it.
+            let two = seed / 2 % 2 == 0;
+            let more = ["", "tell_from = \"critical\""][(seed / 4 % 2) as usize];
+            let story = Story::new(can_edit, more);
             let store = &story.worker.store;
             let mut state = seed;
             let mut random = |most: u64| {
@@ -1356,32 +1378,46 @@ mod tests {
                     .wrapping_add(1);
                 (state >> 33) % most
             };
-            let (mut minute, mut heard) = (0, 0);
-            let mut last = 0;
+            let (mut minute, mut heard, mut last) = (0, 0, 0);
             for step in 0..120 {
-                minute += [0, 1, 4, 9, 31][random(5) as usize];
+                minute += [1, 2, 4, 9, 31][random(5) as usize];
                 let what = format!("seed {seed}, step {step}, minute {minute}");
                 story.wait_until(minute * 60);
                 store.wake(story.now()).await.unwrap();
-                let open = store.incidents(true, Default::default(), 1).await.unwrap();
-                let mut log = Vec::new();
-                match (random(10), open.first()) {
-                    (0..=4, None) => {
+                let open = store.incidents(true, Default::default(), 2).await.unwrap();
+                let key = if two && random(2) == 0 { "b" } else { "a" };
+                let firing = |severity| {
+                    vec![Event::Firing(Details::new(
+                        key,
+                        Nature::Task,
+                        severity,
+                        key,
+                    ))]
+                };
+                let is_open = open.iter().any(|incident| incident.title == key);
+                match random(10) {
+                    0..=4 if is_open => story.arrive(minute, vec![Event::resolved(key)]).await,
+                    0..=4 => {
                         let severity = Severity::ALL[random(3) as usize];
-                        log = story.at(minute, a(severity)).await;
+                        story.arrive(minute, firing(severity)).await;
                     }
-                    (0..=4, Some(_)) => log = story.ends(minute).await,
-                    (5, Some(_)) => log = story.at(minute, a(Severity::Critical)).await,
-                    (6, Some(_)) => story.act(Action::Silence(Some(1_200))).await,
-                    (7, Some(_)) => story.act(Action::Acknowledge).await,
-                    (8, _) => {
+                    5 if is_open => {
+                        story.arrive(minute, firing(Severity::Critical)).await;
+                    }
+                    6 if is_open => story.act(Action::Silence(Some(1_200))).await,
+                    7 if is_open => story.act(Action::Acknowledge).await,
+                    8 => {
                         let broken = ChannelError::Failed("broken".into());
                         // No more than one, or trying again would not be enough.
                         *story.fake.errors.lock().unwrap() = vec![broken];
                     }
                     _ => {}
                 }
-                log.extend(story.work().await);
+                if random(5) == 0 {
+                    // The worker is late.
+                    continue;
+                }
+                let mut log = story.work().await;
                 // One that failed is tried again by now.
                 story.wait_until(minute * 60 + 30);
                 log.extend(story.work().await);
@@ -1390,17 +1426,20 @@ mod tests {
                     matches!(wait, Some(Wait::Idle(wait)) if !wait.is_zero()),
                     "it does not rest: {what}"
                 );
+                assert_eq!(store.health("ops").await.unwrap().waiting, 0, "{what}");
 
-                let now = store.incidents(true, Default::default(), 1).await.unwrap();
+                let now = store.incidents(true, Default::default(), 2).await.unwrap();
                 let Some(incident) = now.first() else {
-                    let open = log.last().is_some_and(|line| line.contains(" open "));
+                    let open = log.last().is_some_and(|line| line.contains(" open"));
                     assert!(!open, "it says that it is open: {what} {log:?}");
                     continue;
                 };
+                if two {
+                    continue;
+                }
                 let ended = |line: &String| line.starts_with("send resolved");
-                let back = open.first().is_none_or(|before| before.id != incident.id);
                 assert!(
-                    back || !log.iter().any(ended),
+                    incident.id != last || !log.iter().any(ended),
                     "it did not end: {what} {log:?}"
                 );
                 if incident.id != last {
@@ -1418,5 +1457,148 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_old_message_says_how_it_came_back() {
+        // With a group or without.
+        for more in ["", "enabled = false"] {
+            let story = Story::new(true, more);
+            story.opens(0).await;
+            story.ends(5).await;
+            assert_eq!(
+                story.at(10, a(Severity::Critical)).await,
+                ["send open critical", "edit m1 escalated warning"],
+                "{more}"
+            );
+            // Too late to go on in the same message.
+            story.ends(15).await;
+            assert_eq!(
+                story.opens(20).await,
+                ["edit m1 continued critical", "send open warning"],
+                "{more}"
+            );
+            // And long after, it is not the same.
+            story.ends(25).await;
+            let log = story.at(56, a(Severity::Critical)).await;
+            assert_eq!(log, ["send open critical"], "{more}");
+        }
+        for more in ["", "enabled = false"] {
+            let story = Story::new(false, more);
+            story.opens(0).await;
+            story.ends(5).await;
+            let log = story.at(10, a(Severity::Critical)).await;
+            assert_eq!(log, ["send open critical"], "{more}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_counts_apart_what_came_back_worse() {
+        let story = Story::new(true, "");
+        let both = vec![other("a", Severity::Warning), other("b", Severity::Warning)];
+        story.at(0, both).await;
+        story
+            .at(5, vec![Event::resolved("a"), Event::resolved("b")])
+            .await;
+        assert_eq!(
+            story.at(10, a(Severity::Critical)).await,
+            ["send open critical", "edit m1 1 escalated, 1 resolved"]
+        );
+    }
+
+    #[tokio::test]
+    async fn who_is_not_told_how_it_came_back_only_knows_that_it_ended() {
+        let story = Story::new(true, "");
+        story.opens(0).await;
+        story.ends(5).await;
+        // For nobody, as when its severity goes nowhere.
+        story.wait_until(600);
+        let events = vec![Routed {
+            event: other("a", Severity::Info),
+            destinations: Vec::new(),
+        }];
+        let store = &story.worker.store;
+        store.ingest("test", events, story.now()).await.unwrap();
+        assert_eq!(story.work().await, ["edit m1 resolved warning"]);
+    }
+
+    async fn three_times(can_edit: bool) -> Story {
+        let story = Story::new(can_edit, "");
+        for minute in [0, 10, 20] {
+            story.opens(minute).await;
+            story.ends(minute + 5).await;
+        }
+        story
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_is_late_does_not_make_it_wait_again() {
+        for can_edit in [true, false] {
+            let story = three_times(can_edit).await;
+            story.arrive(30, a(Severity::Warning)).await;
+            assert_eq!(sounds(&story.at(61, vec![]).await), 1, "{can_edit}");
+            assert!(story.at(91, vec![]).await.is_empty(), "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_calm_counts_from_when_it_ended() {
+        let story = unstable(false, "").await;
+        story.arrive(35, vec![Event::resolved("a")]).await;
+        assert!(story.at(59, vec![]).await.is_empty());
+        assert!(story.at(64, vec![]).await.is_empty());
+        assert_eq!(story.at(65, vec![]).await, ["send resolved warning"]);
+        assert!(story.at(95, vec![]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_that_ends_when_it_was_to_be_told_waits_until_it_is_calm() {
+        let story = unstable(false, "").await;
+        assert!(story.ends(60).await.is_empty());
+        assert!(story.at(89, vec![]).await.is_empty());
+        assert_eq!(story.at(90, vec![]).await, ["send resolved warning"]);
+        assert!(story.at(120, vec![]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn its_end_is_told_if_it_comes_back_for_others() {
+        let story = unstable(false, "").await;
+        story.ends(35).await;
+        story.wait_until(40 * 60);
+        let events = vec![Routed {
+            event: other("a", Severity::Info),
+            destinations: Vec::new(),
+        }];
+        let store = &story.worker.store;
+        store.ingest("test", events, story.now()).await.unwrap();
+        assert!(story.work().await.is_empty());
+        assert_eq!(story.at(65, vec![]).await, ["send resolved warning"]);
+    }
+
+    #[tokio::test]
+    async fn its_end_is_told_if_it_came_back_and_ended_in_a_silence() {
+        let story = unstable(false, "").await;
+        story.ends(35).await;
+        story.arrive(40, a(Severity::Warning)).await;
+        story.act(crate::store::Action::Silence(Some(3_600))).await;
+        assert!(story.work().await.is_empty());
+        assert!(story.ends(50).await.is_empty());
+        assert_eq!(story.at(65, vec![]).await, ["send resolved warning"]);
+    }
+
+    #[tokio::test]
+    async fn the_old_message_says_that_it_is_back_once_the_silence_ends() {
+        let story = Story::new(true, "");
+        story.opens(0).await;
+        story.ends(5).await;
+        story.arrive(10, a(Severity::Critical)).await;
+        story.act(crate::store::Action::Silence(Some(600))).await;
+        assert_eq!(story.work().await, ["edit m1 resolved warning"]);
+        story.wait_until(20 * 60);
+        story.worker.store.wake(story.now()).await.unwrap();
+        assert_eq!(
+            story.work().await,
+            ["send open critical", "edit m1 escalated warning"]
+        );
     }
 }

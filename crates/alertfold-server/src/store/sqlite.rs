@@ -223,7 +223,7 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.shared_id
+                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision OR d.late_at <= ?2)
@@ -716,13 +716,13 @@ impl Place<'_> {
             )
             .optional()?;
         // It ended a moment ago, and here it is again.
-        let run: Option<(i64, i64)> = if before.is_none() && status == Status::Open {
+        let run: Option<(i64, i64, i64)> = if before.is_none() && status == Status::Open {
             t.query_row(
-                "SELECT episode, ifnull(recurring_since, first_seen) FROM incidents
+                "SELECT episode, ifnull(recurring_since, first_seen), id FROM incidents
                  WHERE source = ?1 AND key = ?2 AND status = 'resolved' AND resolved_at >= ?3
                  ORDER BY id DESC LIMIT 1",
                 params![self.source, details.key, self.now - CALM.as_millis() as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
         } else {
@@ -756,11 +756,20 @@ impl Place<'_> {
                 labels,
                 links,
                 self.now,
-                run.map_or(1, |(episode, _)| episode + 1),
-                run.map(|(_, since)| since),
+                run.map_or(1, |(episode, _, _)| episode + 1),
+                run.map(|(_, since, _)| since),
             ],
             |row| row.get(0),
         )?;
+        if let Some((_, _, last)) = run {
+            // The message of the last time says it, or once the silence ends.
+            t.execute(
+                "UPDATE incidents SET returned_as = ?2, revision = revision + (
+                     SELECT silenced_by IS NULL FROM known_incidents WHERE id = ?3)
+                 WHERE id = ?1",
+                params![last, details.severity.as_str(), id],
+            )?;
+        }
         let kind = match before {
             None => ChangeKind::Opened,
             Some(severity) if severity != details.severity.as_str() => ChangeKind::Severity,
@@ -849,6 +858,17 @@ fn record(
     now: i64,
     author: Option<&str>,
 ) -> Result<()> {
+    if matches!(kind, ChangeKind::Unsilenced | ChangeKind::SilenceEnded) {
+        // Now it is told that it is back, which the message of the last time did not say.
+        t.execute(
+            "UPDATE incidents SET revision = revision + 1
+             WHERE returned_as IS NOT NULL AND id = (
+                 SELECT max(p.id) FROM incidents i JOIN incidents p
+                     ON p.source = i.source AND p.key = i.key AND p.id < i.id
+                 WHERE i.id = ?1)",
+            params![id],
+        )?;
+    }
     if kind == ChangeKind::Repeated {
         let joined = t.execute(
             "UPDATE changes SET count = count + 1, last_at = ?2
@@ -914,7 +934,8 @@ fn share(
                     incident.id,
                     destination,
                     before.shared,
-                    now + CALM.as_millis() as i64,
+                    // Since it opened, however late this is.
+                    incident.first_seen.as_millisecond() + CALM.as_millis() as i64,
                 ],
             )?;
             before.replace(t, destination)?;
@@ -1089,8 +1110,13 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
 fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     let status = optional(row, "told_status", status)?;
     let severity = optional(row, "told_severity", parse)?;
+    let mut incident = incident(row)?;
+    if !row.get::<_, bool>("continued")? {
+        // For this destination it only ended.
+        incident.returned_as = None;
+    }
     Ok(Pending {
-        incident: incident(row)?,
+        incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
         attempts: row.get("attempts")?,
@@ -1110,7 +1136,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
-                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due
+                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
@@ -1194,6 +1220,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
             .get::<_, Option<i64>>("resolved_at")?
             .map(time)
             .transpose()?,
+        returned_as: optional(row, "returned_as", parse)?,
         acknowledged_by: row.get("acknowledged_by")?,
         silenced: match row.get("silenced_by")? {
             Some(by) => Some(Silence {

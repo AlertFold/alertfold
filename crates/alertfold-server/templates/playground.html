@@ -90,6 +90,7 @@
               <option value="service">there is a service</option>
               <option value="links">there are links</option>
               <option value="duration">it was resolved</option>
+              <option value="continuation">it ended and came back</option>
               <option value="quiet">it was closed without news</option>
               <option value="acknowledged_by">somebody is on it</option>
               <option value="silenced">it is silenced</option>
@@ -153,7 +154,7 @@
           <details>
             <summary>Worked out from the rest</summary>
             <div class="values made">
-              {% for name in ["icon", "duration", "quiet", "recurrence", "severity", "nature", "status", "id"] %}
+              {% for name in ["icon", "duration", "quiet", "recurrence", "continuation", "returned_as", "severity", "nature", "status", "id"] %}
               <div>{% call value(name, name) %}{% endcall %}<output data-made="{{ name }}"></output></div>
               {% endfor %}
             </div>

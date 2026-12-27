@@ -336,6 +336,9 @@ async fn prepare(
         });
     }
     incident.status = given.status;
+    if given.status != Status::Resolved {
+        incident.returned_as = None;
+    }
     incident.resolved_at = match given.status {
         Status::Resolved => incident.resolved_at,
         Status::Open | Status::Notice => None,
@@ -385,6 +388,7 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         count: 3,
         episode: 1,
         recurring_since: first_seen,
+        returned_as: None,
         first_seen,
         last_seen: now,
         resolved_at: None,

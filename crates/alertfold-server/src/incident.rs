@@ -57,6 +57,8 @@ pub struct Incident {
     pub last_seen: Timestamp,
     #[cfg_attr(test, ts(type = "string | null"))]
     pub resolved_at: Option<Timestamp>,
+    /// How severe it was when it came back, if it did soon after it ended.
+    pub returned_as: Option<Severity>,
     /// Who said that they are on it.
     pub acknowledged_by: Option<String>,
     pub silenced: Option<Silence>,
@@ -83,10 +85,22 @@ impl Group {
         self.incidents.iter().filter(is).count()
     }
 
+    /// Those that came back, worse or not, which another message tells.
+    fn returned(&self, worse: bool) -> usize {
+        let returned =
+            |incident: &&Incident| incident.returned_as.is_some() && incident.escalated() == worse;
+        self.incidents.iter().filter(returned).count()
+    }
+
+    /// Those that ended, and did not come back.
+    pub fn resolved(&self) -> usize {
+        self.count(Status::Resolved) - self.returned(true) - self.returned(false)
+    }
+
     /// "3 open, 2 resolved", "all 5 resolved" or "5 new".
     pub fn state(&self) -> String {
         let total = self.incidents.len();
-        let (open, resolved) = (self.count(Status::Open), self.count(Status::Resolved));
+        let (open, resolved) = (self.count(Status::Open), self.resolved());
         let mut parts = Vec::new();
         if resolved == total {
             return format!("all {total} resolved");
@@ -94,6 +108,8 @@ impl Group {
         for (count, what) in [
             (open, "open"),
             (self.count(Status::Notice), "new"),
+            (self.returned(true), "escalated"),
+            (self.returned(false), "continued"),
             (resolved, "resolved"),
         ] {
             if count > 0 {
@@ -231,6 +247,8 @@ impl Incident {
     /// How it is, at a glance.
     pub fn icon(&self) -> &'static str {
         match (self.status, self.severity) {
+            (Status::Resolved, _) if self.escalated() => "⏫",
+            (Status::Resolved, _) if self.returned_as.is_some() => "🔁",
             (Status::Resolved, _) if self.quiet().is_some() => "⚪",
             (Status::Resolved, _) => "✅",
             (_, Severity::Critical) => "🔴",
@@ -253,8 +271,25 @@ impl Incident {
     /// said that it ended.
     pub fn quiet(&self) -> Option<String> {
         self.resolved_at
-            .filter(|end| *end > self.last_seen)
+            .filter(|end| *end > self.last_seen && self.returned_as.is_none())
             .map(|end| duration(end.as_second() - self.last_seen.as_second()))
+    }
+
+    /// Whether it came back worse than it was.
+    fn escalated(&self) -> bool {
+        self.returned_as.is_some_and(|now| now > self.severity)
+    }
+
+    /// "Escalated: it came back as critical" or "Continued: it came back as warning",
+    /// if it did.
+    pub fn continuation(&self) -> Option<String> {
+        let how = if self.escalated() {
+            "Escalated"
+        } else {
+            "Continued"
+        };
+        self.returned_as
+            .map(|severity| format!("{how}: it came back as {severity}"))
     }
 
     /// "3rd time in 20m", if it came back.
@@ -265,7 +300,7 @@ impl Incident {
 
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
-        if self.quiet().is_some() {
+        if self.quiet().is_some() || self.returned_as.is_some() {
             return None;
         }
         self.resolved_at

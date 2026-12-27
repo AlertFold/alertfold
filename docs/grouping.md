@@ -83,6 +83,9 @@ minutes. You are still notified if:
 - it becomes more severe than you have been notified of
 - it opened while it was silenced, and the silence expires
 
+If it comes back in a new message, the old one says that it escalated, if it is more severe
+now, or that it continued, instead of that it is resolved.
+
 Where messages can't be edited, such as in email, Alertfold sends nothing while the alert
 keeps coming back, and tells you that it is resolved after 30 calm minutes.
 
@@ -101,7 +104,7 @@ For Telegram, use `group_template` to customize grouped messages, or
 | `icon`, `nature` | Icon and nature of the group |
 | `title` | Name of the nature, such as `Outages` |
 | `state` | Summary, such as `2 open, 1 resolved` |
-| `total`, `open`, `resolved` | Number of alerts |
+| `total`, `open`, `resolved` | Number of alerts. `resolved` leaves out those that came back in another message |
 | `alerts` | Listed alerts. Each one has the variables of a message template, plus `url` |
 | `more` | Number of alerts that aren't listed |
 

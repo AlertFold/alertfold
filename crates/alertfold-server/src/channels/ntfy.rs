@@ -186,6 +186,9 @@ fn body(topic: &str, message: &Message) -> Value {
 
 fn message(incident: &Incident) -> Message {
     let mut lines = Vec::new();
+    if let Some(continuation) = incident.continuation() {
+        lines.push(continuation);
+    }
     if let Some(quiet) = incident.quiet() {
         lines.push(format!("Closed: no news of it for {quiet}"));
     }
@@ -330,6 +333,7 @@ mod tests {
             count: 1,
             episode: 1,
             recurring_since: at(0),
+            returned_as: None,
             first_seen: at(0),
             last_seen: at(60),
             resolved_at: None,
@@ -494,5 +498,35 @@ mod tests {
         );
         assert_eq!(message.priority, 5);
         assert_eq!(group_message(&group(vec![resolved()])).priority, QUIET);
+    }
+
+    #[test]
+    fn one_that_ended_and_came_back_does_not_say_that_it_is_over() {
+        let mut incident = incident();
+        incident.status = Status::Resolved;
+        incident.severity = Severity::Warning;
+        incident.resolved_at = Some(incident.last_seen);
+        for (returned_as, icon, first) in [
+            (None, "✅", "Resolved after 1m"),
+            (
+                Some(Severity::Critical),
+                "⏫",
+                "Escalated: it came back as critical",
+            ),
+            (
+                Some(Severity::Warning),
+                "🔁",
+                "Continued: it came back as warning",
+            ),
+            (
+                Some(Severity::Info),
+                "🔁",
+                "Continued: it came back as info",
+            ),
+        ] {
+            incident.returned_as = returned_as;
+            assert_eq!(incident.icon(), icon);
+            assert_eq!(message(&incident).text.lines().next(), Some(first));
+        }
     }
 }

@@ -99,6 +99,7 @@ async fn incidents(url: &str) -> BTreeMap<i64, Value> {
             for field in [
                 "episode",
                 "recurring_since",
+                "returned_as",
                 "first_seen",
                 "last_seen",
                 "resolved_at",

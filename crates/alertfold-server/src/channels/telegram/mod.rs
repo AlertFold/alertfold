@@ -516,6 +516,7 @@ mod tests {
             count: 1,
             episode: 1,
             recurring_since: Timestamp::UNIX_EPOCH,
+            returned_as: None,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,

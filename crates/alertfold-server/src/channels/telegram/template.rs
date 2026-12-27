@@ -18,6 +18,9 @@ use crate::{
 /// The one there is without any in the configuration, and what the playground
 /// starts with.
 pub const STANDARD: &str = r#"{{ icon }} <b>{{ title }}</b>
+{%- if continuation %}
+{{ continuation }}
+{%- endif %}
 {%- if duration %}
 Resolved after {{ duration }}
 {%- endif %}
@@ -84,6 +87,8 @@ struct Variables<'a> {
     quiet: Option<String>,
     /// Which time in a row it is, if it keeps coming back.
     recurrence: Option<String>,
+    /// How it came back, if it did after it ended.
+    continuation: Option<String>,
 }
 
 impl<'a> Variables<'a> {
@@ -93,6 +98,7 @@ impl<'a> Variables<'a> {
             duration: incident.duration(),
             quiet: incident.quiet(),
             recurrence: incident.recurrence(),
+            continuation: incident.continuation(),
             incident,
         }
     }
@@ -135,8 +141,9 @@ pub fn values(incident: &Incident) -> serde_json::Value {
     serde_json::to_value(Variables::new(incident)).unwrap_or_default()
 }
 
-pub const VARIABLES: [&str; 22] = [
+pub const VARIABLES: [&str; 24] = [
     "acknowledged_by",
+    "continuation",
     "count",
     "duration",
     "episode",
@@ -151,6 +158,7 @@ pub const VARIABLES: [&str; 22] = [
     "recurrence",
     "recurring_since",
     "resolved_at",
+    "returned_as",
     "service",
     "severity",
     "silenced",
@@ -262,7 +270,7 @@ impl GroupTemplate {
                 state: group.state(),
                 total: group.incidents.len(),
                 open: group.count(Status::Open),
-                resolved: group.count(Status::Resolved),
+                resolved: group.resolved(),
                 alerts: alerts.collect(),
                 more: group.incidents.len() - named,
             });
@@ -425,6 +433,7 @@ mod tests {
             count: 2,
             episode: 1,
             recurring_since: Timestamp::UNIX_EPOCH,
+            returned_as: None,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,

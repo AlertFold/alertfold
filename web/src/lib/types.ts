@@ -33,6 +33,10 @@ episode: number,
  */
 recurring_since: string, first_seen: string, last_seen: string, resolved_at: string | null, 
 /**
+ * How severe it was when it came back, if it did soon after it ended.
+ */
+returned_as: Severity | null, 
+/**
  * Who said that they are on it.
  */
 acknowledged_by: string | null, silenced: Silence | null, };

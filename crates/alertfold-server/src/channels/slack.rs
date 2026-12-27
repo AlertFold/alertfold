@@ -278,6 +278,9 @@ fn message(incident: &Incident) -> Message {
     let mut message = Message::default();
     message.text(format!("{} ", incident.icon()));
     message.bold(cut(&incident.title, MAX_LINE));
+    if let Some(continuation) = incident.continuation() {
+        message.text(format!("\n{continuation}"));
+    }
     if let Some(quiet) = incident.quiet() {
         message.text(format!("\nClosed: no news of it for {quiet}"));
     }
@@ -423,6 +426,7 @@ mod tests {
             count: 1,
             episode: 1,
             recurring_since: at(0),
+            returned_as: None,
             first_seen: at(0),
             last_seen: at(60),
             resolved_at: None,

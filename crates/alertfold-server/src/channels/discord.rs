@@ -326,6 +326,9 @@ fn name(thread: Option<&str>, id: &str) -> String {
 
 fn message(incident: &Incident, sound_from: Severity) -> Message {
     let mut lines = Vec::new();
+    if let Some(continuation) = incident.continuation() {
+        lines.push(continuation);
+    }
     if let Some(quiet) = incident.quiet() {
         lines.push(format!("Closed: no news of it for {quiet}"));
     }
@@ -418,7 +421,9 @@ fn group_message(group: &Group, sound_from: Severity) -> Message {
 
 fn color(incident: &Incident) -> u32 {
     match (incident.status, incident.severity) {
-        (Status::Resolved, _) if incident.quiet().is_some() => 0x57_60_6a,
+        (Status::Resolved, _) if incident.quiet().or(incident.continuation()).is_some() => {
+            0x57_60_6a
+        }
         (Status::Resolved, _) => 0x1a_7f_37,
         (_, Severity::Critical) => 0xcf_22_2e,
         (_, Severity::Warning) => 0xbc_4c_00,
@@ -563,6 +568,7 @@ mod tests {
             count: 1,
             episode: 1,
             recurring_since: at(0),
+            returned_as: None,
             first_seen: at(0),
             last_seen: at(60),
             resolved_at: None,

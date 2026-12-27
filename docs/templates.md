@@ -31,6 +31,8 @@ from the alert are escaped automatically.
 | `first_seen`, `last_seen`, `resolved_at` | Timestamps |
 | `duration` | How long the alert was open. Only set once it is resolved |
 | `recurrence` | Which time in a row it is, such as `3rd time in 20m`. Only set if it came back within 30 minutes |
+| `continuation` | How the alert came back within 30 minutes of being resolved, such as `Escalated: it came back as critical`. `duration` and `quiet` aren't set then |
+| `returned_as` | The severity it came back with |
 | `episode`, `recurring_since` | The same as a number, and when the first of those times began |
 | `quiet` | True if the alert was closed because its source stopped reporting it |
 
