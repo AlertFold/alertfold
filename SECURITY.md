@@ -1,22 +1,22 @@
-# Security
+# Security policy
 
-If you find a vulnerability in Alertfold, please **do not open an issue**: everybody
-can read it before there is a fix.
+## Reporting a vulnerability
 
-[Report it in private](../../security/advisories/new) instead, which is **Report a
-vulnerability** in the Security tab of this repository, or write to
-security@alertfold.com. It helps to say:
+Please **don't open a public issue** for security vulnerabilities.
 
-- What somebody could do with it, and what they need for that
-- How to see it happen, with the version or commit and the part of the
-  configuration that matters
-- Whether somebody else knows about it
+[Report it privately](../../security/advisories/new) from the **Security** tab of this
+repository, or send an email to security@alertfold.com. Include as much of this as you
+can:
 
-Take out tokens, passwords and the content of real alerts first.
+- The impact of the vulnerability and what an attacker needs to exploit it
+- Steps to reproduce it, with the version or commit and the relevant configuration
+- Whether anyone else knows about it
 
-You will get an answer, and the credit when the fix is published, unless you
-prefer not to.
+Remove tokens, passwords and the content of real alerts from your report.
 
-## Versions
+We will reply to every report and credit you when the fix is published, unless you prefer
+to remain anonymous.
 
-Fixes are made for the latest version only.
+## Supported versions
+
+Only the latest version receives security fixes.

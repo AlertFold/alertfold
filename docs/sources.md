@@ -1,39 +1,45 @@
 # Sources
 
-Each source has a token of its own, sent as `Authorization: Bearer ...`. They
-all post to `/api/v1/events`: the token says which source it is, and `kind`
-says how to read what it sends. GitHub is different: it signs with the token.
+A source is a tool that sends alerts to Alertfold. Every source posts to
+`/api/v1/events` and authenticates with its own token in the `Authorization: Bearer`
+header. The token identifies the source, and its `kind` determines how the request is
+parsed. GitHub is the exception: it signs requests with the token instead of sending it.
 
-| Answer | Meaning |
+| Status | Meaning |
 |---|---|
-| 202 | Kept. It will reach its destinations |
-| 401 | No source has that token, or signed it |
-| 403 | The source may not send that nature |
-| 413 | Over 16 MB |
-| 422 | It cannot be read; the body says why |
+| 202 | The alert was stored and will be delivered |
+| 401 | The token or signature doesn't match any source |
+| 403 | The source isn't allowed to send alerts of this nature |
+| 413 | The request is larger than 16 MB |
+| 422 | The request couldn't be parsed. The response body explains why |
 
-## Your own events (`kind = "events"`)
+## Custom events (`kind = "events"`)
 
-One event, or a list of them, which is taken whole or not at all.
+The request body is a JSON event or an array of events. If any event in an array is
+invalid, the whole request is rejected.
 
-| Field | |
-|---|---|
-| `status` | `firing`, `resolved`, or `notice` for what happens once and has no end |
-| `key` | What identifies the problem. The same key is the same problem |
-| `nature` | `outage`, `degradation`, `security`, `vulnerability`, `update`, `task` |
-| `severity` | `info`, `warning`, `critical` |
-| `title` | |
-| `summary`, `service` | Optional |
-| `labels` | Optional, an object of texts |
-| `links` | Optional, a list of `{"title", "url"}` |
+| Field | Required | Description |
+|---|---|---|
+| `status` | Yes | `firing`, `resolved`, or `notice` for one-off events that are never resolved |
+| `key` | Yes | Identifies the problem. Events with the same key belong to the same alert |
+| `nature` | Yes | `outage`, `degradation`, `security`, `vulnerability`, `update` or `task` |
+| `severity` | Yes | `info`, `warning` or `critical` |
+| `title` | Yes | Short description of the problem |
+| `summary` | No | Additional details |
+| `service` | No | Affected service |
+| `labels` | No | Object with string values |
+| `links` | No | Array of objects with a `title` and a `url` |
 
-`resolved` only needs the `key`. A `notice` is told once per key: give each
-occurrence its own, such as `deploy/1.4.2`.
+A `resolved` event only needs `status` and `key`.
 
-## Jobs that have to report (`kind = "jobs"`)
+A `notice` is delivered once per key. Use a different key for each occurrence, such as
+`deploy/1.4.2`.
 
-A backup that stops running says nothing. Here each job reports when it ends, and
-Alertfold tells you if one fails, or if it says nothing for too long.
+## Scheduled jobs (`kind = "jobs"`)
+
+Use this source to monitor backups, cron jobs and other tasks that run on a schedule.
+Each job reports when it finishes, and Alertfold opens an alert if a job fails or doesn't
+report in time.
 
 ```toml
 [[sources]]
@@ -44,14 +50,14 @@ token = { env = "ALERTFOLD_CRON_TOKEN" }
 [[sources.jobs]]
 name = "backup-db-1"
 max_silence = "26h"
-severity = "critical" # by default, "warning"
+severity = "critical"   # defaults to "warning"
 ```
 
-`max_silence` is the longest time without a report, in minutes (`"90m"`), hours or
-days (`"8d"`). Make it longer than the time between two of them: one that runs
-every night may take longer some day, and one day a year has 25 hours.
+`max_silence` is the maximum time between two reports, in minutes (`"90m"`), hours
+(`"26h"`) or days (`"8d"`). Leave some margin over the job's schedule. For a daily job,
+26 hours allows for a slow run and for the extra hour when daylight saving time ends.
 
-At the end of the job:
+Report the result at the end of the job:
 
 ```sh
 /usr/local/bin/backup
@@ -61,25 +67,30 @@ curl -sS --fail --retry 5 --retry-connrefused --max-time 10 -o /dev/null \
   https://alerts.example.com/api/v1/events
 ```
 
-| Field | |
-|---|---|
-| `job` | Its name in the configuration |
-| `status` | `ok`, `failed`, or its exit status, where 0 is `ok` |
-| `summary` | Optional, for one that fails: the last lines of its log, for example |
+| Field | Required | Description |
+|---|---|---|
+| `job` | Yes | Name of the job in the configuration |
+| `status` | Yes | `ok`, `failed` or the exit status of the job, where `0` means success |
+| `summary` | No | Details shown when the job fails, such as the last lines of its log |
 
-- With `set -e` a script stops at the first error, before it reports. It is still
-  missed, but later: report from whatever starts the script instead.
-- A job that fails, or that is missed, has one alert, which ends when it reports
-  `ok`. Failing is also a report.
-- One that has never reported is missed too, counting from when Alertfold first
-  had it in its configuration.
-- Alertfold looks every 30 seconds, and not in its first five minutes. If it was
-  down when a job reported, and trying again was not enough, the job is missed until
-  the next time.
-- Alertfold cannot tell you that it is down itself: watch its `/healthz` with
-  something else.
+A script that uses `set -e` exits at the first error, before it reaches the `curl`
+command. Run the script from a wrapper that reports its exit status. Otherwise, you only
+find out when `max_silence` expires.
+
+Each job has at most one open alert, which is resolved the next time it reports success.
+A job that has never reported is measured from the moment Alertfold first loaded it from
+the configuration.
+
+Overdue jobs are checked every 30 seconds, starting five minutes after Alertfold starts.
+If Alertfold is down when a job reports and the retries fail, the job is marked as overdue
+until its next successful run.
+
+This source can't detect that Alertfold itself is down. Monitor its `/healthz` endpoint
+with an external tool.
 
 ## Alertmanager (`kind = "alertmanager"`)
+
+Add a webhook receiver to the Alertmanager configuration:
 
 ```yaml
 receivers:
@@ -87,13 +98,16 @@ receivers:
     webhook_configs:
       - url: https://alerts.example.com/api/v1/events
         send_resolved: true
-        # The message changes by itself, so there is no need to group.
         http_config:
           authorization:
             credentials_file: /run/secrets/alertfold_token
 ```
 
-Say what an alert is with a label in its rule:
+Alertfold deduplicates alerts itself, so you don't need to group them in Alertmanager.
+
+### Nature and severity
+
+Set the nature of an alert with a label in its rule:
 
 ```yaml
 - alert: DiskSpaceLow
@@ -102,36 +116,50 @@ Say what an alert is with a label in its rule:
     nature: degradation
 ```
 
-Without a `nature` label it is the `nature` of the source, if it has one, and
-otherwise an outage if it is critical and degradation if not.
+If a rule has no `nature` label, Alertfold uses the `nature` configured in the source. If
+that isn't set either, critical alerts are treated as an `outage` and the rest as
+`degradation`.
 
-Some rules find something that happened, such as a login, and not a problem that
-lasts. Their end only means that time passed. With the label `once: "true"` they
-are a notice, which is never resolved, and the next time is a new one.
+### One-off events
 
-An alert that ends while Alertmanager mutes it, with a silence or an
-`inhibit_rule`, is never resolved, because Alertmanager does not tell. What is
-going on is repeated every `repeat_interval`, so `stale_after_hours` in the
-source closes what is not. Make it more than twice that interval:
+Some rules detect an event, such as a login, rather than an ongoing problem. Add the
+label `once: "true"` to these rules. Each occurrence is then sent as a notice, which is
+never resolved.
+
+### Stale alerts
+
+Alertmanager doesn't send a resolved notification if the alert ends while it is muted by
+a silence or an inhibition rule. In Alertfold, that alert would stay open forever.
+
+To avoid this, set `stale_after_hours` in the source. Alertmanager resends active alerts
+every `repeat_interval`, so Alertfold can close the ones it hasn't received for a while.
+Use a value greater than twice your `repeat_interval`:
 
 ```toml
 [[sources]]
 name = "prometheus"
 kind = "alertmanager"
-stale_after_hours = 12 # repeat_interval: 4h
+token = { env = "ALERTFOLD_ALERTMANAGER_TOKEN" }
+stale_after_hours = 12   # for a repeat_interval of 4h
 ```
 
-- The message says that there is no news of it, and not that it is resolved.
-- It is closed when the source sends something else. If the source is down,
-  nothing is closed.
-- If it is still going on, the next time it is a new alert.
+The message states that the source stopped reporting the alert, not that it was resolved.
+If the source reports it again later, a new alert is opened.
 
-Leave it out for a source that does not repeat, such as Gatus or Trivy.
+Stale alerts are only closed while the source keeps sending other alerts, so an
+Alertmanager outage doesn't close anything.
 
-The link to Prometheus is only there if it opens from outside: start it with
-`--web.external-url=https://prometheus.example.com`.
+Don't use this option with sources that don't resend active alerts, such as Gatus or
+Trivy.
+
+### Prometheus links
+
+Alerts include a link to Prometheus only if its URL is reachable from outside. Start
+Prometheus with `--web.external-url=https://prometheus.example.com`.
 
 ## Gatus (`kind = "gatus"`)
+
+Add a custom alerting provider to the Gatus configuration:
 
 ```yaml
 alerting:
@@ -154,11 +182,15 @@ alerting:
       send-on-resolved: true
 ```
 
-These are lines and not JSON because Gatus does not escape what it fills in.
-`errors` goes last. `probe` is optional, and tells apart several Gatus that
-watch the same things.
+The body uses plain text because Gatus doesn't escape placeholders, which could produce
+invalid JSON. Keep `errors` as the last line.
+
+`probe` is optional. Use it to tell instances apart when several of them monitor the same
+endpoints.
 
 ## Diun (`kind = "diun"`)
+
+Add a webhook notifier to the Diun configuration:
 
 ```yaml
 notif:
@@ -169,20 +201,20 @@ notif:
       authorization: Bearer the-token
 ```
 
-Each version of an image is told once, however many Diun report it.
+You are notified once per image version, even if several Diun instances report it.
 
-| Diun says | The message | |
+| Diun status | Example message | Meaning |
 |---|---|---|
-| `new` | "nginx 1.30.9 is available" | A tag that Diun had not seen |
-| `update` | "nginx 1.30.9 was rebuilt" | The same version, often with security fixes |
-| `update` | "nginx 1.30 has changed" | A tag that moves: a newer version, or a rebuild |
+| `new` | nginx 1.30.9 is available | Diun found a tag it hadn't seen before |
+| `update` | nginx 1.30.9 was rebuilt | The same version was published again, often with security fixes |
+| `update` | nginx 1.30 has changed | A floating tag now points to a newer version or a rebuild |
 
-On its own, Diun only looks at the tag that runs. To hear of newer versions, set
-its `watchMode` to `semver`.
+By default, Diun only watches the tag that is running. To be notified of newer versions,
+set `watchMode` to `semver`.
 
 ## Trivy (`kind = "trivy"`)
 
-One report for each image:
+Scan each image and send the JSON report:
 
 ```sh
 trivy image --scanners vuln --severity HIGH,CRITICAL --list-all-pkgs=false \
@@ -191,29 +223,37 @@ curl --fail -H "Authorization: Bearer $TOKEN" --data-binary @report.json \
   https://alerts.example.com/api/v1/events
 ```
 
-Each image has up to two alerts, which end when a later report no longer has
-those vulnerabilities:
+Alertfold opens up to two alerts per image and resolves them when a later report no
+longer contains the vulnerabilities:
 
-- **With a fix**, as severe as the worst one: critical, warning for high, and
-  information for the rest.
-- **Without a fix yet**, always information. A route with
-  `min_severity = "warning"` leaves these only in the page.
+- **Fixable vulnerabilities.** The severity depends on the worst one: `critical` for
+  critical, `warning` for high and `info` for the rest.
+- **Vulnerabilities without a fix.** Always `info`. To see these only in the web
+  interface, use a route with `min_severity = "warning"`.
 
-For Trivy, a fix is a newer version of the library. That does not mean that the
-image has a version with it. To be told only of what an update really fixes, send
-the reports of both, or `null` if there is no update:
+### Comparing with an update
+
+Trivy considers a vulnerability fixable when the affected package has a patched version.
+The image itself may not have been rebuilt with it yet. To be alerted only about
+vulnerabilities that an image update fixes, scan both versions and send the two reports
+together:
 
 ```sh
 jq -n --slurpfile current old.json --slurpfile update new.json \
   '{current: $current[0], update: $update[0]}'
 ```
 
-An image is the same one in every version, so scan the one that runs. For one
-that is no longer used, send `{"ArtifactName": "nginx:1.30.9"}`.
+If no update is available, set `update` to `null`.
+
+### Removing an image
+
+Alerts are tracked by image name, regardless of the tag, so scan the version you are
+running. When you stop using an image, resolve its alerts by sending
+`{"ArtifactName": "nginx:1.30.9"}`.
 
 ## CrowdSec (`kind = "crowdsec"`)
 
-In `/etc/crowdsec/notifications/alertfold.yaml`:
+Create `/etc/crowdsec/notifications/alertfold.yaml`:
 
 ```yaml
 type: http
@@ -230,29 +270,38 @@ headers:
   Authorization: Bearer the-token
 ```
 
-And in each profile of `profiles.yaml` that should tell:
+Then enable it in each profile of `profiles.yaml` that should send alerts:
 
 ```yaml
 notifications:
   - alertfold
 ```
 
-`cscli notifications test alertfold` sends an example. Each alert is a notice,
-told once. Nobody is told when a ban ends.
+Run `cscli notifications test alertfold` to send a test alert.
 
-| CrowdSec | The message | Severity |
+CrowdSec alerts are sent as notices. You aren't notified when a ban expires.
+
+| Decision | Example message | Severity |
 |---|---|---|
-| Decided something | "198.51.100.23 was banned: ssh-bf" | `info` |
-| Is simulating | "198.51.100.23 would have been banned: ssh-bf" | `info` |
-| Only saw it | "198.51.100.23 was not blocked: ssh-bf" | `warning` |
+| Applied | 198.51.100.23 was banned: ssh-bf | `info` |
+| Simulated | 198.51.100.23 would have been banned: ssh-bf | `info` |
+| None | 198.51.100.23 was not blocked: ssh-bf | `warning` |
 
-The last one needs a profile without decisions: with the standard ones, CrowdSec
-only tells what it decides. What its `contexts` add is in the message.
+CrowdSec's default profiles only notify about alerts that result in a decision. To
+receive the others, add a profile without decisions. Any context you have configured in
+CrowdSec is included in the message.
 
-The page has an area for CrowdSec: who attacks, from where, what and how. Its
-bans are only there, and not in the lists of all the alerts. To tell apart the
-servers of an attack that is not on a website, such as SSH, add a context named
-`server`, for example in `/etc/crowdsec/contexts/alertfold.yaml`:
+A server exposed to the internet can generate many bans a day. To see them only in the
+web interface, use a route with `min_severity = "warning"`.
+
+### CrowdSec dashboard
+
+The web interface has a section for CrowdSec that shows the source addresses, countries,
+targets and scenarios of each attack. Bans are listed there instead of in the main alert
+list.
+
+To identify the server targeted by attacks that aren't against a website, such as SSH,
+add a `server` context, for example in `/etc/crowdsec/contexts/alertfold.yaml`:
 
 ```yaml
 context:
@@ -260,9 +309,10 @@ context:
     - evt.Meta.machine
 ```
 
-CrowdSec's own counters say if it works: whether it reads the logs and
-understands them, and whether the servers ask it for the addresses to block. For
-that, tell Alertfold where its Prometheus metrics are:
+### Health metrics
+
+Alertfold can read CrowdSec's Prometheus metrics to check that it is parsing your logs
+and that your bouncers are requesting decisions. Set `metrics_url` in the source:
 
 ```toml
 [[sources]]
@@ -272,14 +322,15 @@ token = { env = "ALERTFOLD_CROWDSEC_TOKEN" }
 metrics_url = "http://crowdsec:6060/metrics"
 ```
 
-Alertfold reads them every minute, and keeps a day of them in memory. CrowdSec
-only listens on 127.0.0.1 unless its `config.yaml` says otherwise in
-`prometheus.listen_addr`. Nobody but Alertfold and Prometheus has to reach that
-port: it has no password.
+The metrics are read every minute, and the last 24 hours are kept in memory.
 
-The map of where the attacks come from shows your servers too, if you say where
-they are. With `metrics_url`, one that no longer asks CrowdSec what to block is
-marked, if it has the same name there:
+CrowdSec exposes metrics on `127.0.0.1` by default. To change this, set
+`prometheus.listen_addr` in its `config.yaml`. The endpoint has no authentication, so
+only make it reachable from Alertfold and Prometheus.
+
+### Server locations
+
+To show your servers on the attack map, add their coordinates:
 
 ```toml
 [[places]]
@@ -289,16 +340,16 @@ longitude = -9.14
 servers = ["edge-1", "db-1"]
 ```
 
-On a server that anyone can reach, this is many messages a day. A route with
-`min_severity = "warning"` leaves the bans only in the page.
+If `metrics_url` is set and a server has the same name as its CrowdSec bouncer, the map
+also marks it when it stops requesting decisions.
 
 ## fail2ban (`kind = "fail2ban"`)
 
-In `/etc/fail2ban/action.d/alertfold.conf`:
+Create `/etc/fail2ban/action.d/alertfold.conf`:
 
 ```ini
 [Definition]
-# Not again for each address when fail2ban restarts.
+# Don't report existing bans again when fail2ban restarts.
 norestored = 1
 actionban = curl -sSf --max-time 10 -o /dev/null -H @/etc/fail2ban/alertfold.header \
             --data-urlencode "host=<fq-hostname>" \
@@ -311,14 +362,14 @@ actionban = curl -sSf --max-time 10 -o /dev/null -H @/etc/fail2ban/alertfold.hea
             https://alerts.example.com/api/v1/events
 ```
 
-The token goes in `/etc/fail2ban/alertfold.header`, that only root can read, so
-that it is not in the list of processes:
+Store the token in `/etc/fail2ban/alertfold.header`, readable only by root, so that it
+doesn't appear in the process list:
 
 ```
 Authorization: Bearer the-token
 ```
 
-And in `jail.local`, after the action that bans:
+Then add the action to `jail.local`, after the one that applies the ban:
 
 ```ini
 [DEFAULT]
@@ -326,45 +377,48 @@ action = %(action_)s
          alertfold
 ```
 
-Each ban is a notice with severity `info`, and nobody is told when it ends.
-`host` tells apart several servers that share a source. `matches` are the lines
-of the log that caused it: leave it out if they should not reach your
-destinations. Only `jail`, `ip` and `time` are needed.
+Each ban is sent as a notice with severity `info`. You aren't notified when it expires.
+
+Only `jail`, `ip` and `time` are required. Use `host` to tell servers apart when several
+of them share a source. `matches` contains the log lines that triggered the ban, so remove
+it if you don't want them to reach your destinations.
 
 ## Beszel (`kind = "beszel"`)
 
-In Beszel, in Settings → Notifications, add this as a webhook and press the
-button to test it:
+In Beszel, go to **Settings → Notifications** and add this webhook URL. You can test it
+from the same page:
 
 ```
 generic://alerts.example.com/api/v1/events?template=json&@Authorization=Bearer the-token
 ```
 
-Without TLS, add `&disabletls=yes`. If Alertfold has a private address, only an
-administrator of Beszel can send there.
+If Alertfold isn't behind TLS, add `&disabletls=yes`. If it has a private address, only
+Beszel administrators can send notifications to it.
 
-| Beszel says | Nature | Severity |
+| Beszel alert | Nature | Severity |
 |---|---|---|
-| A system is down | `outage` | `critical` |
-| CPU, memory, disk, battery and the like, containers, services and network | `degradation` | `warning` |
-| A certificate expires soon, or has expired | `task` | `warning`, `critical` |
-| A disk (SMART) or a storage pool is failing | `degradation` | `warning`, `critical` |
+| System down | `outage` | `critical` |
+| CPU, memory, disk, battery, containers, services, network and similar | `degradation` | `warning` |
+| Certificate about to expire, or expired | `task` | `warning` or `critical` |
+| Disk (SMART) or storage pool failure | `degradation` | `warning` or `critical` |
 
-Beszel does not tell when a disk or a storage pool is well again, so those are
-notices. The others end when Beszel says so, and it does not always: not during
-its quiet hours, nor if the system or the alert is paused or deleted. Use the
-silences of Alertfold instead of the quiet hours of Beszel, or the alert stays
-open.
+### Limitations
 
-Beszel only sends text, so this reads the titles of its version 0.21. One that it
-does not know arrives as a notice.
+- Beszel doesn't report when a disk or a storage pool recovers, so those alerts are sent
+  as notices.
+- Beszel doesn't send a resolved notification during quiet hours, or if the system or the
+  alert is paused or deleted. The alert then stays open in Alertfold. Silence alerts in
+  Alertfold instead of using quiet hours.
+- Beszel only sends text, so Alertfold identifies alerts by their title. It supports the
+  titles used in Beszel 0.21. Alerts it doesn't recognize are sent as notices.
 
 ## Healthchecks (`kind = "healthchecks"`)
 
-In Healthchecks, in Integrations, add a webhook. It has two halves, for when a
-check goes down and for when it is up again. Fill in both with the same:
+In Healthchecks, go to **Integrations** and add a webhook. Use the same settings for the
+"down" and "up" events:
 
 - **Method and URL:** `POST https://alerts.example.com/api/v1/events`
+- **Request headers:** `Authorization: Bearer the-token`
 - **Request body:**
 
   ```
@@ -375,57 +429,96 @@ check goes down and for when it is up again. Fill in both with the same:
   }
   ```
 
-- **Request headers:** `Authorization: Bearer the-token`
+If you self-host Healthchecks and Alertfold has a private address, set
+`INTEGRATIONS_ALLOW_PRIVATE_IPS=True` in Healthchecks.
 
-If Alertfold has a private address, Healthchecks needs
-`INTEGRATIONS_ALLOW_PRIVATE_IPS=True`.
+A check that goes down opens a `task` alert with severity `warning`, which is resolved
+when the check is up again. The title says that the job failed if it reported an exit
+status. Otherwise it says that the check is down, because Healthchecks doesn't include the
+reason.
 
-Each check that is down is a `task` with severity `warning`, which ends when it
-is up. The title says that it failed if the job sent its exit status, and
-otherwise only that it is down, because Healthchecks does not say why.
-
-The address to ping a check is a secret: whoever has it can say that the job ran.
-Healthchecks sends it, and Alertfold keeps the identifier in its database, but
-neither is ever in a message or in the page. The link goes to the first page of
-Healthchecks for the same reason.
+Anyone who has a check's ping URL can report a successful run, so Alertfold treats it as a
+secret. The check's identifier is stored in the database but never shown in messages or in
+the web interface. For the same reason, alerts link to the Healthchecks home page and not
+to the check.
 
 ## GitHub (`kind = "github"`)
 
-In a repository, in Settings → Webhooks, add one:
+In your repository, go to **Settings → Webhooks** and add a webhook:
 
-- **Payload URL:** `https://alerts.example.com/api/v1/events`. GitHub has to be
-  able to reach it from the internet.
+- **Payload URL:** `https://alerts.example.com/api/v1/events`. It must be reachable from
+  the internet.
 - **Content type:** `application/json`.
-- **Secret:** the token of the source. GitHub signs with it what it sends, so
-  several webhooks can share a source.
-- **Events:** choose "Let me select individual events" and the ones of the table.
-  The others are taken and ignored.
+- **Secret:** the token of the source. You can use the same source for several
+  repositories.
+- **Events:** choose **Let me select individual events** and select the ones in this
+  table. Any other event is ignored.
 
 | Event | Nature | Severity |
 |---|---|---|
-| Dependabot alerts | `vulnerability` | `critical`, `warning` if it is high, `info` for the rest |
-| Code scanning alerts | `vulnerability` | The same. If the rule is not about security, `warning` for an error and `info` for the rest |
-| Secret scanning alerts | `security` | `critical`. It says what kind of secret, never which one |
+| Dependabot alerts | `vulnerability` | `critical` for critical, `warning` for high, `info` for the rest |
+| Code scanning alerts | `vulnerability` | Same as Dependabot. For rules that aren't about security, `warning` for errors and `info` for the rest |
+| Secret scanning alerts | `security` | `critical`. The message includes the type of secret but never its value |
 | Workflow runs | `task` | `warning` |
 
-They end when GitHub says that they are fixed or closed, and a workflow when it
-works again. Workflows and code scanning only count in the default branch: those
-of a pull request are already told there.
+Alerts are resolved when GitHub reports them as fixed or closed. A workflow alert is
+resolved when the workflow succeeds again. Workflow runs and code scanning alerts are only
+reported for the default branch.
 
-GitHub does not try again if Alertfold does not answer. What was lost can be sent
-again from "Recent deliveries", in the settings of the webhook.
+GitHub doesn't retry failed deliveries. If Alertfold was unavailable, you can resend them
+from **Recent deliveries** in the webhook settings.
 
-# Receiving Alertfold's webhook
+# Webhook destination
 
-A `webhook` destination gets the incident as JSON when it starts, when its
-severity changes and when it ends. With a `secret`, each request has:
+Use a webhook to send alerts to your own programs:
 
-- `X-Alertfold-Timestamp`: seconds since 1970.
-- `X-Alertfold-Signature`: `sha256=` and the HMAC-SHA256, in hexadecimal, of the
-  timestamp, a dot and the body.
+```toml
+[[destinations]]
+name = "archive"
+[destinations.webhook]
+url = "https://example.com/hooks/alertfold"
+secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }   # optional, signs each request
+```
 
-Compare the signature in constant time, and refuse a timestamp that is a few
-minutes old. The same incident may arrive twice.
+Alertfold sends a `POST` request with the alert as JSON when it opens, when its severity
+changes and when it is resolved:
 
-If its `resolved_at` is after its `last_seen`, nobody said that it ended: it was
-closed by `stale_after_hours`.
+```json
+{
+  "id": 42,
+  "source": "backups",
+  "status": "open",
+  "nature": "task",
+  "severity": "critical",
+  "title": "Backup failed",
+  "summary": "",
+  "service": null,
+  "labels": {},
+  "links": [],
+  "count": 1,
+  "first_seen": "2026-12-27T05:12:04Z",
+  "last_seen": "2026-12-27T05:12:04Z",
+  "resolved_at": null,
+  "acknowledged_by": null,
+  "silenced": null
+}
+```
+
+Respond with any 2xx status to confirm delivery. Otherwise, Alertfold retries the request.
+The same alert can be delivered more than once, so make your handler idempotent.
+
+If `resolved_at` is later than `last_seen`, the source never reported the resolution and
+the alert was closed by `stale_after_hours`.
+
+## Verifying the signature
+
+If the destination has a `secret`, each request includes two headers:
+
+| Header | Value |
+|---|---|
+| `X-Alertfold-Timestamp` | Unix time in seconds |
+| `X-Alertfold-Signature` | `sha256=` followed by a hexadecimal HMAC-SHA256 |
+
+To verify a request, compute the HMAC-SHA256 of the timestamp, a dot and the raw request
+body, using the secret as the key. Compare it with the header in constant time. To prevent
+replay attacks, reject requests whose timestamp is more than a few minutes old.

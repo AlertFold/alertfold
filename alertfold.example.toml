@@ -1,31 +1,31 @@
-# Copy it to alertfold.toml. Secrets are never written here, only where they are:
-# { env = "VARIABLE" } or { file = "/run/secrets/name" }.
+# Copy this file to alertfold.toml and edit it. Secrets can't be written here.
+# Reference them with { env = "VARIABLE" } or { file = "/run/secrets/name" }.
 
 listen = "127.0.0.1:8080"
 database = "alertfold.db"
-# Closed incidents older than this are deleted.
+# Days to keep resolved alerts and notices.
 retention_days = 90
 
 [web]
-# Where you open the page. With it, each message links to its alert there.
+# Public URL of Alertfold, used to link messages to their alerts.
 # url = "https://alerts.example.com"
-# Or no_password = true, if something else protects it: see "Hardening" in the
-# README.
+# Use no_password = true instead of a password if something else protects the web
+# interface. See "Security" in the README.
 username = "admin"
 password = { env = "ALERTFOLD_WEB_PASSWORD" }
-# Who is on an alert, if a proxy asks people to sign in and says it in a header.
+# Header in which your reverse proxy sends the username.
 # user_header = "Remote-User"
 
 # ---------------------------------------------------------------- sources
-# Each one has a token of its own, of 16 characters or more
-# (openssl rand -hex 32), and posts to /api/v1/events.
+# Tools send their alerts to /api/v1/events. Each source needs its own token of at
+# least 16 characters. Generate one with: openssl rand -hex 32
 
 [[sources]]
 name = "prometheus"
 kind = "alertmanager"
 token = { env = "ALERTFOLD_ALERTMANAGER_TOKEN" }
-# Closes what it has not repeated for this long. More than twice its
-# repeat_interval: see docs/sources.md.
+# Close alerts that Alertmanager has stopped reporting. Use more than twice its
+# repeat_interval. See docs/sources.md.
 # stale_after_hours = 12
 
 [[sources]]
@@ -42,12 +42,12 @@ token = { env = "ALERTFOLD_DIUN_TOKEN" }
 name = "backups"
 kind = "events"
 token = { env = "ALERTFOLD_BACKUPS_TOKEN" }
-# What its token may do, whatever the routes say.
+# Limit what this source can do, regardless of the routes.
 allowed_natures = ["task"]
 allowed_destinations = ["ops"]
 
-# What has to report every so often, such as a backup. Alertfold says so when it
-# does not: see docs/sources.md.
+# Scheduled jobs, such as backups. Alertfold opens an alert if a job fails or does
+# not report in time. See docs/sources.md.
 # [[sources]]
 # name = "cron"
 # kind = "jobs"
@@ -63,41 +63,40 @@ allowed_destinations = ["ops"]
 name = "ops"
 [destinations.telegram]
 token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
-# Without a chat_id, Alertfold shows two links when it starts: one to get the
-# alerts yourself and one for a group. The first chat that uses one is linked.
-# With a chat_id it goes there, and nothing reads the bot's messages unless it
-# has buttons.
+# Without a chat_id, Alertfold logs two links at startup, one for a private chat
+# and one for a group. Open one to connect the chat. With a chat_id, alerts go to
+# that chat, and Alertfold doesn't read the bot's updates unless buttons are
+# enabled.
 # chat_id = -1001234567890
-# To acknowledge and silence alerts from their message. Only one program can read
-# a bot. By default, true without a chat_id and false with it.
+# Buttons to acknowledge and silence alerts. Only one program can read a bot's
+# updates. Defaults to true without a chat_id and false with one.
 # buttons = true
-# To have Telegram send what people write to the bot, instead of asking for it.
-# The public address of Alertfold, on port 443, 80, 88 or 8443; the path is
-# /telegram/NAME. With a chat_id, only if it has buttons.
+# Receive the bot's updates through a webhook instead of polling. This is the
+# public URL of Alertfold, on port 443, 80, 88 or 8443. Telegram calls
+# /telegram/NAME. With a chat_id, it is only used if buttons are enabled.
 # webhook_url = "https://alerts.example.com"
-# One topic per nature. A private chat needs nothing. A group needs Topics
-# turned on, and the bot as an administrator that can manage them. Until then
-# all goes to General.
+# Create a topic for each nature. In a group, enable Topics and make the bot an
+# administrator that can manage them. Until then, alerts go to General.
 create_topics = true
-# To use topics that already exist:
+# Use existing topics:
 # topics = { outage = 12, security = 15 }
-# Anything less severe arrives without a sound.
+# Minimum severity that makes a sound.
 sound_from = "critical"
-# What the messages say, for all or for some natures. Without them, the standard
-# one. See "Your own messages" in the README.
+# Customize the messages, for every nature or for specific ones. See "Message
+# templates" in the README.
 # template = '''
 # {{ icon }} <b>{{ title }}</b>
 # {{ summary }}'''
 # templates.update = "{{ title }}"
-# The alerts that come together share a message. Everything about it can be
-# changed, also for each nature: see "Many alerts at once" in the README.
+# Combine alerts that arrive close together into one message. See "Grouping
+# alerts" in the README.
 # [destinations.grouping]
 # by = ["service"]
 # window_seconds = 120
 # natures.security = { enabled = false }
 
-# Another chat with the same bot, such as a group for the team. Link each one
-# with its own link, and use the routes to choose what goes to each.
+# Another chat with the same bot, such as a team group. Each destination has its
+# own link. Use routes to choose what goes to each one.
 # [[destinations]]
 # name = "team"
 # [destinations.telegram]
@@ -109,7 +108,7 @@ name = "archive"
 url = "https://example.com/hooks/alertfold"
 secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 
-# A channel of Slack, with an app of the workspace that has chat:write.
+# Slack, with the bot token of an app that has the chat:write scope.
 # [[destinations]]
 # name = "slack"
 # [destinations.slack]
@@ -117,57 +116,57 @@ secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 # channel = "C0123456789"
 # channels = { security = "C9876543210" }
 
-# A channel of Discord, with a webhook of its settings.
+# Discord, with a webhook created in the channel settings.
 # [[destinations]]
 # name = "discord"
 # [destinations.discord]
 # webhook_url = { env = "ALERTFOLD_DISCORD_WEBHOOK" }
-# Anything less severe arrives without a sound.
+# Minimum severity that makes a sound.
 # sound_from = "critical"
-# In a forum, each nature has a post. In a text channel, threads that already exist:
+# Forum channels get a post for each nature. In a text channel, use existing threads:
 # threads = { outage = 1234567890123456789 }
 
-# Notifications on the phone, with ntfy.sh or a server of your own.
+# Push notifications with ntfy.sh or a self-hosted server.
 # [[destinations]]
 # name = "phone"
 # [destinations.ntfy]
 # url = "https://ntfy.sh"
-# On ntfy.sh, whoever knows the topic reads it: use one that nobody can guess.
+# Topics on ntfy.sh are public. Choose a name that is hard to guess.
 # topic = "alerts"
 # topics = { security = "alerts-security" }
-# Only if the server asks for one.
+# Only if the server requires authentication.
 # token = { env = "ALERTFOLD_NTFY_TOKEN" }
-# false for an iPhone, which shows another notification for each change.
+# Set to false for iPhone, which shows a new notification for every update.
 # updates = true
 
-# An incident is a conversation: one email to open it, one for each new severity
-# and one to close it. Choose what is worth that with a route.
+# Email. Alertfold sends one when an alert opens, when its severity changes and when
+# it is resolved, all in the same thread.
 # [[destinations]]
 # name = "mail"
 # [destinations.email]
 # from = "Alertfold <alerts@example.com>"
 # to = ["ops@example.com"]
-# Copies, and copies that nobody else sees. Up to 50 addresses in all.
+# Up to 50 recipients in total.
 # cc = ["Mira <mira@example.com>"]
 # bcc = ["audit@example.com", "archive@example.com"]
-# Who gets the answers, if it is not `from`.
+# Addresses that receive replies. Defaults to `from`.
 # reply_to = ["team@example.com"]
-# For some natures, only what is different: the rest stays as above.
+# Override any of the settings above for a specific nature.
 # natures.security = { from = "Security <security@example.com>", to = ["sec@example.com"] }
-# One of the two. With any mail server:
+# Use either SMTP:
 # [destinations.email.smtp]
 # host = "smtp.example.com"
-# "starttls" (port 587), "tls" (465), or "none" (25), only for a server nearby
-# and without a password.
+# "starttls" (port 587), "tls" (465) or "none" (25). Only use "none" with a local
+# server that doesn't require a password.
 # security = "starttls"
 # username = "alerts@example.com"
 # password = { env = "ALERTFOLD_SMTP_PASSWORD" }
-# With Resend, from a domain that is verified there:
+# Or Resend, with a verified domain:
 # [destinations.email.resend]
 # api_key = { env = "ALERTFOLD_RESEND_KEY" }
 
 # ----------------------------------------------------------------- routes
-# Every route that matches counts. Without any, everything goes everywhere.
+# All matching routes apply. Without routes, every alert goes to every destination.
 
 [[routes]]
 destinations = ["ops"]
@@ -178,7 +177,7 @@ min_severity = "critical"
 destinations = ["archive"]
 
 # ----------------------------------------------------------------- places
-# Where your servers are, for the map of CrowdSec.
+# Server locations for the CrowdSec attack map.
 # [[places]]
 # name = "Lisbon"
 # latitude = 38.72

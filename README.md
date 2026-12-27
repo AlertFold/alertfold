@@ -2,174 +2,214 @@
 
 **Every alert, folded into the right place.**
 
-Alertfold collects the alerts of all your tools and sorts them by what they
-*are*, not by where they come from: outages, degradation, security,
-vulnerabilities, updates and tasks. In Telegram, each one is a topic.
+Alertfold is a self-hosted alert hub. It receives alerts from your monitoring and
+security tools, deduplicates them and routes them to Telegram, Slack, Discord, ntfy,
+email or a webhook. Alerts are sorted by what they are (outages, degradation, security,
+vulnerabilities, updates and tasks) rather than by the tool that sent them.
 
-- **One problem, one message.** Repeats are counted, not sent again, and the
-  message changes to ✅ when the problem ends.
-- **Many at once, one message too.** If you want, those that come together
-  [share one](#many-alerts-at-once), and you choose which and when.
-- **Retries.** SQLite keeps alerts before sending. If a destination fails, retries
-  continue with backoff while the alert is retained. Other destinations carry on.
-  `retention_days` must be at least 1 (default 90). History cleanup also removes
-  pending deliveries for expired notices and resolved alerts.
-- **Small.** One binary, one file of configuration, no database to run.
-- **A dashboard** with what is open, what was going on at once, how it changes
-  over time, and whether every source and destination is working. It is in the
-  same binary.
+- **Deduplication.** Repeated reports of the same problem update one message. When the
+  problem is resolved, the message says so.
+- **Grouping.** Alerts that fire together can [share a message](#grouping-alerts).
+- **Reliable delivery.** Alerts are stored in SQLite before they are sent, and failed
+  deliveries are retried with backoff. A failing destination doesn't block the others.
+- **Web interface.** Open alerts, history, trends and the health of every source and
+  destination.
+- **Easy to run.** A single binary with one configuration file. No external database.
 
-> **Alpha.** It works, but anything can change from one version to the next. Read what
-> changed before you update, and keep a copy of the database.
+> [!WARNING]
+> Alertfold is in alpha, and releases may contain breaking changes. Read the release
+> notes and back up the database before upgrading.
 
-| | Now | Planned |
-|---|---|---|
-| **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, Healthchecks, GitHub, [jobs that have to report](docs/sources.md#jobs-that-have-to-report-kind--jobs), anything that can `POST` JSON | |
-| **Destinations** | Telegram, Slack, Discord, ntfy, email, webhook | |
-| **Web** | What is going on, the history of each alert, trends, an area for CrowdSec and its health, a playground for messages, acknowledge and silence | |
+| | Supported |
+|---|---|
+| **Sources** | Alertmanager, Gatus, Beszel, Healthchecks, GitHub, Trivy, Diun, CrowdSec, fail2ban, [scheduled jobs](docs/sources.md#scheduled-jobs-kind--jobs) and any tool that can send JSON over HTTP |
+| **Destinations** | Telegram, Slack, Discord, ntfy, email and webhook |
 
-## Try it
+## Quick start
 
-With Docker, for Intel, AMD and ARM:
+### Docker
+
+Images are available for `amd64` and `arm64`. Download the example configuration:
 
 ```sh
 curl -o alertfold.toml https://raw.githubusercontent.com/AlertFold/alertfold/main/alertfold.example.toml
+```
+
+Edit it to match your setup. In a container, set `listen = "0.0.0.0:8080"` and
+`database = "/data/alertfold.db"`. Put the secrets it references, such as
+`ALERTFOLD_WEB_PASSWORD`, in a `.env` file, then start the container:
+
+```sh
 docker run -p 127.0.0.1:8080:8080 --env-file .env \
   -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data \
   ghcr.io/alertfold/alertfold:0.0.1
 ```
 
-Before the second one, edit `alertfold.toml`, which needs `listen = "0.0.0.0:8080"`
-and `database = "/data/alertfold.db"`, and put the secrets that it names in `.env`,
-such as `ALERTFOLD_WEB_PASSWORD=...`.
+Alertfold serves plain HTTP. Put it behind a reverse proxy with TLS before exposing it.
 
-Or from the code, where `docker build -t alertfold .` makes the same image:
+### From source
+
+You need Rust and [Bun](https://bun.sh).
 
 ```sh
-cp alertfold.example.toml alertfold.toml   # and edit it
-export ALERTFOLD_WEB_PASSWORD=...         # and the others that it names
-(cd web && bun install && bun run build)   # the pages, with https://bun.sh
-cargo run --release -- check             # is everything there?
+cp alertfold.example.toml alertfold.toml   # edit it before you continue
+export ALERTFOLD_WEB_PASSWORD=...          # and any other secret it references
+(cd web && bun install && bun run build)
+cargo run --release -- check               # validate the configuration
 cargo run --release
 ```
 
-Alertfold speaks plain HTTP: put a reverse proxy with TLS in front of it.
+To build the Docker image instead, run `docker build -t alertfold .`.
+
+## Destinations
 
 ### Telegram
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token in
-   the configuration.
-2. Start Alertfold. It shows two links, and so does its page if it has a
-   password:
-   - **For you:** a private chat with the bot. It turns on the topics by itself.
-   - **For a group:** so that several people see the alerts. Turn on **Topics**
-     in the group to have it sorted too.
-3. Open one and press **Start**. There is a button to send a test alert.
+1. Create a bot with [@BotFather](https://t.me/BotFather) and add its token to the
+   configuration:
 
-A link works once. To move to another chat, `alertfold unlink NAME` gives a new
-one. Alerts that arrive before there is a chat wait for it.
+   ```toml
+   [[destinations]]
+   name = "ops"
+   [destinations.telegram]
+   token = { env = "ALERTFOLD_TELEGRAM_TOKEN" }
+   ```
 
-The chat is kept under the name of the destination, so a destination that is
-renamed has to be linked again.
+2. Start Alertfold. It logs two links, which also appear in the web interface if it has
+   a password:
+   - **Private chat:** topics are enabled automatically.
+   - **Group:** use this one to share alerts with your team. To sort them into topics,
+     enable **Topics** in the group settings and make the bot an administrator with
+     permission to manage topics.
+3. Open one of the links and press **Start**. You can then send a test alert from the
+   chat.
 
-To get the alerts yourself and in a group, or in several groups, add a
-destination for each with the same token. Each one has its own link, and the
-routes say which alerts go where: for example, all to the group and only the
-critical ones to you.
+Each link works once. To connect a different chat, run `alertfold unlink NAME` to get a
+new link. Alerts received before a chat is connected are delivered once it is.
 
-An open alert has buttons, for anyone in the chat:
+The chat is stored under the destination's name. If you rename the destination, you need
+to connect it again.
 
-- **I'm on it:** every chat that has the alert, and the page, show who.
-- **🔕 1 hour, 1 day or until it ends:** nobody gets new messages about that
-  problem, even if it ends and comes back. The messages there are still change.
-  If it gets worse than it was, it tells anyway. If it is still there when the
-  time is over, it tells again.
+#### Multiple chats
 
-Use a bot only for Alertfold: Telegram gives each message to one reader. For a
-bot that something else already reads, write the `chat_id` in the configuration.
-Then there are no buttons, unless you set `buttons = true` because nothing else
-reads it.
+To send alerts to several chats, add one destination per chat with the same bot token.
+Each destination gets its own link. Use routes to decide what goes where, for example
+everything to the group and only critical alerts to you.
 
-Alertfold asks Telegram for what people write to the bot, so it can run where
-nobody can reach it. If it has a public address, `webhook_url` has Telegram send
-it there instead. See [Hardening](#hardening).
+#### Buttons
+
+Open alerts have buttons that anyone in the chat can use:
+
+- **I'm on it** acknowledges the alert. Your name appears in every chat that received it
+  and in the web interface.
+- **1 hour**, **1 day** and **Until it ends** silence the alert. Existing messages keep
+  updating, but no new ones are sent, even if the problem is resolved and comes back.
+  You are notified again if the severity increases, or if the problem is still open when
+  the silence expires.
+
+#### Using an existing bot
+
+Use a dedicated bot if you can. Telegram delivers each update to a single consumer, so
+two programs can't read from the same bot. If another program already uses it, set
+`chat_id` in the configuration. Buttons are then disabled. Set `buttons = true` only if
+nothing else reads from the bot.
+
+#### Polling and webhooks
+
+By default, Alertfold polls Telegram for updates and doesn't need to be reachable from
+the internet. If it has a public address, you can set `webhook_url` to receive updates
+through a webhook instead. See
+[Securing the Telegram webhook](#securing-the-telegram-webhook).
 
 ### Slack
 
-1. In [your apps](https://api.slack.com/apps), create one from scratch in your
-   workspace.
-2. In OAuth & Permissions, add `chat:write` to the Bot Token Scopes and install it.
-   Copy the token of the bot, which starts with `xoxb-`.
-3. Invite it to the channel: `/invite @` and its name.
+1. [Create a Slack app](https://api.slack.com/apps) from scratch in your workspace.
+2. Under **OAuth & Permissions**, add the `chat:write` bot token scope and install the
+   app. Copy the bot token, which starts with `xoxb-`.
+3. Invite the bot to the channel with `/invite @your-bot`.
+4. Add the destination. The channel ID is at the bottom of the channel's **About** tab:
 
-```toml
-[[destinations]]
-name = "slack"
-[destinations.slack]
-token = { env = "ALERTFOLD_SLACK_TOKEN" }
-channel = "C0123456789"               # at the end of "About", in the channel
-channels.security = "C9876543210"     # another channel for some natures
-```
+   ```toml
+   [[destinations]]
+   name = "slack"
+   [destinations.slack]
+   token = { env = "ALERTFOLD_SLACK_TOKEN" }
+   channel = "C0123456789"
+   channels.security = "C9876543210"     # optional, overrides the channel by nature
+   ```
 
-- Invite it to each channel. If it cannot write in the one of a nature, the alert goes
-  to `channel`.
-- There are no buttons yet. The link to the page of the alert, where you can say that
-  you are on it or silence it, is in each message if `[web]` has its `url`.
-- No alert can mention anybody, whatever it says. Which messages have a sound is up to
-  each person, in the settings of the channel.
+Invite the bot to every channel you configure. If it can't post to a nature's channel,
+the alert goes to `channel` instead.
+
+Slack messages don't have buttons yet. Set `url` in `[web]` to add a link to each message
+that opens the alert, where you can acknowledge or silence it.
+
+Alerts can't mention users or channels, whatever text they contain. Notification sounds
+are controlled by each member's Slack settings.
 
 ### Discord
 
-In the settings of a channel, in Integrations → Webhooks, create one and copy its
-address. Whoever has it can write in the channel, so it is a secret:
+1. In the channel settings, go to **Integrations → Webhooks**, create a webhook and copy
+   its URL. Anyone with this URL can post to the channel, so treat it as a secret.
+2. Add the destination:
 
-```toml
-[[destinations]]
-name = "discord"
-[destinations.discord]
-webhook_url = { env = "ALERTFOLD_DISCORD_WEBHOOK" }
-sound_from = "critical"               # the rest arrives without a sound
-threads.security = 1234567890123456789   # a thread for some natures
-```
+   ```toml
+   [[destinations]]
+   name = "discord"
+   [destinations.discord]
+   webhook_url = { env = "ALERTFOLD_DISCORD_WEBHOOK" }
+   sound_from = "critical"                    # less severe alerts are silent
+   threads.security = 1234567890123456789     # optional, a thread by nature
+   ```
 
-- **Sorted by category:** in a forum, each one has a post, and Alertfold creates them.
-  In a text channel a webhook cannot create threads: create them, and write their
-  numbers in `threads`. With the developer mode of Discord on, "Copy Thread ID" is in
-  the menu of a thread.
-- There are no buttons, because only a bot can have them. The link to the page of the
-  alert, where it can be silenced, is in each message if `[web]` has its `url`.
-- No alert can mention anybody, whatever it says.
+In a forum channel, Alertfold creates one post for each nature. Discord doesn't let
+webhooks create threads in text channels, so to use threads there, create them yourself
+and set their IDs in `threads`. To copy a thread ID, enable Developer Mode in Discord and
+choose **Copy Thread ID** from the thread's menu.
+
+Discord only allows bots to add buttons, so messages sent through a webhook don't have
+any. Set `url` in `[web]` to add a link that opens the alert, where you can acknowledge
+or silence it.
+
+Alerts can't mention users or roles, whatever text they contain.
 
 ### ntfy
 
-Notifications on the phone, with [ntfy.sh](https://ntfy.sh) or
-[a server of your own](https://docs.ntfy.sh/install/):
+Send push notifications to your phone with [ntfy.sh](https://ntfy.sh) or a
+[self-hosted server](https://docs.ntfy.sh/install/):
 
 ```toml
 [[destinations]]
 name = "phone"
 [destinations.ntfy]
-url = "https://ntfy.example.com"      # without it, https://ntfy.sh
+url = "https://ntfy.example.com"           # defaults to https://ntfy.sh
 topic = "alerts"
-token = { env = "ALERTFOLD_NTFY_TOKEN" }   # if the server asks for one
-topics.security = "alerts-security"   # another topic for some natures
+token = { env = "ALERTFOLD_NTFY_TOKEN" }   # if the server requires authentication
+topics.security = "alerts-security"        # optional, overrides the topic by nature
 ```
 
-- **On ntfy.sh, whoever knows the topic reads it**: use one that nobody can guess, or
-  reserve it. There are 250 messages a day for free, and each change is one.
-- **On an iPhone, set `updates = false`.** Its app cannot change a notification, and
-  would show another one for each change. This way there is one when a problem starts,
-  one if its severity changes and one when it ends. Android and the web can change
-  them, with version 2.16 of the server or later.
-- Critical alerts have the highest priority, warnings the usual one, and the rest, like
-  what changes or ends, make no sound.
-- Touching one opens the page of its alert, if `[web]` has its `url`. The links of the
-  alert are buttons, up to three. In that page you can say that you are on it or
-  silence it.
+> [!IMPORTANT]
+> Topics on ntfy.sh are public. Anyone who knows the name can read your alerts, so choose
+> one that is hard to guess, or reserve it.
+
+The free tier of ntfy.sh allows 250 messages a day, and every update to an alert counts
+as a message.
+
+**iPhone:** set `updates = false`. The iOS app can't update a notification and shows a new
+one for every change. With updates disabled, you get a notification when an alert opens,
+when its severity changes and when it is resolved. Updating notifications on Android and
+the web requires ntfy server 2.16 or later.
+
+Critical alerts are sent with the highest priority and warnings with the default one.
+Everything else, including updates and resolutions, is silent.
+
+If `url` is set in `[web]`, tapping a notification opens the alert, where you can
+acknowledge or silence it. Up to three of the alert's links are shown as buttons.
 
 ### Email
 
-A second way, for when Telegram is down or somebody does not use it:
+Email works through any SMTP server or [Resend](https://resend.com). It makes a good
+backup for a chat destination. This example only emails critical alerts:
 
 ```toml
 [[destinations]]
@@ -177,7 +217,7 @@ name = "mail"
 [destinations.email]
 from = "Alertfold <alerts@example.com>"
 to = ["ops@example.com"]
-[destinations.email.smtp]             # any mail server
+[destinations.email.smtp]
 host = "smtp.example.com"
 username = "alerts@example.com"
 password = { env = "ALERTFOLD_SMTP_PASSWORD" }
@@ -187,41 +227,152 @@ min_severity = "critical"
 destinations = ["mail"]
 ```
 
-With [Resend](https://resend.com), use this instead of `smtp`, and a `from` of a
-domain that is verified there:
+To use Resend, verify your domain there and replace the `smtp` section with:
 
 ```toml
 [destinations.email.resend]
 api_key = { env = "ALERTFOLD_RESEND_KEY" }
 ```
 
-- An email cannot change after it is sent. There is one when a problem starts, one
-  if its severity changes and one when it ends, in the same conversation. Choose
-  with a route what is worth one.
-- SMTP uses STARTTLS on port 587. For TLS from the start, on port 465, set
-  `security = "tls"`. Without encryption nothing is sent, unless `security = "none"`.
-- Everything about who is up to you: `from`, with or without a name, and lists of
-  addresses in `to`, `cc`, `bcc` and `reply_to`. Those in `to` and `cc` see each
-  other, and **nobody sees those in `bcc`**. There can be 50 in all.
-- With SMTP, `to` can be left out to have everybody in `bcc`. Resend needs at least
-  one address in `to`.
-- Set them once for everything, and change only what is different for some
-  natures. An empty list is nobody:
+Alertfold sends an email when an alert opens, when its severity changes and when it is
+resolved. All of them belong to the same thread.
 
-  ```toml
-  [destinations.email.natures.security]
-  from = "Security <security@example.com>"
-  to = ["security-team@example.com"]
-  bcc = []
-  ```
-- To keep them out of the spam folder, the domain of `from` needs SPF, DKIM and
-  DMARC. Whoever sends your email says how.
+#### Encryption
 
-`/playground` shows the text and sends a test.
+SMTP uses STARTTLS on port 587 by default. For implicit TLS on port 465, set
+`security = "tls"`. Alertfold refuses to send over an unencrypted connection unless you
+set `security = "none"`.
 
-### Your own messages
+#### Recipients
 
-A Telegram destination can have a `template`, and another one for some natures:
+`to`, `cc`, `bcc` and `reply_to` take lists of addresses, with up to 50 recipients in
+total. With SMTP you can leave out `to` and only use `bcc`. Resend requires at least one
+address in `to`.
+
+You can override the sender and recipients for each nature. Anything you leave out is
+inherited, and an empty list clears the inherited value:
+
+```toml
+[destinations.email.natures.security]
+from = "Security <security@example.com>"
+to = ["security-team@example.com"]
+bcc = []
+```
+
+#### Deliverability
+
+Configure SPF, DKIM and DMARC for the domain in `from`, or your alerts may end up in the
+spam folder. Your email provider's documentation explains which DNS records to add.
+
+### Webhook
+
+A webhook destination sends each alert as signed JSON. See
+[Webhook destination](docs/sources.md#webhook-destination).
+
+### Removing or renaming a destination
+
+If Alertfold starts and a destination is no longer in the configuration, its pending
+notifications, message references and saved settings, including the connected Telegram
+chat, are permanently deleted. Renaming a destination has the same effect. The alert
+history is kept.
+
+> [!WARNING]
+> This also happens if you leave out a destination by mistake. Review the configuration
+> before you restart Alertfold.
+
+When you change where a destination sends its alerts, for example to a different Telegram
+`chat_id`, give it a new name. If you keep the name, Alertfold doesn't treat it as a new
+destination and keeps the old data.
+
+## Grouping alerts
+
+When a server goes down, everything that runs on it starts to fail. Enable `grouping` on
+a destination to combine alerts that arrive close together into one message:
+
+```toml
+[destinations.grouping]
+```
+
+> 🔴 **Outages: 2 open, 1 resolved**\
+> 🔴 Database is down · db ✋ Ana\
+> 🟠 Shop is slow · shop\
+> ✅ Login is failing · login
+
+The first alert is sent immediately. Later alerts are added to the same message, which is
+updated as they are resolved. If a critical alert joins the group, Alertfold sends the
+message again to trigger a notification and deletes the previous one.
+
+Only alerts of the same nature are grouped. The web interface always lists every alert
+separately.
+
+### Options
+
+| Option | Default | Description |
+|---|---|---|
+| `enabled` | `true` | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
+| `by` | `[]` | Additional fields that must match: `"source"`, `"service"`, `"severity"` or `"labels.NAME"` |
+| `window_seconds` | `120` | Maximum time since the last alert for a new one to join the group |
+| `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
+| `max_alerts` | `50` | Maximum number of alerts in a group |
+| `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Alerts at or above `tell_from` are sent immediately |
+| `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email and for ntfy with `updates = false`. Button presses are applied immediately |
+| `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
+| `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
+| `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
+
+You can override any option for a specific nature:
+
+```toml
+[destinations.grouping]
+by = ["labels.cluster"]
+
+[destinations.grouping.natures.security]
+enabled = false
+
+[destinations.grouping.natures.update]
+wait_seconds = 300
+max_minutes = 720
+window_seconds = 43200
+```
+
+### Behavior
+
+- The message is also sent again when an alert becomes more severe or its silence
+  expires.
+- Buttons apply to every open alert in the group.
+- Emails can't be edited, so Alertfold sends another one to the same thread when alerts
+  are added or resolved. Increase `update_seconds` to receive fewer.
+- Alerts that couldn't be delivered, for example during a network outage, are grouped
+  when delivery resumes.
+- Webhook destinations don't support grouping and receive each alert separately.
+
+### Group templates
+
+For Telegram, use `group_template` to customize grouped messages, or
+`group_templates.NATURE` for a specific nature. The syntax is the same as in
+[message templates](#message-templates).
+
+| Variable | Description |
+|---|---|
+| `icon`, `nature` | Icon and nature of the group |
+| `title` | Name of the nature, such as `Outages` |
+| `state` | Summary, such as `2 open, 1 resolved` |
+| `total`, `open`, `resolved` | Number of alerts |
+| `alerts` | Listed alerts. Each one has the variables of a message template, plus `url` |
+| `more` | Number of alerts that aren't listed |
+
+```toml
+[destinations.telegram]
+group_template = '''
+{{ icon }} <b>{{ title }}</b> ({{ total }})
+{% for alert in alerts %}{{ alert.icon }} {{ alert.title }}
+{% endfor %}{% if more %}+{{ more }}{% endif %}'''
+```
+
+## Message templates
+
+Telegram messages can be customized with `template`, or with `templates.NATURE` for a
+specific nature:
 
 ```toml
 [destinations.telegram]
@@ -233,201 +384,146 @@ template = '''
 templates.update = "{{ icon }} {{ title }}"
 ```
 
-- **Variables:** `icon`, `title`, `summary`, `service`, `source`, `nature`,
-  `severity` (`critical`, `warning`, `info`), `status` (`open`, `resolved`,
-  `notice`), `duration` once resolved, `quiet` if it was closed without news of
-  it, `count`, `labels.NAME`, `links` (each with
-  `title` and `url`), `first_seen`, `last_seen`, `resolved_at` and `id`. Who is
-  on it and the silence are added below.
-- **Syntax:** the one of [Jinja](https://docs.rs/minijinja/latest/minijinja/syntax/),
-  with [the HTML that Telegram takes](https://core.telegram.org/bots/api#html-style).
-  What comes from the alert is escaped.
-- **Mistakes:** `alertfold check` finds wrong syntax and variables that do not
-  exist. If a message still cannot be made or Telegram refuses it, the alert goes
-  out with the standard one, and the page says why.
+Templates use [Jinja syntax](https://docs.rs/minijinja/latest/minijinja/syntax/) and the
+[HTML tags supported by Telegram](https://core.telegram.org/bots/api#html-style). Values
+from the alert are escaped automatically.
 
-The page filters by status, category, severity and source, all at once, and the
-address keeps the filter: save `/?nature=security&status=open` as a bookmark.
-Choose the title of an alert to see all about it.
+| Variable | Description |
+|---|---|
+| `id` | Alert ID |
+| `icon`, `title`, `summary` | Content of the alert |
+| `service`, `source` | Affected service, and the source that sent the alert |
+| `nature` | `outage`, `degradation`, `security`, `vulnerability`, `update` or `task` |
+| `severity` | `critical`, `warning` or `info` |
+| `status` | `open`, `resolved` or `notice` |
+| `count` | Number of times the alert was reported |
+| `labels.NAME` | Value of a label |
+| `links` | List of links, each with a `title` and a `url` |
+| `first_seen`, `last_seen`, `resolved_at` | Timestamps |
+| `duration` | How long the alert was open. Only set once it is resolved |
+| `quiet` | True if the alert was closed because its source stopped reporting it |
 
-While an alert is open, its page has the same buttons as Telegram: to say that you are
-on it and to silence it. Every message that can change shows who did it.
+Acknowledgements and silences are added below the message and aren't part of the template.
 
-**`/playground`** shows how a message looks while you write its template, and sends
-a test to the destination you choose:
+`alertfold check` reports syntax errors and unknown variables. If a template fails to
+render, or Telegram rejects the result, Alertfold sends the alert with the default
+template and shows the error in the web interface.
 
-- **Visual** shows the format as it is and each variable as a piece to move or
-  delete. **Code** is the same template as text. The few that Visual cannot show,
-  such as those that open one tag or another depending on a condition, are only for
-  Code.
-- **Values** come from an example or a real alert. Change any of them to see what
-  happens with a long title, without a service or after three days. The real alert
-  stays as it is.
+## Web interface
 
-It saves nothing: the **Configuration** tab has what to copy.
+The dashboard shows open alerts, a timeline of recent ones and the health of your sources
+and destinations. From an alert's page you can acknowledge or silence it while it is open.
 
-Set `url` in `[web]` to the address where you open the page, and each message
-will link to the page of its alert, `/alerts/2`, which is there until the alert is
-deleted. Alertfold cannot find the address out: when it sends an alert, nobody is
-visiting the page.
+The list at `/alerts` can be filtered by status, category, severity and source. Filters
+are kept in the URL, so you can bookmark a view such as `/alerts?nature=security`.
 
-### Many alerts at once
+### Linking messages to alerts
 
-When a server goes down, everything on it complains. With `grouping`, the alerts of
-a destination that come together share a message:
+Set `url` in `[web]` to the public address of Alertfold, and every message will include a
+link to its alert:
 
 ```toml
-[destinations.grouping]
+[web]
+url = "https://alerts.example.com"
 ```
 
-> 🔴 **Outages: 2 open, 1 resolved**\
-> 🔴 Database is down · db ✋ Ana\
-> 🟠 Shop is slow · shop\
-> ✅ Login is failing · login
+### Playground
 
-The first one is sent at once, as always. The next ones are added to its message,
-which changes as they end. If a critical one joins, the message is sent again, with
-its sound, and the one before is deleted. Alerts of different natures never share
-one, and the page still has each alert on its own.
+Use `/playground` to preview a message template as you write it and to send a test
+message to any destination.
 
-Everything can be changed. These are the defaults:
+- Edit the template in the **Visual** or **Code** tab. Some templates, such as those with
+  conditional HTML tags, can only be edited as code.
+- Under **Values**, pick a sample or a real alert and change its fields to see how the
+  message handles long titles or missing values. This doesn't modify the alert.
+- The playground doesn't save anything. When you are done, copy the result from the
+  **Configuration** tab into `alertfold.toml`.
 
-| | Default | |
-|---|---|---|
-| `enabled` | `true` | `false` to turn it off, or to turn it on only for some natures |
-| `by` | `[]` | What they need in common, besides the nature: `"source"`, `"service"`, `"severity"` or `"labels.NAME"` |
-| `window_seconds` | `120` | An alert joins if the last one did less than this ago |
-| `max_minutes` | `15` | After this, a new alert starts another message |
-| `max_alerts` | `50` | The same, when it has this many |
-| `wait_seconds` | `0` | How long the first one waits for others, to send them together. One from `tell_from` does not wait |
-| `update_seconds` | `10`, or `60` for email and for ntfy without `updates` | The message changes at most this often. A button changes it at once |
-| `tell_from` | `"critical"` | An alert this severe that joins has the message sent again. `"warning"`, `"info"` or `"never"` |
-| `alone_from` | `"never"` | An alert this severe has a message of its own |
-| `list` | `15` | How many it names, if they fit. The rest are counted |
+## Sources
 
-Any of them can be different for a nature:
+See [docs/sources.md](docs/sources.md) for how to connect each supported tool.
 
-```toml
-[destinations.grouping]
-by = ["labels.cluster"]
-[destinations.grouping.natures.security]
-enabled = false                     # each one matters
-[destinations.grouping.natures.update]
-wait_seconds = 300                  # no hurry
-max_minutes = 720
-window_seconds = 43200
-```
-
-- An alert that gets worse, or whose silence is over, always has the message sent
-  again.
-- The buttons are for all the open alerts of the message.
-- An email cannot change, so there is another one, in the same conversation, when
-  something new comes or ends. Raise `update_seconds` to get fewer.
-- What could not be sent for a while, as when the network is down, goes together
-  when it is back.
-- A webhook has no `grouping`: it gets each alert.
-
-In Telegram, `group_template` says what these messages look like, and
-`group_templates.NATURE` for some natures. They are written as
-[the others](#your-own-messages), with `icon`, `title` (such as "Outages"),
-`nature`, `state` ("2 open, 1 resolved"), `total`, `open`, `resolved`, `more` (how
-many are not named) and `alerts`. Each of these has the variables of an alert, and
-the `url` of its page:
-
-```toml
-[destinations.telegram]
-group_template = '''
-{{ icon }} <b>{{ title }}</b> ({{ total }})
-{% for alert in alerts %}{{ alert.icon }} {{ alert.title }}
-{% endfor %}{% if more %}+{{ more }}{% endif %}'''
-```
-
-## Removing a destination
-
-Starting with a destination missing from the configuration permanently drops
-its queued notifications, message references and saved channel settings,
-including Telegram links. Incident history remains. This also applies to an
-accidental omission or rename. Review the file before restarting.
-
-Use a fresh destination name when changing recipients, including a different
-Telegram chat ID. Replacing an account under an unchanged name in one restart
-does not count as a removal.
-
-## Connect your tools
-
-[docs/sources.md](docs/sources.md) has the configuration for each one. For
-anything else:
+Scripts and other tools can send alerts through the HTTP API, using a source of kind
+`events`:
 
 ```sh
 curl https://alerts.example.com/api/v1/events \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"status": "firing", "key": "backup/db-1", "nature": "task",
        "severity": "critical", "title": "Backup failed"}'
+```
 
+To resolve the alert, send the same key again:
+
+```sh
 curl https://alerts.example.com/api/v1/events \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"status": "resolved", "key": "backup/db-1"}'
 ```
 
-In Rust, there is [`alertfold-sdk`](crates/alertfold-sdk).
+For Rust programs, use the [`alertfold-sdk`](crates/alertfold-sdk) crate.
 
-## Hardening
+## Security
 
-### Protect the page
+### Securing the web interface
 
-Whoever opens the page can read every alert and send tests from the playground.
-How to protect it is up to you. Some ways, which can be combined:
+Anyone with access to the web interface can read every alert, silence it and send test
+messages. Choose at least one of these methods to protect it:
 
-| | How | Good for |
+| Method | Setup | Recommended for |
 |---|---|---|
-| **Single sign-on (SSO)** with forward authentication | The reverse proxy asks an identity provider about each visit, and sends whoever has not signed in to its login page. With Traefik ([`ForwardAuth`](https://doc.traefik.io/traefik/middlewares/http/forwardauth/)), Caddy ([`forward_auth`](https://caddyserver.com/docs/caddyfile/directives/forward_auth)) or nginx ([`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)), and [authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/), [Authelia](https://www.authelia.com/integration/proxies/introduction/) or [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) | Teams: each person has their own account, and two-factor authentication if the provider has it |
-| **HTTP Basic authentication** | `password` in `[web]`, with nothing else to install | One person or a few. Use a long random password, and always HTTPS |
-| **Private network (VPN)** | Do not publish the page: reach it through WireGuard, Tailscale or similar | When nobody outside needs it |
-| **IP allowlist** | The proxy only lets some addresses in, as Traefik's [`IPAllowList`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/) | An extra layer in an office with a fixed address |
+| **Single sign-on** | Forward authentication in your reverse proxy: Traefik [`ForwardAuth`](https://doc.traefik.io/traefik/middlewares/http/forwardauth/), Caddy [`forward_auth`](https://caddyserver.com/docs/caddyfile/directives/forward_auth) or nginx [`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html), with an identity provider such as [authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/), [Authelia](https://www.authelia.com/integration/proxies/introduction/) or [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) | Teams. Each person has their own account, with two-factor authentication if the provider supports it |
+| **HTTP Basic authentication** | Set `password` in `[web]`. Use a long random password, and only over HTTPS | One person or a small team |
+| **VPN** | Don't expose Alertfold to the internet. Reach it through WireGuard, Tailscale or similar | Private networks |
+| **IP allowlist** | Restrict access by address in the reverse proxy, for example with Traefik's [`IPAllowList`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/) | An extra layer when you have a fixed address |
 
-With a proxy that asks for a login:
+If you use forward authentication:
 
-- Leave out `/api/v1/events`, `/healthz`, `/healthz/deliveries` and `/telegram/`:
-  tools cannot sign in. The first and the last have secrets of their own.
-- Protect everything else, `/playground/` included, and not only `/`.
-- Let nothing reach Alertfold without going through the proxy, or it can skip the
-  login. That includes other containers on the same network. If you cannot, set a
+- Exclude `/api/v1/events`, `/healthz`, `/healthz/deliveries` and `/telegram/`, because
+  tools can't sign in. The events API and the Telegram webhook have their own
+  authentication.
+- Protect every other path, including `/playground/`.
+- Make sure Alertfold can only be reached through the proxy. Otherwise, other containers
+  on the same network could bypass the login. If you can't guarantee this, set a
   `password` as well.
-- For the alerts to say who is on them, set `user_header` in `[web]` to the header
-  where the proxy puts the name, such as `Remote-User` with Authelia or
-  `X-authentik-username` with authentik. The proxy has to replace the one that a
-  visitor may send. Without it, everybody is the `username`, or "Somebody" if there is
-  no password.
+- To show who acknowledged an alert, set `user_header` in `[web]` to the header that
+  contains the username, such as `Remote-User` for Authelia or `X-authentik-username` for
+  authentik. The proxy must overwrite this header if a client sends it. If it isn't set,
+  actions are attributed to `username`, or to "Somebody" if there is no password.
 
-### The Telegram webhook
+### Securing the Telegram webhook
 
 If you use `webhook_url`:
 
-- Make only `/telegram/` public, and keep the page and `/api/` on your own
-  network if your tools are there too.
-- Let only Telegram reach `/telegram/`. It sends from `149.154.160.0/20` and
-  `91.108.4.0/22`; check
-  [the ranges it publishes](https://core.telegram.org/bots/webhooks#an-open-port),
-  as they can change. Behind a CDN, filter there or by the visitor's real
-  address, because your proxy only sees the CDN's.
+- Expose only `/telegram/` to the internet. If your tools are on a private network, keep
+  the web interface and `/api/` there too.
+- Restrict `/telegram/` to Telegram's addresses, currently `149.154.160.0/20` and
+  `91.108.4.0/22`. These can change, so check the
+  [list published by Telegram](https://core.telegram.org/bots/webhooks#an-open-port).
+  Behind a CDN, apply the filter there or use the client's real address, because your
+  proxy only sees the CDN's.
 
-This is an extra layer: requests without the secret that only Telegram and
-Alertfold know are refused anyway.
+The allowlist is an additional layer. Alertfold already rejects requests that don't carry
+the secret it shares with Telegram.
 
-## Do not let it be your only alarm
+## Monitoring Alertfold
 
-Alertfold cannot tell you that the server it runs on is down. Run it away from
-what it watches, and have something outside check these two, and tell you in
-another way than Alertfold:
+Alertfold can't alert you when the server it runs on goes down. If possible, run it on a
+different server from the ones it watches, and check it with an external monitor that
+notifies you through another service.
 
-- `/healthz` answers 200 while Alertfold works. Use it to restart it, too.
-- `/healthz/deliveries` answers 503 when an alert has not reached a destination
-  after about ten minutes, as when a bot was removed from its group. The page
-  says which one and why. Restarting does not fix it.
+| Endpoint | Description |
+|---|---|
+| `/healthz` | Returns 200 while Alertfold is running and can read its database. Suitable as a liveness probe |
+| `/healthz/deliveries` | Returns 503 when alerts have failed to reach a destination for about ten minutes, for example because the bot was removed from the group |
+
+Don't use `/healthz/deliveries` to restart Alertfold, because a restart won't fix a
+delivery problem. The web interface shows which destination is failing and why.
 
 ## License
 
-The server is [AGPL-3.0](LICENSE): use it for anything, and if you offer a
-modified version to others, share your changes. The SDK is
-[Apache-2.0](crates/alertfold-sdk/LICENSE), so what you connect to Alertfold can
-have any license.
+The server is licensed under [AGPL-3.0](LICENSE). You can use it for any purpose, but if
+you offer a modified version over a network, you must make its source available to its
+users. The SDK is
+licensed under [Apache-2.0](crates/alertfold-sdk/LICENSE), so your integrations can use
+any license.
