@@ -787,11 +787,11 @@ mod tests {
             let text = format!("/start {code}");
             listener.write(chat, "private", &text).await;
         }
-        let details = Details::new("db", Nature::Outage, Severity::Warning, "db is down");
+        let details = Details::new("db-1", Nature::Outage, Severity::Warning, "db-1 is down");
         listener.first.ingest(Event::Firing(details)).await.unwrap();
         let press = |chat: i64, data: &str| {
             let update = json!({"callback_query": {"id": "1", "data": data,
-                "from": {"first_name": "Ana", "last_name": "<Gil>"},
+                "from": {"first_name": "Mira", "last_name": "<Gil>"},
                 "message": {"chat": {"id": chat, "type": "private"}}}});
             serde_json::from_value::<Update>(update).unwrap()
         };
@@ -806,8 +806,8 @@ mod tests {
             listener.handle(&me(), press(5, data)).await.unwrap();
         }
         let incident = store.incident(1).await.unwrap().unwrap();
-        assert_eq!(incident.acknowledged_by.as_deref(), Some("Ana <Gil>"));
-        assert_eq!(incident.silenced.unwrap().by, "Ana <Gil>");
+        assert_eq!(incident.acknowledged_by.as_deref(), Some("Mira <Gil>"));
+        assert_eq!(incident.silenced.unwrap().by, "Mira <Gil>");
         let answers: Vec<_> = calls(&server)
             .await
             .into_iter()
@@ -828,7 +828,7 @@ mod tests {
             .await;
         let press = |chat: i64| {
             let update = json!({"callback_query": {"id": "1", "data": "test",
-                "from": {"first_name": "Ana"}, "message": {"chat": {"id": chat, "type": "private"}}}});
+                "from": {"first_name": "Mira"}, "message": {"chat": {"id": chat, "type": "private"}}}});
             serde_json::from_value::<Update>(update).unwrap()
         };
         listener.write(6, "private", "/test").await;
@@ -852,7 +852,7 @@ mod tests {
         let (server, listener) = telegram(&[]).await;
         listener.choose(None).await.unwrap();
         assert!(calls(&server).await.is_empty());
-        let url = "https://a.example/telegram/me";
+        let url = "https://alerts.example.com/telegram/me";
         listener.choose(Some(url)).await.unwrap();
         listener.choose(None).await.unwrap();
         listener.choose(None).await.unwrap();
@@ -902,7 +902,10 @@ mod tests {
         let add = |config: &TelegramConfig, token: &str, name: &str| {
             (Arc::new(build(config, token, &store, name)), Arc::default())
         };
-        let (plain, webhook) = (config(""), config("webhook_url = \"https://a.example\""));
+        let (plain, webhook) = (
+            config(""),
+            config("webhook_url = \"https://alerts.example.com\""),
+        );
         let mut all = vec![
             add(&plain, "1:x", "a"),
             add(&plain, "2:x", "b"),

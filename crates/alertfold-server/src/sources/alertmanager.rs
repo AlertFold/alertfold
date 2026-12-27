@@ -108,7 +108,7 @@ mod tests {
         let body = serde_json::json!({"version": "4", "status": "firing", "alerts": [{
             "status": "firing",
             "labels": labels,
-            "annotations": {"summary": "node-1 is down", "runbook_url": "https://example.com/r"},
+            "annotations": {"summary": "db-1 is down", "runbook_url": "https://wiki.example.com/r"},
             "startsAt": "2030-01-01T00:00:00Z",
             "endsAt": "0001-01-01T00:00:00Z",
             "generatorURL": "https://prometheus.example.com/graph",
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn reads_an_alert() {
         let details = one(
-            serde_json::json!({"alertname": "NodeDown", "severity": "critical", "instance": "node-1"}),
+            serde_json::json!({"alertname": "NodeDown", "severity": "critical", "instance": "db-1"}),
             None,
         );
         assert_eq!(
@@ -137,8 +137,8 @@ mod tests {
             (details.nature, details.severity),
             (Nature::Outage, Severity::Critical)
         );
-        assert_eq!(details.summary, "node-1 is down");
-        assert_eq!(details.service.as_deref(), Some("node-1"));
+        assert_eq!(details.summary, "db-1 is down");
+        assert_eq!(details.service.as_deref(), Some("db-1"));
         assert_eq!(details.links.len(), 2);
     }
 
@@ -174,7 +174,7 @@ mod tests {
     fn only_links_that_open_from_outside() {
         for (url, opens) in [
             ("https://prometheus.example.com/graph", true),
-            ("http://192.0.2.1:9090/graph", true),
+            ("http://192.0.2.10:9090/graph", true),
             ("http://3f2a9c1b7d4e:9090/graph", false),
             ("http://localhost:9090/graph", false),
             ("/graph", false),

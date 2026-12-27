@@ -404,9 +404,9 @@ mod tests {
             status: Status::Open,
             nature: Nature::Outage,
             severity: Severity::Critical,
-            title: "Web <1> is failing".into(),
+            title: "Shop <1> is failing".into(),
             summary: "a & b".into(),
-            service: Some("web".into()),
+            service: Some("shop".into()),
             labels: BTreeMap::from([("team".into(), "<ops>".into())]),
             links: vec![Link {
                 title: "Go".into(),
@@ -429,7 +429,7 @@ mod tests {
     fn the_standard_one_is_escaped_and_fits() {
         assert_eq!(
             standard(&incident()),
-            "🔴 <b>Web &lt;1&gt; is failing</b>\na &amp; b\n<i>web · gatus</i>\n\
+            "🔴 <b>Shop &lt;1&gt; is failing</b>\na &amp; b\n<i>shop · gatus</i>\n\
              <a href=\"https://example.com/?a=1&amp;b=2\">Go</a>"
         );
         let resolved = Incident {
@@ -448,7 +448,7 @@ mod tests {
             ..incident()
         };
         let text = standard(&resolved);
-        assert!(text.starts_with("✅ <b>Web &lt;1&gt; is failing</b>\nResolved after 1m\né"));
+        assert!(text.starts_with("✅ <b>Shop &lt;1&gt; is failing</b>\nResolved after 1m\né"));
         assert!(text.ends_with("é…\n<i>gatus</i>"));
 
         let quiet = Incident {
@@ -457,7 +457,9 @@ mod tests {
         };
         let text = standard(&quiet);
         assert!(
-            text.starts_with("⚪ <b>Web &lt;1&gt; is failing</b>\nClosed: no news of it for 1m\né")
+            text.starts_with(
+                "⚪ <b>Shop &lt;1&gt; is failing</b>\nClosed: no news of it for 1m\né"
+            )
         );
     }
 
@@ -474,7 +476,7 @@ mod tests {
                 "{% if severity == 'critical' %}<u>now</u>{% endif %}",
                 "<u>now</u>",
             ),
-            ("{{ title | upper }}", "WEB &lt;1&gt; IS FAILING"),
+            ("{{ title | upper }}", "SHOP &lt;1&gt; IS FAILING"),
             (
                 "<span class=\"tg-spoiler\">x</span>",
                 "<span class=\"tg-spoiler\">x</span>",
@@ -534,21 +536,21 @@ mod tests {
             incidents: incidents.collect(),
             news: Severity::Critical,
             list: 2,
-            page: Some("https://a.example/".into()),
+            page: Some("https://alerts.example.com/".into()),
         }
     }
 
     #[test]
     fn the_standard_group_names_some_and_counts_the_rest() {
         let mut group = group(4);
-        group.incidents[1].acknowledged_by = Some("<Ana>".into());
+        group.incidents[1].acknowledged_by = Some("<Mira>".into());
         group.incidents[1].service = None;
         group.incidents[3].status = Status::Resolved;
         assert_eq!(
             standard_group(&group),
             "🔴 <b>Outages: 3 open, 1 resolved</b>\n\
-             🔴 <a href=\"https://a.example/alerts/0\">Web &lt;1&gt; is failing</a> · web\n\
-             🔴 <a href=\"https://a.example/alerts/1\">Web &lt;1&gt; is failing</a> ✋ &lt;Ana&gt;\n\
+             🔴 <a href=\"https://alerts.example.com/alerts/0\">Shop &lt;1&gt; is failing</a> · shop\n\
+             🔴 <a href=\"https://alerts.example.com/alerts/1\">Shop &lt;1&gt; is failing</a> ✋ &lt;Mira&gt;\n\
              and 2 more"
         );
     }

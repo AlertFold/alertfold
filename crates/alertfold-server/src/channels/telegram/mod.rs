@@ -505,9 +505,9 @@ mod tests {
             status: Status::Open,
             nature: Nature::Outage,
             severity: Severity::Critical,
-            title: "Web <1> is failing".into(),
+            title: "Shop <1> is failing".into(),
             summary: "a & b".into(),
-            service: Some("web".into()),
+            service: Some("shop".into()),
             labels: BTreeMap::new(),
             links: vec![Link {
                 title: "Go".into(),
@@ -558,19 +558,22 @@ mod tests {
             texts(&incident),
             ["✋ I'm on it", "🔕 1 hour", "🔕 1 day", "🔕 Until it ends"]
         );
-        incident.acknowledged_by = Some("Ana <Gil>".into());
+        incident.acknowledged_by = Some("Mira <Gil>".into());
         incident.silenced = Some(crate::incident::Silence {
-            by: "Bo".into(),
+            by: "Teo".into(),
             until: Some(Timestamp::UNIX_EPOCH),
         });
         assert_eq!(texts(&incident), ["↩️ Release", "🔔 Unsilence"]);
         assert_eq!(
             telegram.message(&incident).text,
-            "Web &lt;1&gt; is failing\n✋ Ana &lt;Gil&gt; is on it\n\
-             🔕 Silenced by Bo until Jan 1, 00:00 UTC"
+            "Shop &lt;1&gt; is failing\n✋ Mira &lt;Gil&gt; is on it\n\
+             🔕 Silenced by Teo until Jan 1, 00:00 UTC"
         );
         incident.status = Status::Resolved;
-        assert_eq!(telegram.message(&incident).text, "Web &lt;1&gt; is failing");
+        assert_eq!(
+            telegram.message(&incident).text,
+            "Shop &lt;1&gt; is failing"
+        );
         assert!(texts(&incident).is_empty());
     }
 

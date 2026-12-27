@@ -117,7 +117,7 @@ secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 # from = "Alertfold <alerts@example.com>"
 # to = ["ops@example.com"]
 # Copies, and copies that nobody else sees. Up to 50 addresses in all.
-# cc = ["Bea <bea@example.com>"]
+# cc = ["Mira <mira@example.com>"]
 # bcc = ["audit@example.com", "archive@example.com"]
 # Who gets the answers, if it is not `from`.
 # reply_to = ["team@example.com"]

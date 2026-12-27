@@ -477,12 +477,12 @@ mod tests {
     #[test]
     fn several_share_a_message() {
         let mut mine = incident();
-        mine.acknowledged_by = Some("Ana".into());
+        mine.acknowledged_by = Some("Mira".into());
         let message = group_message(&group(vec![mine, resolved()]));
         assert_eq!(message.title, "🔴 Outages: 1 open, 1 resolved");
         assert_eq!(
             message.text,
-            "🔴 Shop is <down> · shop ✋ Ana\n✅ Shop is <down> · shop"
+            "🔴 Shop is <down> · shop ✋ Mira\n✅ Shop is <down> · shop"
         );
         assert_eq!(message.priority, 5);
         assert_eq!(group_message(&group(vec![resolved()])).priority, QUIET);

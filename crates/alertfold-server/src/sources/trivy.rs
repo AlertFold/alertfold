@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn tells_what_an_update_fixes() {
         let current = report(
-            "n8nio/n8n:3.7.5@sha256:abc",
+            "acme/shop:2.4.1@sha256:abc",
             &[
                 ("CVE-1", "HIGH", "2"),
                 ("CVE-2", "CRITICAL", ""),
@@ -284,39 +284,42 @@ mod tests {
         );
         // The library of CVE-3 has a fix, but the update does not have it.
         let update = report(
-            "n8nio/n8n:3.8.2",
+            "acme/shop:2.5.0",
             &[("CVE-3", "HIGH", "2"), ("CVE-4", "HIGH", "")],
         );
         let [fixed, known] = told(&json!({"current": current, "update": update}));
         let fixed = firing(&fixed);
         assert_eq!(
             fixed.title,
-            "n8nio/n8n 3.7.5: 3.8.2 fixes 1 critical and 1 high vulnerabilities"
+            "acme/shop 2.4.1: 2.5.0 fixes 1 critical and 1 high vulnerabilities"
         );
         assert_eq!(fixed.summary, "CVE-2 lib: overflow\nCVE-1 lib: overflow");
         assert_eq!(
             (fixed.key.as_str(), fixed.severity),
-            ("n8nio/n8n", Severity::Critical)
+            ("acme/shop", Severity::Critical)
         );
         assert_eq!(fixed.nature, Nature::Vulnerability);
         assert_eq!(fixed.links.len(), 2);
         let known = firing(&known);
         assert_eq!(
             known.title,
-            "n8nio/n8n 3.7.5: 1 high vulnerability without a fix yet"
+            "acme/shop 2.4.1: 1 high vulnerability without a fix yet"
         );
         assert_eq!(
             (known.key.as_str(), known.severity),
-            ("n8nio/n8n#known", Severity::Info)
+            ("acme/shop#known", Severity::Info)
         );
     }
 
     #[test]
     fn an_update_that_fixes_nothing_is_not_an_alert() {
-        let image = report("reg:5000/a:1.0.0", &[("CVE-1", "CRITICAL", "2")]);
+        let image = report(
+            "registry.example.com:5000/shop:1.0.0",
+            &[("CVE-1", "CRITICAL", "2")],
+        );
         for update in [image.clone(), Value::Null] {
             let [fixed, known] = told(&json!({"current": image, "update": update}));
-            assert_eq!(fixed, Event::resolved("reg:5000/a"));
+            assert_eq!(fixed, Event::resolved("registry.example.com:5000/shop"));
             assert_eq!(firing(&known).severity, Severity::Info);
         }
     }
@@ -361,9 +364,12 @@ mod tests {
         let found: Vec<_> = (0..12).map(|n| format!("CVE-{n}")).collect();
         let mut all: Vec<_> = found.iter().map(|id| (id.as_str(), "HIGH", "2")).collect();
         all.extend(all.clone());
-        let [fixed, _] = told(&report("a:1.0.0", &all));
+        let [fixed, _] = told(&report("shop:2.4.1", &all));
         let fixed = firing(&fixed);
-        assert_eq!(fixed.title, "a 1.0.0: 12 high vulnerabilities with a fix");
+        assert_eq!(
+            fixed.title,
+            "shop 2.4.1: 12 high vulnerabilities with a fix"
+        );
         assert!(fixed.summary.ends_with("\nand 2 more"), "{}", fixed.summary);
     }
 

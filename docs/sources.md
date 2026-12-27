@@ -193,9 +193,9 @@ told once. Nobody is told when a ban ends.
 
 | CrowdSec | The message | Severity |
 |---|---|---|
-| Decided something | "192.0.2.7 was banned: ssh-bf" | `info` |
-| Is simulating | "192.0.2.7 would have been banned: ssh-bf" | `info` |
-| Only saw it | "192.0.2.7 was not blocked: ssh-bf" | `warning` |
+| Decided something | "198.51.100.23 was banned: ssh-bf" | `info` |
+| Is simulating | "198.51.100.23 would have been banned: ssh-bf" | `info` |
+| Only saw it | "198.51.100.23 was not blocked: ssh-bf" | `warning` |
 
 The last one needs a profile without decisions: with the standard ones, CrowdSec
 only tells what it decides. What its `contexts` add is in the message.
