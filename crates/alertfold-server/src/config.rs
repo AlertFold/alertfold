@@ -246,6 +246,21 @@ mod tests {
             ),
             (&telegram("templates.task = \"{% if %}\""), "syntax error"),
             (
+                &telegram("group_template = \"{{ summary }}\""),
+                "no variable called",
+            ),
+            (
+                &format!("{}[destinations.grouping]\nlist = 99\n", telegram("")),
+                "`list` goes from 1 to 50",
+            ),
+            (
+                &format!(
+                    "{open}[[destinations]]\nname = \"a\"\nwebhook = {{ url = \"http://a\" }}\n\
+                     [destinations.grouping]\n"
+                ),
+                "a webhook gets each alert",
+            ),
+            (
                 &telegram("webhook_url = \"https://a.example\"\nchat_id = 1"),
                 "of no use",
             ),

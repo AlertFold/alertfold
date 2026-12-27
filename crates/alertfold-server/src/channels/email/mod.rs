@@ -16,8 +16,9 @@ use sha2::{Digest, Sha256};
 use self::{resend::Resend, smtp::Smtp};
 use super::{Channel, ChannelError};
 use crate::{
-    incident::{Incident, Status},
+    incident::{Group, Incident, Status},
     settings::{EmailConfig, People},
+    web,
 };
 
 /// Longer ones are cut in every inbox.
@@ -71,12 +72,32 @@ struct Html<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "email.txt")]
+#[template(path = "email.md")]
 struct Text<'a> {
     incident: &'a Incident,
     state: &'a str,
     since: &'a str,
 }
+
+#[derive(Template)]
+#[template(path = "email_group.html")]
+struct GroupHtml<'a> {
+    title: &'a str,
+    color: &'static str,
+    incidents: &'a [Line<'a>],
+    more: usize,
+}
+
+#[derive(Template)]
+#[template(path = "email_group.md")]
+struct GroupText<'a> {
+    title: &'a str,
+    incidents: &'a [Line<'a>],
+    more: usize,
+}
+
+/// An incident, how it is and its page.
+type Line<'a> = (&'a Incident, String, Option<String>);
 
 impl Email {
     pub fn new(http: reqwest::Client, config: &EmailConfig) -> Result<Self, String> {
@@ -96,8 +117,6 @@ impl Email {
     }
 
     fn letter(&self, incident: &Incident) -> Result<Letter, String> {
-        let people = self.people.get(&incident.nature);
-        let people = people.ok_or("nobody gets this nature")?;
         let state = state(incident);
         let since = incident
             .first_seen
@@ -116,7 +135,48 @@ impl Email {
         };
         let html = html.render().map_err(|error| error.to_string())?;
         let text = text.render().map_err(|error| error.to_string())?;
-        let subject = subject(incident);
+        self.write(incident.nature, incident, subject(incident), text, html)
+    }
+
+    fn group_letter(&self, group: &Group) -> Result<Letter, String> {
+        // They are the same conversation as the email about the first one.
+        let first = group.incidents.iter().min_by_key(|incident| incident.id);
+        let (Some(first), Some(worst)) = (first, group.incidents.first()) else {
+            return Err("there is nothing to tell".to_owned());
+        };
+        let line = |incident| (incident, state(incident), group.url(incident));
+        let named: Vec<Line<'_>> = group.incidents.iter().take(group.list).map(line).collect();
+        let more = group.incidents.len() - named.len();
+        let title = format!("{}: {}", web::title(group.nature), group.state());
+        let html = GroupHtml {
+            title: &title,
+            color: color(worst),
+            incidents: &named,
+            more,
+        };
+        let text = GroupText {
+            title: &title,
+            incidents: &named,
+            more,
+        };
+        let html = html.render().map_err(|error| error.to_string())?;
+        let text = text.render().map_err(|error| error.to_string())?;
+        // The same in all of them, or some programs start another conversation.
+        let subject = format!("Re: {}", subject(first).trim_start_matches("Re: "));
+        self.write(group.nature, first, subject, text, html)
+    }
+
+    /// `incident` is the one that started the conversation.
+    fn write(
+        &self,
+        nature: Nature,
+        incident: &Incident,
+        subject: String,
+        text: String,
+        html: String,
+    ) -> Result<Letter, String> {
+        let people = self.people.get(&nature);
+        let people = people.ok_or("nobody gets this nature")?;
         // The time tells apart two incidents with the same number, as after
         // starting again with an empty database.
         let thread = format!(
@@ -168,6 +228,12 @@ impl Channel for Email {
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
         let letter = self.letter(incident).map_err(ChannelError::Failed)?;
+        self.sender.send(&letter).await?;
+        Ok(String::new())
+    }
+
+    async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
+        let letter = self.group_letter(group).map_err(ChannelError::Failed)?;
         self.sender.send(&letter).await?;
         Ok(String::new())
     }
@@ -278,14 +344,16 @@ mod tests {
         }
     }
 
-    fn letter_to(people: People, incident: &Incident) -> Letter {
+    fn email(people: People, nature: Nature) -> Email {
         Email {
             domain: people.from.email.domain().to_owned(),
-            people: [(incident.nature, people)].into(),
+            people: [(nature, people)].into(),
             sender: Box::new(Nobody),
         }
-        .letter(incident)
-        .unwrap()
+    }
+
+    fn letter_to(people: People, incident: &Incident) -> Letter {
+        email(people, incident.nature).letter(incident).unwrap()
     }
 
     pub fn letter(incident: &Incident) -> Letter {
@@ -310,7 +378,7 @@ mod tests {
         assert!(
             letter
                 .text
-                .contains("Logs: https://logs.example.com/?a=1&b=2")
+                .contains("[Logs](https://logs.example.com/?a=1&b=2)")
         );
     }
 
@@ -324,6 +392,36 @@ mod tests {
         );
         incident.title = "ñ".repeat(500);
         assert_eq!(letter(&incident).subject.chars().count(), MAX_SUBJECT + 1);
+    }
+
+    #[test]
+    fn a_group_follows_the_conversation_of_its_first_incident() {
+        let mut worse = incident();
+        worse.id = 9;
+        worse.title = "Pay is <slow>".into();
+        let group = Group {
+            id: 1,
+            nature: Nature::Outage,
+            incidents: vec![worse, incident(), incident()],
+            news: Severity::Critical,
+            list: 2,
+            page: Some("https://a.example".into()),
+        };
+        let first = letter(&incident());
+        let letter = email(people(), Nature::Outage)
+            .group_letter(&group)
+            .unwrap();
+        assert_eq!(letter.thread, first.thread);
+        assert_eq!(letter.subject, format!("Re: {}", first.subject));
+        assert_eq!(
+            letter.text,
+            "**Outages: 3 open**\n\n\
+             - 🔴 Critical: [Pay is <slow>](https://a.example/alerts/9) · shop · gatus\n\
+             - 🔴 Critical: [Shop is <down>](https://a.example/alerts/7) · shop · gatus\n\
+             - and 1 more\n"
+        );
+        assert!(!letter.html.contains("<slow>"));
+        assert!(letter.html.contains("https://a.example/alerts/9"));
     }
 
     #[test]

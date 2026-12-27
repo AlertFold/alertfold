@@ -18,11 +18,11 @@ use tracing::warn;
 
 use self::{
     api::{Bot, Refusal},
-    template::Template,
+    template::{GroupTemplate, Template},
 };
 use super::{Channel, ChannelError};
 use crate::{
-    incident::Incident,
+    incident::{Group, Incident},
     settings::{Secret, TelegramConfig},
     store::{Store, StoreError},
 };
@@ -39,11 +39,16 @@ pub struct Telegram {
     sound_from: Severity,
     template: Option<Template>,
     templates: BTreeMap<Nature, Template>,
+    group_template: Option<GroupTemplate>,
+    group_templates: BTreeMap<Nature, GroupTemplate>,
     /// Why the last message about a nature could not use its template.
-    problems: Mutex<BTreeMap<Nature, String>>,
+    problems: Mutex<BTreeMap<Own, String>>,
     store: Store,
     destination: String,
 }
+
+/// The template of a message: for one alert or for several, and the nature.
+type Own = (&'static str, Nature);
 
 /// What the store remembers.
 const CHAT: &str = "chat";
@@ -73,6 +78,8 @@ impl Telegram {
             sound_from: config.sound_from,
             template: config.template.clone(),
             templates: config.templates.clone(),
+            group_template: config.group_template.clone(),
+            group_templates: config.group_templates.clone(),
             problems: Mutex::default(),
             store,
             destination,
@@ -168,111 +175,132 @@ impl Telegram {
     }
 
     fn message(&self, incident: &Incident) -> Message {
-        let (text, own) = match self.own_template(incident.nature) {
-            Some(template) => match template.render(incident) {
-                Ok(text) => (buttons::with_state(text, incident), true),
-                Err(why) => {
-                    self.blame(incident.nature, Some(why));
-                    (standard(incident), false)
-                }
-            },
-            None => (standard(incident), false),
-        };
+        let own = self.own_template(incident.nature).map(|template| {
+            let text = template.render(incident);
+            text.map(|text| buttons::with_state(text, incident))
+        });
         let keyboard = self.buttons.then(|| buttons::keyboard(incident)).flatten();
+        self.choose(
+            ("template", incident.nature),
+            own,
+            standard(incident),
+            keyboard,
+            incident.severity,
+        )
+    }
+
+    fn group_message(&self, group: &Group) -> Message {
+        let own = self.group_templates.get(&group.nature);
+        let own = own.or(self.group_template.as_ref());
+        let keyboard = self.buttons.then(|| buttons::group_keyboard(group));
+        self.choose(
+            ("group_template", group.nature),
+            own.map(|template| template.render(group)),
+            template::standard_group(group),
+            keyboard.flatten(),
+            group.news,
+        )
+    }
+
+    /// Uses its own template, if there is one and it works.
+    fn choose(
+        &self,
+        name: Own,
+        own: Option<Result<String, String>>,
+        standard: String,
+        keyboard: Option<Value>,
+        severity: Severity,
+    ) -> Message {
+        let own = own.and_then(|text| text.map_err(|why| self.blame(name, Some(why))).ok());
+        let (text, instead) = match own {
+            Some(own) => (own, Some((name, standard))),
+            None => (standard, None),
+        };
         Message {
             text,
-            own,
+            instead,
             keyboard,
+            nature: name.1,
+            sound: severity >= self.sound_from,
         }
     }
 
-    /// Writes down what is wrong with the template of a nature, if anything.
-    fn blame(&self, nature: Nature, why: Option<String>) {
+    /// Writes down what is wrong with a template, if anything.
+    fn blame(&self, own: Own, why: Option<String>) {
         let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
         match why {
             Some(why) => {
-                warn!(destination = self.destination, %nature, "cannot use the template: {why}");
-                problems.insert(nature, why);
+                let (name, nature) = own;
+                warn!(destination = self.destination, %nature, "cannot use the {name}: {why}");
+                problems.insert(own, why);
             }
             None => {
-                problems.remove(&nature);
+                problems.remove(&own);
             }
         }
     }
 
     /// Sends or edits a message. One that Telegram does not understand because
     /// of its template goes with the standard one: no alert is lost to a typo.
-    async fn say(
-        &self,
-        call: &str,
-        body: &mut Value,
-        incident: &Incident,
-        message: &Message,
-    ) -> Result<Value, Refusal> {
+    async fn say(&self, call: &str, body: &mut Value, message: &Message) -> Result<Value, Refusal> {
         body["text"] = message.text.as_str().into();
         // Without it, the ones there were go away.
         if let Some(keyboard) = &message.keyboard {
             body["reply_markup"] = keyboard.clone();
         }
-        match self.bot.call(call, body).await {
-            Err(Refusal::Said(why)) if message.own && is_about_the_text(&why) => {
-                self.blame(incident.nature, Some(why));
-                body["text"] = standard(incident).into();
+        let result = self.bot.call(call, body).await;
+        let Some((own, standard)) = &message.instead else {
+            return result;
+        };
+        match result {
+            Err(Refusal::Said(why)) if is_about_the_text(&why) => {
+                self.blame(*own, Some(why));
+                body["text"] = standard.as_str().into();
                 self.bot.call(call, body).await
             }
             result => {
-                if message.own && result.is_ok() {
-                    self.blame(incident.nature, None);
+                if result.is_ok() {
+                    self.blame(*own, None);
                 }
                 result
             }
         }
     }
 
-    async fn deliver(
-        &self,
-        incident: &Incident,
-        message: &Message,
-    ) -> Result<String, ChannelError> {
+    async fn deliver(&self, message: &Message) -> Result<String, ChannelError> {
         let chat = self
             .chat()
             .await?
             .ok_or_else(|| ChannelError::Failed("it is not linked to a chat yet".to_owned()))?;
-        match self.try_send(chat, incident, message).await {
+        match self.try_send(chat, message).await {
             Err(Refusal::Moved(to)) => {
                 self.moved(chat, to).await?;
-                Ok(self.try_send(to, incident, message).await?)
+                Ok(self.try_send(to, message).await?)
             }
             result => Ok(result?),
         }
     }
 
-    async fn try_send(
-        &self,
-        chat: i64,
-        incident: &Incident,
-        message: &Message,
-    ) -> Result<String, Refusal> {
-        let topic = self.topic(chat, incident.nature).await?;
+    async fn try_send(&self, chat: i64, message: &Message) -> Result<String, Refusal> {
+        let nature = message.nature;
+        let topic = self.topic(chat, nature).await?;
         let mut body = json!({
             "chat_id": chat,
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": true},
-            "disable_notification": incident.severity < self.sound_from,
+            "disable_notification": !message.sound,
         });
         if let Some(topic) = topic {
             body["message_thread_id"] = topic.into();
         }
-        let result = match self.say("sendMessage", &mut body, incident, message).await {
+        let result = match self.say("sendMessage", &mut body, message).await {
             // Somebody deleted the topic. The next message creates it again.
             Err(Refusal::Said(why)) if topic.is_some() && no_topic(&why) => {
-                warn!(destination = self.destination, nature = %incident.nature, "{why}");
-                self.remember(&topic_key(chat, incident.nature), None)
-                    .await?;
+                warn!(destination = self.destination, %nature, "{why}");
+                self.remember(&topic_key(chat, nature), None).await?;
                 body.as_object_mut()
                     .map(|body| body.remove("message_thread_id"));
-                self.say("sendMessage", &mut body, incident, message)
-                    .await?
+                self.say("sendMessage", &mut body, message).await?
             }
             result => result?,
         };
@@ -281,36 +309,16 @@ impl Telegram {
         })?;
         Ok(format!("{chat}:{message}"))
     }
-}
 
-#[async_trait]
-impl Channel for Telegram {
-    fn can_edit(&self) -> bool {
-        true
-    }
-
-    async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        self.deliver(incident, &self.message(incident)).await
-    }
-
-    async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError> {
-        let ids = message.split_once(':').and_then(|(chat, message)| {
-            Some((chat.parse::<i64>().ok()?, message.parse::<i64>().ok()?))
-        });
-        let Some((chat, message)) = ids else {
-            return Err(ChannelError::Gone);
-        };
+    async fn change(&self, message: &str, text: &Message) -> Result<(), ChannelError> {
+        let (chat, message) = ids(message).ok_or(ChannelError::Gone)?;
         let mut body = json!({
             "chat_id": chat,
             "message_id": message,
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": true},
         });
-        let text = self.message(incident);
-        match self
-            .say("editMessageText", &mut body, incident, &text)
-            .await
-        {
+        match self.say("editMessageText", &mut body, text).await {
             Ok(_) => Ok(()),
             Err(Refusal::Said(why)) if why.contains("message is not modified") => Ok(()),
             Err(Refusal::Said(why))
@@ -327,11 +335,47 @@ impl Channel for Telegram {
             Err(other) => Err(other.into()),
         }
     }
+}
+
+#[async_trait]
+impl Channel for Telegram {
+    fn can_edit(&self) -> bool {
+        true
+    }
+
+    async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
+        self.deliver(&self.message(incident)).await
+    }
+
+    async fn edit(&self, message: &str, incident: &Incident) -> Result<(), ChannelError> {
+        self.change(message, &self.message(incident)).await
+    }
+
+    async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
+        self.deliver(&self.group_message(group)).await
+    }
+
+    async fn edit_group(&self, message: &str, group: &Group) -> Result<(), ChannelError> {
+        self.change(message, &self.group_message(group)).await
+    }
+
+    async fn delete(&self, message: &str) -> Result<(), ChannelError> {
+        let (chat, message) = ids(message).ok_or(ChannelError::Gone)?;
+        let body = json!({"chat_id": chat, "message_id": message});
+        match self.bot.call("deleteMessage", &body).await {
+            Ok(_) => Ok(()),
+            Err(Refusal::Said(why)) if why.contains("message to delete not found") => {
+                Err(ChannelError::Gone)
+            }
+            Err(Refusal::Moved(_)) => Err(ChannelError::Gone),
+            Err(other) => Err(other.into()),
+        }
+    }
 
     fn problem(&self) -> Option<String> {
         let problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
-        let (nature, why) = problems.first_key_value()?;
-        Some(format!("cannot use the template for {nature}: {why}"))
+        let ((name, nature), why) = problems.first_key_value()?;
+        Some(format!("cannot use the {name} for {nature}: {why}"))
     }
 
     fn template(&self, nature: Nature) -> Option<&str> {
@@ -363,18 +407,29 @@ impl Channel for Telegram {
         // another message.
         let message = Message {
             text: format!("🧪 <i>Test</i>\n{text}"),
-            own: false,
+            instead: None,
             keyboard: None,
+            nature: incident.nature,
+            sound: incident.severity >= self.sound_from,
         };
-        self.deliver(incident, &message).await.map(|_| ())
+        self.deliver(&message).await.map(|_| ())
     }
 }
 
 struct Message {
     text: String,
-    /// Made with a template of the configuration.
-    own: bool,
+    /// The standard text, if this one is made with a template of the
+    /// configuration, and which.
+    instead: Option<(Own, String)>,
     keyboard: Option<Value>,
+    nature: Nature,
+    sound: bool,
+}
+
+/// The chat and the message.
+fn ids(message: &str) -> Option<(i64, i64)> {
+    let (chat, message) = message.split_once(':')?;
+    Some((chat.parse().ok()?, message.parse().ok()?))
 }
 
 fn standard(incident: &Incident) -> String {
@@ -763,5 +818,74 @@ mod tests {
         let telegram = telegram("http://127.0.0.1:1", "create_topics = false");
         let error = telegram.send(&incident()).await.unwrap_err().to_string();
         assert!(!error.contains("very-secret"), "{error}");
+    }
+
+    fn group() -> Group {
+        let other = Incident {
+            id: 2,
+            ..incident()
+        };
+        Group {
+            id: 9,
+            nature: Nature::Outage,
+            incidents: vec![incident(), other],
+            news: Severity::Warning,
+            list: 10,
+            page: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_has_its_template_buttons_and_sound() {
+        let server = MockServer::start().await;
+        let no = refused("Bad Request: can't parse entities: whatever");
+        answer(
+            &server,
+            "sendMessage",
+            json!({"text": "mine 2"}),
+            400,
+            no,
+            1,
+        )
+        .await;
+        let button = json!({"text": "✋ I'm on it", "callback_data": "ack:g9"});
+        let body = json!({
+            "text": template::standard_group(&group()),
+            // What is new is only a warning.
+            "disable_notification": true,
+        });
+        answer(&server, "sendMessage", body, 200, sent(1), 1).await;
+        let telegram = telegram(
+            &server.uri(),
+            "create_topics = false\nbuttons = true\ntemplate = \"x\"\n\
+             group_templates.outage = \"mine {{ total }}\"",
+        );
+        let keyboard = telegram.group_message(&group()).keyboard.unwrap();
+        assert_eq!(keyboard["inline_keyboard"][0][0], button);
+        assert_eq!(telegram.send_group(&group()).await.unwrap(), "-5:1");
+        assert!(
+            telegram
+                .problem()
+                .unwrap()
+                .contains("group_template for outage")
+        );
+    }
+
+    #[tokio::test]
+    async fn deletes_and_knows_when_it_cannot() {
+        let server = MockServer::start().await;
+        let body = json!({"chat_id": -5, "message_id": 42});
+        let done = json!({"ok": true, "result": true});
+        answer(&server, "deleteMessage", body, 200, done, 1).await;
+        let telegram = telegram(&server.uri(), "");
+        telegram.delete("-5:42").await.unwrap();
+        for (why, gone) in [
+            ("message to delete not found", true),
+            ("message can't be deleted", false),
+        ] {
+            answer(&server, "deleteMessage", json!({}), 400, refused(why), 1).await;
+            let error = telegram.delete("-5:42").await.unwrap_err();
+            assert_eq!(error == ChannelError::Gone, gone, "{error}");
+        }
     }
 }

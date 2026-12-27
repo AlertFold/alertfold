@@ -6,14 +6,16 @@
 
 use std::{sync::Arc, time::Duration};
 
-use jiff::Timestamp;
+use alertfold_sdk::Severity;
+use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, watch};
 use tracing::{info, warn};
 
 use crate::{
     channels::{Channel, ChannelError},
-    incident::Status,
-    store::{Pending, Store, StoreError},
+    grouping::{Grouping, Rules},
+    incident::{Group, Incident, Status},
+    store::{Next, Pending, PendingGroup, Store, StoreError},
 };
 
 const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
@@ -25,6 +27,7 @@ pub struct Worker {
     pub channel: Arc<dyn Channel>,
     /// The address of the page.
     pub page: Option<String>,
+    pub grouping: Arc<Grouping>,
     /// Rung when there may be something new.
     pub bell: Arc<Notify>,
 }
@@ -62,46 +65,71 @@ impl Worker {
 
     /// Delivers one thing, and says how long to wait before the next.
     async fn step(&self) -> Result<Option<Wait>, StoreError> {
-        let Some(pending) = self
-            .store
-            .next_pending(&self.destination, Timestamp::now())
-            .await?
-        else {
+        let now = Timestamp::now();
+        let grouping = Arc::clone(&self.grouping);
+        let next = self.store.next_pending(&self.destination, grouping, now);
+        let Some(next) = next.await? else {
             let next = self.store.next_attempt(&self.destination).await?;
             let wait = next.map_or(IDLE, |at| until(at).min(IDLE));
             return Ok(Some(Wait::Idle(wait)));
         };
-        let incident = pending.incident.id;
-        match self.deliver(&pending).await {
-            Ok(refs) => {
-                self.store
-                    .delivered(&self.destination, &pending, refs)
-                    .await?;
-                info!(destination = self.destination, incident, "delivered");
-                Ok(None)
-            }
-            Err(error) => {
-                let wait = match error {
-                    ChannelError::Wait(wait) => wait,
-                    _ => backoff(pending.attempts),
-                };
-                warn!(destination = self.destination, incident, %error, "not delivered");
-                let next = Timestamp::now()
-                    .checked_add(jiff::SignedDuration::from_secs(wait.as_secs() as i64))
-                    .unwrap_or(Timestamp::MAX);
-                self.store
-                    .failed(&self.destination, incident, error.to_string(), next)
-                    .await?;
-                Ok(matches!(error, ChannelError::Wait(_)).then_some(Wait::Pause(wait)))
-            }
-        }
+        let error = match &next {
+            Next::One(pending) => match self.deliver(pending).await {
+                Ok(refs) => {
+                    let incident = pending.incident.id;
+                    self.store
+                        .delivered(&self.destination, pending, refs)
+                        .await?;
+                    info!(destination = self.destination, incident, "delivered");
+                    return Ok(None);
+                }
+                Err(error) => error,
+            },
+            Next::Group(group) => match self.deliver_group(group).await {
+                Ok(refs) => {
+                    let (id, incidents) = (group.id, group.members.len());
+                    let pause = SignedDuration::from_secs(self.rules(group).update_seconds.into());
+                    let not_before = Timestamp::now().checked_add(pause);
+                    let not_before = not_before.unwrap_or(Timestamp::MAX);
+                    self.store
+                        .group_delivered(&self.destination, group.clone(), refs, not_before)
+                        .await?;
+                    info!(
+                        destination = self.destination,
+                        group = id,
+                        incidents,
+                        "delivered"
+                    );
+                    return Ok(None);
+                }
+                Err(error) => error,
+            },
+        };
+        // Only what waits is tried again.
+        let waiting: Vec<&Pending> = match &next {
+            Next::One(pending) => vec![pending],
+            Next::Group(group) => group.members.iter().filter(|m| m.waits()).collect(),
+        };
+        let incidents: Vec<i64> = waiting.iter().map(|pending| pending.incident.id).collect();
+        let attempts = waiting.iter().map(|pending| pending.attempts).max();
+        let wait = match error {
+            ChannelError::Wait(wait) => wait,
+            _ => backoff(attempts.unwrap_or(0)),
+        };
+        warn!(destination = self.destination, ?incidents, %error, "not delivered");
+        let next = Timestamp::now()
+            .checked_add(SignedDuration::from_secs(wait.as_secs() as i64))
+            .unwrap_or(Timestamp::MAX);
+        self.store
+            .failed(&self.destination, incidents, error.to_string(), next)
+            .await?;
+        Ok(matches!(error, ChannelError::Wait(_)).then_some(Wait::Pause(wait)))
     }
 
     /// Returns the messages there are now about the incident.
     async fn deliver(&self, pending: &Pending) -> Result<Vec<String>, ChannelError> {
         let mut refs = Vec::new();
-        let mut incident = pending.incident.clone();
-        incident.link_to_page(self.page.as_deref());
+        let incident = self.linked(&pending.incident);
         match plan(pending, self.channel.can_edit()) {
             Plan::Nothing => return Ok(pending.refs.clone()),
             Plan::Send => refs.clone_from(&pending.refs),
@@ -120,6 +148,115 @@ impl Worker {
         }
         refs.push(self.channel.send(&incident).await?);
         Ok(refs)
+    }
+
+    fn linked(&self, incident: &Incident) -> Incident {
+        let mut incident = incident.clone();
+        incident.link_to_page(self.page.as_deref());
+        incident
+    }
+
+    fn rules(&self, group: &PendingGroup) -> Rules {
+        let rules = self.grouping.get(&group.nature).cloned();
+        // It is no longer in the configuration, but the message is there.
+        rules.unwrap_or_else(|| Rules::standard(self.channel.can_edit()))
+    }
+
+    /// Returns the messages there are now about these incidents. With only one, it
+    /// is the message it would have on its own.
+    async fn deliver_group(&self, pending: &PendingGroup) -> Result<Vec<String>, ChannelError> {
+        let rules = self.rules(pending);
+        let news = news(pending, &rules);
+        let group = Group {
+            id: pending.id,
+            nature: pending.nature,
+            incidents: pending.members.iter().map(|m| m.incident.clone()).collect(),
+            news: news.unwrap_or(Severity::Info),
+            list: rules.list as usize,
+            page: self.page.clone(),
+        };
+        let alone = match pending.members.as_slice() {
+            [one] => Some(self.linked(&one.incident)),
+            _ => None,
+        };
+        let edit = async |message: &str| match &alone {
+            Some(incident) => self.channel.edit(message, incident).await,
+            None => self.channel.edit_group(message, &group).await,
+        };
+        let mut refs = Vec::new();
+        match plan_group(pending, news.is_some(), self.channel.can_edit()) {
+            Plan::Nothing => return Ok(pending.refs.clone()),
+            Plan::Send => {}
+            Plan::Edit => {
+                for message in &pending.refs {
+                    match edit(message).await {
+                        Ok(()) => refs.push(message.clone()),
+                        Err(ChannelError::Gone) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                if !refs.is_empty() {
+                    return Ok(refs);
+                }
+            }
+        }
+        let sent = match &alone {
+            Some(incident) => self.channel.send(incident).await?,
+            None => self.channel.send_group(&group).await?,
+        };
+        if !self.channel.can_edit() {
+            return Ok(vec![sent]);
+        }
+        // The new one says it all. One that cannot be taken away, as when it is too
+        // old, has to be right at least.
+        for message in &pending.refs {
+            if let Err(error) = self.channel.delete(message).await
+                && error != ChannelError::Gone
+            {
+                warn!(destination = self.destination, group = group.id, %error, "cannot delete a message");
+                if edit(message).await != Err(ChannelError::Gone) {
+                    refs.push(message.clone());
+                }
+            }
+        }
+        refs.push(sent);
+        Ok(refs)
+    }
+}
+
+/// How severe the worst of what has to be noticed is, if there is something. The
+/// rest can be added to the message that is there.
+fn news(group: &PendingGroup, rules: &Rules) -> Option<Severity> {
+    let first = group.members.iter().all(|member| member.told.is_none());
+    let open = |member: &&Pending| {
+        member.incident.status != Status::Resolved && member.incident.silenced.is_none()
+    };
+    let severity = |member: &Pending| member.incident.severity;
+    let open = group.members.iter().filter(open);
+    if first || group.again > 0 {
+        return open.map(severity).max();
+    }
+    open.filter(|member| match member.told {
+        None => rules.tell_from.includes(member.incident.severity),
+        Some((_, before)) => member.incident.severity > before,
+    })
+    .map(severity)
+    .max()
+}
+
+fn plan_group(group: &PendingGroup, news: bool, can_edit: bool) -> Plan {
+    let changed = |member: &Pending| {
+        let now = (member.incident.status, member.incident.severity);
+        member.incident.silenced.is_none() && member.told != Some(now)
+    };
+    if news {
+        Plan::Send
+    } else if can_edit {
+        Plan::Edit
+    } else if group.members.iter().any(changed) {
+        Plan::Send
+    } else {
+        Plan::Nothing
     }
 }
 
@@ -164,7 +301,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::{incident::Incident, store::Routed};
+    use crate::store::{Routed, Target};
 
     /// Writes down what it is asked, and fails as it is told.
     #[derive(Clone, Default)]
@@ -172,6 +309,7 @@ mod tests {
         can_edit: bool,
         log: Arc<Mutex<Vec<String>>>,
         errors: Arc<Mutex<Vec<ChannelError>>>,
+        cannot_delete: bool,
     }
 
     impl Fake {
@@ -200,6 +338,22 @@ mod tests {
                 i.severity
             ))
         }
+
+        async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
+            self.act(format!("send {}, news {}", group.state(), group.news))?;
+            Ok(format!("m{}", self.log.lock().unwrap().len()))
+        }
+
+        async fn edit_group(&self, message: &str, group: &Group) -> Result<(), ChannelError> {
+            self.act(format!("edit {message} {}", group.state()))
+        }
+
+        async fn delete(&self, message: &str) -> Result<(), ChannelError> {
+            if self.cannot_delete {
+                return Err(ChannelError::Failed("too old".into()));
+            }
+            self.act(format!("delete {message}"))
+        }
     }
 
     fn worker(fake: &Fake) -> Worker {
@@ -208,6 +362,7 @@ mod tests {
             destination: "ops".into(),
             channel: Arc::new(fake.clone()),
             page: None,
+            grouping: Arc::default(),
             bell: Arc::default(),
         }
     }
@@ -278,7 +433,10 @@ mod tests {
         report(&worker, firing(Severity::Warning, "a")).await;
         let silence = crate::store::Action::Silence(Some(60));
         let before = now - jiff::SignedDuration::from_secs(120);
-        let done = worker.store.act("ops", 1, silence, "Ana", before).await;
+        let done = worker
+            .store
+            .act("ops", Target::Incident(1), silence, "Ana", before)
+            .await;
         assert!(done.unwrap());
         report(&worker, firing(Severity::Info, "b")).await;
         report(&worker, firing(Severity::Warning, "c")).await;
@@ -352,5 +510,175 @@ mod tests {
         assert_eq!(backoff(0), Duration::from_secs(5));
         assert_eq!(backoff(2), Duration::from_secs(20));
         assert_eq!(backoff(1_000), LONGEST_WAIT);
+    }
+
+    /// A worker that groups, and changes its messages without a pause.
+    fn grouping(fake: &Fake, more: &str) -> Worker {
+        let config: crate::grouping::GroupingConfig =
+            toml::from_str(&format!("update_seconds = 0\n{more}")).unwrap();
+        Worker {
+            grouping: Arc::new(config.rules(fake.can_edit)),
+            ..worker(fake)
+        }
+    }
+
+    fn other(key: &str, severity: Severity) -> Event {
+        Event::Firing(Details::new(key, Nature::Task, severity, "t"))
+    }
+
+    async fn storm(fake: Fake, more: &str) -> Vec<String> {
+        let worker = grouping(&fake, more);
+        report(&worker, other("a", Severity::Warning)).await;
+        report(&worker, other("b", Severity::Warning)).await;
+        report(&worker, other("c", Severity::Critical)).await;
+        report(&worker, other("a", Severity::Critical)).await;
+        for key in ["a", "b", "c"] {
+            report(&worker, Event::resolved(key)).await;
+        }
+        fake.log.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn several_share_a_message_and_what_is_urgent_replaces_it() {
+        let editor = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            storm(editor, "").await,
+            [
+                "send open warning",
+                "edit m1 2 open",
+                "send 3 open, news critical",
+                "delete m1",
+                "send 3 open, news critical",
+                "delete m3",
+                "edit m5 2 open, 1 resolved",
+                "edit m5 1 open, 2 resolved",
+                "edit m5 all 3 resolved",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn when_to_tell_again_can_be_chosen() {
+        let editor = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let log = storm(editor.clone(), "tell_from = \"never\"").await;
+        // Getting worse is always told.
+        assert_eq!(
+            log[..4],
+            [
+                "send open warning",
+                "edit m1 2 open",
+                "edit m1 3 open",
+                "send 3 open, news critical",
+            ]
+        );
+        editor.log.lock().unwrap().clear();
+        let log = storm(editor, "tell_from = \"warning\"").await;
+        assert_eq!(
+            log[..3],
+            [
+                "send open warning",
+                "send 2 open, news warning",
+                "delete m1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_editing_each_change_of_a_group_is_sent() {
+        let log = storm(Fake::default(), "").await;
+        assert_eq!(log.len(), 7, "{log:?}");
+        assert_eq!(log[1], "send 2 open, news info");
+        assert_eq!(log[6], "send all 3 resolved, news info");
+    }
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_deleted_is_kept_right() {
+        let fake = Fake {
+            can_edit: true,
+            cannot_delete: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            storm(fake, "").await[..5],
+            [
+                "send open warning",
+                "edit m1 2 open",
+                "send 3 open, news critical",
+                "edit m1 3 open",
+                "send 3 open, news critical",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_changes_of_a_group_wait_for_each_other() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = grouping(&fake, "natures.task.update_seconds = 1");
+        for key in ["a", "b", "c"] {
+            report(&worker, other(key, Severity::Warning)).await;
+        }
+        assert_eq!(*fake.log.lock().unwrap(), ["send open warning"]);
+        assert!(matches!(
+            worker.step().await.unwrap(),
+            Some(Wait::Idle(wait)) if wait <= Duration::from_secs(1)
+        ));
+        tokio::time::sleep(Duration::from_millis(1_050)).await;
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(fake.log.lock().unwrap()[1..], ["edit m1 3 open"]);
+    }
+
+    #[tokio::test]
+    async fn a_silence_that_ends_tells_the_group_again() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = grouping(&fake, "");
+        let now = Timestamp::now();
+        report(&worker, other("a", Severity::Warning)).await;
+        report(&worker, other("b", Severity::Warning)).await;
+        let silence = crate::store::Action::Silence(Some(60));
+        let before = now - SignedDuration::from_secs(120);
+        let group = Target::Group(1);
+        let done = worker.store.act("ops", group, silence, "Ana", before);
+        assert!(done.await.unwrap());
+        while worker.step().await.unwrap().is_none() {}
+        worker.store.wake(now).await.unwrap();
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(
+            fake.log.lock().unwrap()[2..],
+            ["edit m1 2 open", "send 2 open, news warning", "delete m1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_group_that_fails_is_kept_for_later() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = grouping(&fake, "");
+        report(&worker, other("a", Severity::Warning)).await;
+        let broken = ChannelError::Failed("broken".into());
+        fake.errors.lock().unwrap().push(broken);
+        report(&worker, other("b", Severity::Warning)).await;
+        let health = worker.store.health("ops").await.unwrap();
+        assert_eq!(
+            (health.waiting, health.last_error.as_deref()),
+            (1, Some("broken"))
+        );
+        worker.store.retry_now("ops").await.unwrap();
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(fake.log.lock().unwrap()[1..], ["edit m1 2 open"]);
+        assert_eq!(worker.store.health("ops").await.unwrap().waiting, 0);
     }
 }
