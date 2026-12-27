@@ -95,7 +95,11 @@ export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, des
 /**
  * Where the servers are, as in the configuration.
  */
-places: Array<Place>, };
+places: Array<Place>, 
+/**
+ * The pages say that nothing is real.
+ */
+demo: boolean, };
 
 export type Act = { "action": "acknowledge" } | { "action": "release" } | { "action": "silence", 
 /**

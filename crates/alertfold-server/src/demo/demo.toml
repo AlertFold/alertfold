@@ -1,0 +1,133 @@
+# What `alertfold demo` runs with. Nothing here is real, and nothing is sent: see
+# `channels::Muted`. The secrets are made up when it starts.
+
+[web]
+no_password = true
+
+[[sources]]
+name = "prometheus"
+kind = "alertmanager"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "gatus"
+kind = "gatus"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "beszel"
+kind = "beszel"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "healthchecks"
+kind = "healthchecks"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "cron"
+kind = "jobs"
+token = { env = "TOKEN" }
+jobs = [
+  { name = "backup-db-1", max_silence = "26h", severity = "critical" },
+  { name = "backup-media", max_silence = "26h" },
+  { name = "sync-invoices", max_silence = "3h" },
+]
+
+[[sources]]
+name = "crowdsec"
+kind = "crowdsec"
+token = { env = "TOKEN" }
+# Never read: the demo makes up what it would say.
+metrics_url = "http://crowdsec.invalid/metrics"
+
+[[sources]]
+name = "fail2ban"
+kind = "fail2ban"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "trivy"
+kind = "trivy"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "diun"
+kind = "diun"
+token = { env = "TOKEN" }
+
+[[sources]]
+name = "github"
+kind = "github"
+token = { env = "TOKEN" }
+
+[[destinations]]
+name = "ops"
+[destinations.telegram]
+token = { env = "TOKEN" }
+chat_id = -1001
+[destinations.grouping]
+by = ["service"]
+
+[[destinations]]
+name = "team"
+[destinations.slack]
+token = { env = "SLACK" }
+channel = "C0000000000"
+
+[[destinations]]
+name = "community"
+[destinations.discord]
+webhook_url = { env = "DISCORD" }
+
+[[destinations]]
+name = "phone"
+[destinations.ntfy]
+url = "https://ntfy.invalid"
+topic = "acme-alerts"
+
+[[destinations]]
+name = "mail"
+[destinations.email]
+from = "Alertfold <alerts@example.com>"
+to = ["ops@example.com"]
+[destinations.email.resend]
+api_key = { env = "TOKEN" }
+
+[[destinations]]
+name = "archive"
+[destinations.webhook]
+url = "https://hooks.invalid/alertfold"
+
+[[routes]]
+destinations = ["ops", "archive"]
+
+[[routes]]
+min_severity = "warning"
+destinations = ["team"]
+
+[[routes]]
+natures = ["update", "vulnerability"]
+destinations = ["community", "mail"]
+
+[[routes]]
+min_severity = "critical"
+destinations = ["phone", "mail"]
+
+[[places]]
+name = "Lisbon"
+latitude = 38.72
+longitude = -9.14
+servers = ["edge-1", "app-1", "app-2"]
+
+[[places]]
+name = "Frankfurt"
+latitude = 50.11
+longitude = 8.68
+servers = ["db-1", "backup-1"]
+
+[[places]]
+name = "Singapore"
+latitude = 1.35
+longitude = 103.82
+servers = ["edge-2", "app-3"]

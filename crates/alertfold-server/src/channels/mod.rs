@@ -9,7 +9,7 @@ pub mod slack;
 pub mod telegram;
 pub mod webhook;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alertfold_sdk::Nature;
 use async_trait::async_trait;
@@ -70,6 +70,44 @@ pub trait Channel: Send + Sync {
         let mut incident = incident.clone();
         incident.title = format!("Test: {}", incident.title);
         self.send(&incident).await.map(|_| ())
+    }
+}
+
+/// Looks like another channel and sends nothing, for the demo.
+pub struct Muted(pub Arc<dyn Channel>);
+
+#[async_trait]
+impl Channel for Muted {
+    fn can_edit(&self) -> bool {
+        self.0.can_edit()
+    }
+
+    async fn send(&self, _: &Incident) -> Result<String, ChannelError> {
+        Ok("demo".to_owned())
+    }
+
+    async fn edit(&self, _: &str, _: &Incident) -> Result<(), ChannelError> {
+        Ok(())
+    }
+
+    async fn send_group(&self, _: &Group) -> Result<String, ChannelError> {
+        Ok("demo".to_owned())
+    }
+
+    async fn edit_group(&self, _: &str, _: &Group) -> Result<(), ChannelError> {
+        Ok(())
+    }
+
+    fn template(&self, nature: Nature) -> Option<&str> {
+        self.0.template(nature)
+    }
+
+    fn preview(&self, incident: &Incident, template: Option<&str>) -> Result<String, String> {
+        self.0.preview(incident, template)
+    }
+
+    async fn send_test(&self, _: &Incident, _: Option<&str>) -> Result<(), ChannelError> {
+        Err(ChannelError::Failed("the demo sends nothing".to_owned()))
     }
 }
 

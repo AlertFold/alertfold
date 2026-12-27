@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::{
     channels::{
-        Channel,
+        Channel, Muted,
         discord::Discord,
         email::Email,
         gotify::Gotify,
@@ -90,6 +90,9 @@ impl App {
         for destination in &settings.destinations {
             let bell: Arc<Notify> = Arc::default();
             let channel: Arc<dyn Channel> = match channel(destination, &http, &store)? {
+                // Before anything that could listen to a bot.
+                Built::Telegram(telegram) if settings.demo => Arc::new(Muted(telegram)),
+                Built::Other(channel) if settings.demo => Arc::new(Muted(channel)),
                 Built::Telegram(telegram) => {
                     telegrams.push((Arc::clone(&telegram), Arc::clone(&bell)));
                     telegram
@@ -149,7 +152,9 @@ impl App {
         for source in &settings.sources {
             if let Some(url) = &source.metrics_url {
                 let engine = Arc::new(Engine::new(source.name.clone(), url.clone()));
-                tasks.spawn(Arc::clone(&engine).run(http.clone(), stop.clone()));
+                if !settings.demo {
+                    tasks.spawn(Arc::clone(&engine).run(http.clone(), stop.clone()));
+                }
                 engines.push(engine);
             }
         }

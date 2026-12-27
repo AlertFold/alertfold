@@ -36,6 +36,8 @@ pub struct Overview {
     retention_days: u32,
     /// Where the servers are, as in the configuration.
     places: Vec<Place>,
+    /// The pages say that nothing is real.
+    demo: bool,
 }
 
 #[derive(Serialize)]
@@ -221,6 +223,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         destinations,
         retention_days: app.settings.retention_days,
         places: app.settings.places.clone(),
+        demo: app.settings.demo,
     })
 }
 

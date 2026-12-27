@@ -1,12 +1,13 @@
 use std::{
-    error::Error, io::IsTerminal, path::PathBuf, process::ExitCode, sync::Arc, time::Duration,
+    error::Error, io::IsTerminal, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc,
+    time::Duration,
 };
 
 use alertfold::{
     app::{self, App},
     channels::telegram::onboarding,
     config::Config,
-    http,
+    demo, http,
     settings::Destination,
     store::{Sqlite, Store},
 };
@@ -16,32 +17,42 @@ use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "\
 Usage: alertfold [check | unlink NAME] [--config FILE]
+       alertfold demo [--listen ADDRESS]
 
   check          read the configuration and its secrets, and start nothing
   unlink NAME    forget the Telegram chat of a destination, to link another
+  demo           try it with invented alerts: it needs no configuration, sends
+                 nothing and starts over every 30 minutes
   --config FILE  the default is alertfold.toml
+  --listen ADDRESS
+                 where the demo is, 127.0.0.1:8080 by default
 ";
 
 enum Command {
     Serve,
     Check,
     Unlink(String),
+    Demo,
 }
 
 struct Arguments {
     command: Command,
     config: PathBuf,
+    listen: SocketAddr,
 }
 
 fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
     let mut arguments = Arguments {
         command: Command::Serve,
         config: "alertfold.toml".into(),
+        listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
     };
     while let Some(argument) = given.next() {
         match argument.as_str() {
             "check" => arguments.command = Command::Check,
             "unlink" => arguments.command = Command::Unlink(given.next()?),
+            "demo" => arguments.command = Command::Demo,
+            "--listen" => arguments.listen = given.next()?.parse().ok()?,
             "--config" => arguments.config = given.next()?.into(),
             _ => return None,
         }
@@ -71,6 +82,9 @@ async fn main() -> ExitCode {
 }
 
 async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
+    if let Command::Demo = arguments.command {
+        return run_demo(arguments.listen).await;
+    }
     let text = std::fs::read_to_string(&arguments.config)
         .map_err(|e| format!("{}: {e}", arguments.config.display()))?;
     let config = Config::parse(&text)?;
@@ -121,6 +135,19 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
     {
         warn!("a delivery did not finish: it will be tried again on the next start");
     }
+    Ok(())
+}
+
+async fn run_demo(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
+    let listener = TcpListener::bind(listen).await?;
+    let (stop, stopped) = watch::channel(false);
+    let (router, mut tasks) = demo::router(stopped).await?;
+    info!("the demo is on http://{}", listener.local_addr()?);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(terminated())
+        .await?;
+    let _ = stop.send(true);
+    while tasks.join_next().await.is_some() {}
     Ok(())
 }
 

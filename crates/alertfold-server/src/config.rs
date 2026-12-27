@@ -116,6 +116,7 @@ impl Config<SecretRef> {
             destinations: file.destinations,
             routes: file.routes,
             places: file.places,
+            demo: false,
         };
         settings.validate().map_err(ConfigError::Invalid)?;
         Ok(Self {
@@ -132,16 +133,22 @@ impl Config<SecretRef> {
 
     /// Fails if any is missing.
     pub fn read_secrets(self) -> Result<Config, ConfigError> {
-        let read = |secret: SecretRef| secret.read();
+        self.with_secrets(|secret| secret.read())
+    }
+
+    pub fn with_secrets(
+        self,
+        read: impl Fn(SecretRef) -> Result<Secret, ConfigError>,
+    ) -> Result<Config, ConfigError> {
         Ok(Config {
             listen: self.listen,
             database: self.database,
             access: Access {
                 username: self.access.username,
-                password: self.access.password.map(read).transpose()?,
+                password: self.access.password.map(&read).transpose()?,
                 user_header: self.access.user_header,
             },
-            settings: self.settings.try_map(read)?,
+            settings: self.settings.try_map(&read)?,
         })
     }
 }
