@@ -31,6 +31,8 @@ const MAX_TITLE: usize = 300;
 const MAX_SUMMARY: usize = 1_200;
 const MAX_REASON: usize = 300;
 const LONGEST_WAIT: f64 = 15.0 * 60.0;
+/// What gives format, or mentions somebody.
+const SPECIAL: [char; 10] = ['\\', '*', '_', '~', '`', '|', '[', ']', '<', '@'];
 /// The message arrives without a sound.
 const SILENT: u64 = 1 << 12;
 
@@ -435,6 +437,8 @@ fn links(links: &[Link], most: usize) -> String {
     fit.join(BETWEEN)
 }
 
+/// In the text of a link Discord shows the escapes, and what looks like a mention or
+/// an address breaks it. Only a title that has nothing special can be one.
 fn link(title: &str, url: &str) -> String {
     let mut address = String::new();
     for c in url.chars() {
@@ -447,7 +451,12 @@ fn link(title: &str, url: &str) -> String {
             c => address.push(c),
         }
     }
-    format!("[{}]({address})", escape(&cut(title, MAX_TITLE)))
+    let title = cut(title, MAX_TITLE);
+    if title.contains(SPECIAL) || title.contains("://") {
+        format!("{} ([open]({address}))", escape(&title))
+    } else {
+        format!("[{title}]({address})")
+    }
 }
 
 /// What comes from the alert is only text. Its addresses stay as they are, or
@@ -478,7 +487,7 @@ fn escape_words(line: &str, out: &mut String) {
             continue;
         }
         for c in word.chars() {
-            if "\\*_~`|[]<@".contains(c) {
+            if SPECIAL.contains(&c) {
                 out.push('\\');
             }
             out.push(c);
@@ -638,7 +647,7 @@ mod tests {
                 "content": "🔴 **The shop is \\*down\\***",
                 "embeds": [{
                     "description": "It answered 502\n\
-                        [Logs \\[1\\]](https://logs.example.com/?q=%28a%20b%29) · \
+                        Logs \\[1\\] ([open](https://logs.example.com/?q=%28a%20b%29)) · \
                         [Alertfold](https://alerts.example.com/alerts/7)",
                     "color": 0xcf_22_2e,
                     "footer": {"text": "app-1 · gatus"},
@@ -769,6 +778,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_title_with_nothing_special_is_a_link() {
+        for (title, expected) in [
+            ("The API is down", "[The API is down](https://a.example)"),
+            (
+                "node_exporter",
+                "node\\_exporter ([open](https://a.example))",
+            ),
+            ("a [ b", "a \\[ b ([open](https://a.example))"),
+            ("@everyone", "\\@everyone ([open](https://a.example))"),
+            (
+                "https://b.example is down",
+                "https://b.example is down ([open](https://a.example))",
+            ),
+        ] {
+            assert_eq!(link(title, "https://a.example"), expected);
+        }
+    }
+
+    #[test]
     fn everything_fits() {
         let mut long = incident();
         long.title = "*".repeat(300);
@@ -796,7 +824,7 @@ mod tests {
         mine.acknowledged_by = Some("Mira".into());
         let message = group_message(&group(vec![mine, resolved()]), Severity::Critical);
         assert_eq!(message.title, "🔴 **Outages: 1 open, 1 resolved**");
-        let link = "[The shop is \\*down\\*](https://alerts.example.com/alerts/7) · app-1";
+        let link = "The shop is \\*down\\* ([open](https://alerts.example.com/alerts/7)) · app-1";
         assert_eq!(message.text, format!("🔴 {link} ✋ Mira\n✅ {link}"));
         assert!(message.sound);
     }
