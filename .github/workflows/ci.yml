@@ -29,6 +29,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test -p alertfold-sdk --no-default-features --lib --locked
+      - run: node --test crates/alertfold-server/tests/js/
 
   web:
     runs-on: ubuntu-latest
@@ -39,6 +40,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun audit
       - run: bun run lint
       - run: bun run test
       - run: bun run build

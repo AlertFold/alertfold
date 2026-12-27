@@ -1,3 +1,8 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
 # The core is AGPL-3.0 and may one day be offered under another license too, so
 # nothing it depends on can be copyleft.
 [licenses]
