@@ -268,7 +268,7 @@ mod tests {
         .chain(modules::crowdsec::types(&config))
         .chain(modules::crowdsec::health::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\
-                        // UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages\n"
+                        // UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages\n"
             .to_owned();
         for decl in types {
             text.push_str(&format!("\nexport {decl}\n"));

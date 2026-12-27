@@ -4,7 +4,10 @@ description = "Event types and client for sending alerts to Alertfold"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["alerts", "monitoring", "notifications", "self-hosted"]
+categories = ["api-bindings"]
 
 [features]
 default = ["client"]

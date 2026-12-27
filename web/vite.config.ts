@@ -5,12 +5,14 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
+/** In the package of the server, which has them in the binary. */
+const PAGES = '../crates/alertfold-server/pages'
 /** What is in the pages and is not a script. */
 const FILES = ['@fontsource-variable/schibsted-grotesk', 'country-flag-icons']
 
 /** Leaves a small copy of each script and style, so that the server has nothing to compress. */
 function gzip(): Plugin {
-  const folder = fileURLToPath(new URL('./dist/assets/', import.meta.url))
+  const folder = fileURLToPath(new URL(`${PAGES}/assets/`, import.meta.url))
   return {
     name: 'gzip',
     apply: 'build',
@@ -33,7 +35,7 @@ function fileLicenses(): Plugin {
     closeBundle() {
       for (const name of FILES) {
         const text = readFileSync(file(`./node_modules/${name}/LICENSE`), 'utf8')
-        appendFileSync(file('./dist/assets/licenses.md'), `\n## ${name}\n\n${text}`)
+        appendFileSync(file(`${PAGES}/assets/licenses.md`), `\n## ${name}\n\n${text}`)
       }
     },
   }
@@ -47,6 +49,8 @@ export default defineConfig({
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   // An inlined file would need a looser content security policy.
   build: {
+    outDir: PAGES,
+    emptyOutDir: true,
     assetsInlineLimit: 0,
     // One script for everything: it comes from next door, and is kept.
     chunkSizeWarningLimit: 700,

@@ -9,11 +9,11 @@ FROM rust:1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake gcc g++ make && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-COPY --from=web /web/dist ./web/dist
+COPY --from=web /crates/alertfold-server/pages ./crates/alertfold-server/pages
 # Without the pages it would build too, and only say that they are missing.
-RUN test -f web/dist/index.html
+RUN test -f crates/alertfold-server/pages/index.html
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p alertfold-server && cp target/release/alertfold /alertfold && mkdir /data
+    cargo build --release --locked -p alertfold && cp target/release/alertfold /alertfold && mkdir /data
 
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /alertfold /usr/local/bin/alertfold
