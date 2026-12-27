@@ -1,0 +1,50 @@
+{
+  "1-shop-down.lines": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "group": "Public",
+        "probe": "monitor-1"
+      },
+      "links": [
+        {
+          "title": "Endpoint",
+          "url": "http://shop.example.com/health"
+        }
+      ],
+      "nature": "outage",
+      "service": "Shop",
+      "severity": "critical",
+      "silenced": null,
+      "source": "gatus",
+      "status": "open",
+      "summary": "Nobody can buy\nGet \"http://shop.example.com/health\": dial tcp 10.20.0.21:80: connect: connection refused",
+      "title": "Shop is failing"
+    }
+  ],
+  "2-shop-up.lines": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "group": "Public",
+        "probe": "monitor-1"
+      },
+      "links": [
+        {
+          "title": "Endpoint",
+          "url": "http://shop.example.com/health"
+        }
+      ],
+      "nature": "outage",
+      "service": "Shop",
+      "severity": "critical",
+      "silenced": null,
+      "source": "gatus",
+      "status": "resolved",
+      "summary": "Nobody can buy\nGet \"http://shop.example.com/health\": dial tcp 10.20.0.21:80: connect: connection refused",
+      "title": "Shop is failing"
+    }
+  ]
+}

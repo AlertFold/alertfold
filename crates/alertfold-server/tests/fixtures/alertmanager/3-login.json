@@ -1,0 +1,48 @@
+{
+  "receiver": "alertfold",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "NewAdminLogin",
+        "cluster": "acme",
+        "instance": "edge-1",
+        "job": "sshd",
+        "nature": "security",
+        "once": "true",
+        "severity": "info"
+      },
+      "annotations": {
+        "runbook_url": "https://wiki.example.com/runbooks/NewAdminLogin",
+        "summary": "mira signed in to edge-1 as an administrator"
+      },
+      "startsAt": "2026-12-27T13:17:39Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "https://prometheus.example.com/graph?g0.expr=admin_logins&g0.tab=1",
+      "fingerprint": "d56d9da0a169a0e0"
+    }
+  ],
+  "notification_reason": "first notification",
+  "groupLabels": {
+    "alertname": "NewAdminLogin"
+  },
+  "commonLabels": {
+    "alertname": "NewAdminLogin",
+    "cluster": "acme",
+    "instance": "edge-1",
+    "job": "sshd",
+    "nature": "security",
+    "once": "true",
+    "severity": "info"
+  },
+  "commonAnnotations": {
+    "runbook_url": "https://wiki.example.com/runbooks/NewAdminLogin",
+    "summary": "mira signed in to edge-1 as an administrator"
+  },
+  "routeLabels": {},
+  "externalURL": "https://alertmanager.example.com",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"NewAdminLogin\"}",
+  "truncatedAlerts": 0
+}

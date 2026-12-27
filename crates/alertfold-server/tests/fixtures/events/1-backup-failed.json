@@ -1,0 +1,18 @@
+{
+  "status": "firing",
+  "key": "backup/db-1",
+  "nature": "task",
+  "severity": "critical",
+  "title": "The backup of db-1 failed",
+  "summary": "backup-1: no space left on device",
+  "service": "postgres",
+  "labels": {
+    "host": "backup-1"
+  },
+  "links": [
+    {
+      "title": "Log",
+      "url": "https://logs.example.com/backup/db-1"
+    }
+  ]
+}

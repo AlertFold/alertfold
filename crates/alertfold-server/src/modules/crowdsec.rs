@@ -352,11 +352,11 @@ mod tests {
 
     fn some() -> Vec<Incident> {
         vec![
-            attack(5, 1, "192.0.2.1", &[("country", "FR")]),
-            attack(4, 2, "192.0.2.2", &[("outcome", "simulated")]),
-            attack(3, 5, "192.0.2.1", &[("scenario", "a/web-scan")]),
+            attack(5, 1, "198.51.100.1", &[("country", "FR")]),
+            attack(4, 2, "198.51.100.2", &[("outcome", "simulated")]),
+            attack(3, 5, "198.51.100.1", &[("scenario", "a/web-scan")]),
             attack(2, 6, "2 addresses", &[]),
-            attack(1, 48, "192.0.2.3", &[("duration", "168h")]),
+            attack(1, 48, "198.51.100.3", &[("duration", "168h")]),
         ]
     }
 
@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(ids, [5, 4, 3, 2]);
 
         let first = &found.attackers[0];
-        assert_eq!((&*first.address, first.counts.total()), ("192.0.2.1", 2));
+        assert_eq!((&*first.address, first.counts.total()), ("198.51.100.1", 2));
         assert_eq!(first.rules, ["ssh-bf", "web-scan"]);
         assert_eq!(first.country.as_deref(), Some("FR"));
     }
@@ -434,7 +434,7 @@ mod tests {
             ),
             (
                 Search {
-                    address: some("192.0.2.1"),
+                    address: some("198.51.100.1"),
                     ..any()
                 },
                 2,
@@ -448,7 +448,7 @@ mod tests {
             ),
             (
                 Search {
-                    address: some("192.0.2.1"),
+                    address: some("198.51.100.1"),
                     rule: some("ssh-bf"),
                     ..any()
                 },

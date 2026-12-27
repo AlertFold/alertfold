@@ -22,7 +22,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 | | Now | Planned |
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, GitHub, anything that can `POST` JSON | |
-| **Destinations** | Telegram, email, webhook | Slack, Discord |
+| **Destinations** | Telegram, ntfy, email, webhook | Slack, Discord |
 | **Web** | What is going on, the history of each alert, trends, an area for CrowdSec, a playground for messages | Acknowledge, silence, OIDC |
 
 ## Try it
@@ -84,6 +84,33 @@ reads it.
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
+
+### ntfy
+
+Notifications on the phone, with [ntfy.sh](https://ntfy.sh) or
+[a server of your own](https://docs.ntfy.sh/install/):
+
+```toml
+[[destinations]]
+name = "phone"
+[destinations.ntfy]
+url = "https://ntfy.example.com"      # without it, https://ntfy.sh
+topic = "alerts"
+token = { env = "ALERTFOLD_NTFY_TOKEN" }   # if the server asks for one
+topics.security = "alerts-security"   # another topic for some natures
+```
+
+- **On ntfy.sh, whoever knows the topic reads it**: use one that nobody can guess, or
+  reserve it. There are 250 messages a day for free, and each change is one.
+- **On an iPhone, set `updates = false`.** Its app cannot change a notification, and
+  would show another one for each change. This way there is one when a problem starts,
+  one if its severity changes and one when it ends. Android and the web can change
+  them, with version 2.16 of the server or later.
+- Critical alerts have the highest priority, warnings the usual one, and the rest, like
+  what changes or ends, make no sound.
+- Touching one opens the page of its alert, if `[web]` has its `url`. The links of the
+  alert are buttons, up to three. To say that you are on it or to silence it, there is
+  only Telegram for now.
 
 ### Email
 
@@ -215,7 +242,7 @@ Everything can be changed. These are the defaults:
 | `max_minutes` | `15` | After this, a new alert starts another message |
 | `max_alerts` | `50` | The same, when it has this many |
 | `wait_seconds` | `0` | How long the first one waits for others, to send them together. One from `tell_from` does not wait |
-| `update_seconds` | `10`, or `60` for email | The message changes at most this often. A button changes it at once |
+| `update_seconds` | `10`, or `60` for email and for ntfy without `updates` | The message changes at most this often. A button changes it at once |
 | `tell_from` | `"critical"` | An alert this severe that joins has the message sent again. `"warning"`, `"info"` or `"never"` |
 | `alone_from` | `"never"` | An alert this severe has a message of its own |
 | `list` | `15` | How many it names, if they fit. The rest are counted |

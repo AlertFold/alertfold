@@ -1,0 +1,80 @@
+{
+  "1-backup-failed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "backup-1"
+      },
+      "links": [
+        {
+          "title": "Log",
+          "url": "https://logs.example.com/backup/db-1"
+        }
+      ],
+      "nature": "task",
+      "service": "postgres",
+      "severity": "critical",
+      "silenced": null,
+      "source": "events",
+      "status": "open",
+      "summary": "backup-1: no space left on device",
+      "title": "The backup of db-1 failed"
+    }
+  ],
+  "2-backup-done.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "host": "backup-1"
+      },
+      "links": [
+        {
+          "title": "Log",
+          "url": "https://logs.example.com/backup/db-1"
+        }
+      ],
+      "nature": "task",
+      "service": "postgres",
+      "severity": "critical",
+      "silenced": null,
+      "source": "events",
+      "status": "resolved",
+      "summary": "backup-1: no space left on device",
+      "title": "The backup of db-1 failed"
+    }
+  ],
+  "3-several.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hosts": "app-1, app-2"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "shop",
+      "severity": "info",
+      "silenced": null,
+      "source": "events",
+      "status": "notice",
+      "summary": "",
+      "title": "shop 2.5.0 was deployed"
+    },
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "shop",
+      "severity": "warning",
+      "silenced": null,
+      "source": "events",
+      "status": "open",
+      "summary": "",
+      "title": "The certificate of shop.example.com expires in 7 days"
+    }
+  ]
+}

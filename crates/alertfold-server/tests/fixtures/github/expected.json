@@ -1,0 +1,141 @@
+{
+  "1-dependabot_alert-found.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "advisory": "CVE-2022-25883"
+      },
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/security/dependabot/20"
+        }
+      ],
+      "nature": "vulnerability",
+      "service": "acme/shop",
+      "severity": "info",
+      "silenced": null,
+      "source": "github",
+      "status": "open",
+      "summary": "semver vulnerable to Regular Expression Denial of Service\nFixed in 7.5.2\npackage-lock.json",
+      "title": "acme/shop: medium vulnerability in semver"
+    }
+  ],
+  "2-dependabot_alert-fixed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "advisory": "CVE-2022-25883"
+      },
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/security/dependabot/20"
+        }
+      ],
+      "nature": "vulnerability",
+      "service": "acme/shop",
+      "severity": "info",
+      "silenced": null,
+      "source": "github",
+      "status": "resolved",
+      "summary": "semver vulnerable to Regular Expression Denial of Service\nFixed in 7.5.2\npackage-lock.json",
+      "title": "acme/shop: medium vulnerability in semver"
+    }
+  ],
+  "3-code_scanning_alert-found.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "rule": "js/sql-injection"
+      },
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/security/code-scanning/10"
+        }
+      ],
+      "nature": "vulnerability",
+      "service": "acme/shop",
+      "severity": "warning",
+      "silenced": null,
+      "source": "github",
+      "status": "open",
+      "summary": "Found by code scanning",
+      "title": "acme/shop: Database query built from user-controlled sources"
+    }
+  ],
+  "4-secret_scanning_alert-found.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/security/secret-scanning/4"
+        }
+      ],
+      "nature": "security",
+      "service": "acme/shop",
+      "severity": "critical",
+      "silenced": null,
+      "source": "github",
+      "status": "open",
+      "summary": "Change it: deleting it from the code is not enough.",
+      "title": "acme/shop has a secret in its code: Stripe API Key"
+    }
+  ],
+  "5-workflow_run-failed.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "branch": "main",
+        "trigger": "push"
+      },
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/actions/runs/289782451"
+        }
+      ],
+      "nature": "task",
+      "service": "acme/shop",
+      "severity": "warning",
+      "silenced": null,
+      "source": "github",
+      "status": "open",
+      "summary": "Show the stock in the cart",
+      "title": "acme/shop: Release failed"
+    }
+  ],
+  "6-workflow_run-works.json": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "branch": "main",
+        "trigger": "push"
+      },
+      "links": [
+        {
+          "title": "GitHub",
+          "url": "https://github.com/acme/shop/actions/runs/289782451"
+        }
+      ],
+      "nature": "task",
+      "service": "acme/shop",
+      "severity": "warning",
+      "silenced": null,
+      "source": "github",
+      "status": "resolved",
+      "summary": "Show the stock in the cart",
+      "title": "acme/shop: Release failed"
+    }
+  ],
+  "7-ping.json": []
+}

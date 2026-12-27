@@ -173,6 +173,9 @@ mod tests {
                  token = {{ env = \"X\" }}\n{more}\n"
             )
         };
+        let ntfy = |more: &str| {
+            format!("{open}[[destinations]]\nname = \"a\"\n[destinations.ntfy]\n{more}\n")
+        };
         let email = |more: &str| {
             format!(
                 "{open}[[destinations]]\nname = \"a\"\n[destinations.email]\n\
@@ -259,6 +262,15 @@ mod tests {
                      [destinations.grouping]\n"
                 ),
                 "a webhook gets each alert",
+            ),
+            (&ntfy("topic = \"a b\""), "from 1 to 64 letters"),
+            (
+                &ntfy("topic = \"a\"\ntopics.task = \"\""),
+                "from 1 to 64 letters",
+            ),
+            (
+                &ntfy("topic = \"a\"\nurl = \"ntfy.example\""),
+                "https:// or http://",
             ),
             (
                 &telegram("webhook_url = \"https://a.example\"\nchat_id = 1"),

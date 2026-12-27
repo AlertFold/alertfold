@@ -1,0 +1,64 @@
+{
+  "action": "created",
+  "alert": {
+    "number": 10,
+    "created_at": "2021-02-11T03:10:43Z",
+    "url": "https://api.github.com/repos/acme/shop/code-scanning/alerts/10",
+    "html_url": "https://github.com/acme/shop/security/code-scanning/10",
+    "state": "open",
+    "dismissed_by": null,
+    "dismissed_at": null,
+    "dismissed_reason": null,
+    "rule": {
+      "id": "js/sql-injection",
+      "severity": "error",
+      "security_severity_level": "high",
+      "description": "Database query built from user-controlled sources",
+      "name": "js/sql-injection",
+      "tags": [
+        "security"
+      ]
+    },
+    "tool": {
+      "name": "CodeQL",
+      "version": "2.24.0"
+    },
+    "instances": [
+      {
+        "ref": "refs/heads/main",
+        "analysis_key": ".github/workflows/code-scanning.yml:build",
+        "environment": "{}",
+        "state": "open",
+        "commit_sha": "788437584c2522f27feab10d8e631bab3e9e783a",
+        "message": {
+          "text": ""
+        },
+        "location": {
+          "path": "src/cart/search.js",
+          "start_line": 84,
+          "end_line": 84,
+          "start_column": 51,
+          "end_column": 56
+        },
+        "classifications": []
+      }
+    ]
+  },
+  "ref": "refs/heads/main",
+  "commit_oid": "788437584c2522f27feab10d8e631bab3e9e783a",
+  "repository": {
+    "id": 1001,
+    "name": "shop",
+    "full_name": "acme/shop",
+    "private": true,
+    "owner": {
+      "login": "acme"
+    },
+    "html_url": "https://github.com/acme/shop",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "mira",
+    "type": "User"
+  }
+}

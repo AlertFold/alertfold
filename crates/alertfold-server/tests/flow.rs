@@ -379,7 +379,10 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
             "events": [{"meta": [{"key": "service", "value": "ssh"}]}],
         })
     };
-    let alerts = json!([ban("a", "192.0.2.1", false), ban("b", "192.0.2.2", true)]);
+    let alerts = json!([
+        ban("a", "198.51.100.1", false),
+        ban("b", "198.51.100.2", true)
+    ]);
     let request = reqwest::Client::new().post(running.url("/api/v1/events"));
     let request = request.bearer_auth(CROWDSEC_TOKEN).json(&alerts);
     assert_eq!(request.send().await.unwrap().status(), 202);
@@ -395,7 +398,7 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     );
     assert_eq!(all["countries"][0]["name"], "FR");
     let one = running
-        .read("crowdsec?days=1&address=192.0.2.2&network=Example%20SAS")
+        .read("crowdsec?days=1&address=198.51.100.2&network=Example%20SAS")
         .await;
     assert_eq!(one["attacks"].as_array().unwrap().len(), 1);
     assert_eq!(one["attacks"][0]["outcome"], "simulated");

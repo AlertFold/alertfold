@@ -1,0 +1,66 @@
+{
+  "receiver": "alertfold",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "backup-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "annotations": {
+        "runbook_url": "https://wiki.example.com/runbooks/DiskSpaceLow",
+        "summary": "backup-1 has 12% of its disk left"
+      },
+      "startsAt": "2026-12-27T13:17:39Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1",
+      "fingerprint": "eb9df884525554b7"
+    },
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "DiskSpaceLow",
+        "cluster": "acme",
+        "instance": "db-1",
+        "job": "node",
+        "mountpoint": "/",
+        "nature": "degradation",
+        "severity": "warning"
+      },
+      "annotations": {
+        "runbook_url": "https://wiki.example.com/runbooks/DiskSpaceLow",
+        "summary": "db-1 has 9% of its disk left"
+      },
+      "startsAt": "2026-12-27T13:17:39Z",
+      "endsAt": "2026-12-27T13:18:46Z",
+      "generatorURL": "https://prometheus.example.com/graph?g0.expr=node_filesystem_avail_bytes&g0.tab=1",
+      "fingerprint": "b7ea91e1cf33a03b"
+    }
+  ],
+  "notification_reason": "some alerts resolved",
+  "groupLabels": {
+    "alertname": "DiskSpaceLow"
+  },
+  "commonLabels": {
+    "alertname": "DiskSpaceLow",
+    "cluster": "acme",
+    "job": "node",
+    "mountpoint": "/",
+    "nature": "degradation",
+    "severity": "warning"
+  },
+  "commonAnnotations": {
+    "runbook_url": "https://wiki.example.com/runbooks/DiskSpaceLow"
+  },
+  "routeLabels": {},
+  "externalURL": "https://alertmanager.example.com",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"DiskSpaceLow\"}",
+  "truncatedAlerts": 0
+}

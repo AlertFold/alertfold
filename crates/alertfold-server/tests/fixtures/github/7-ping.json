@@ -1,0 +1,43 @@
+{
+  "zen": "Anything added dilutes everything else.",
+  "hook_id": 109948940,
+  "hook": {
+    "type": "Repository",
+    "id": 109948940,
+    "name": "web",
+    "active": true,
+    "events": [
+      "*"
+    ],
+    "config": {
+      "content_type": "json",
+      "url": "https://alerts.example.com/api/v1/events",
+      "insecure_ssl": "0"
+    },
+    "updated_at": "2019-05-15T15:20:49Z",
+    "created_at": "2019-05-15T15:20:49Z",
+    "url": "https://api.github.com/repos/acme/shop/hooks/109948940",
+    "test_url": "https://api.github.com/repos/acme/shop/hooks/109948940/test",
+    "ping_url": "https://api.github.com/repos/acme/shop/hooks/109948940/pings",
+    "last_response": {
+      "code": null,
+      "status": "unused",
+      "message": null
+    }
+  },
+  "repository": {
+    "id": 1001,
+    "name": "shop",
+    "full_name": "acme/shop",
+    "private": true,
+    "owner": {
+      "login": "acme"
+    },
+    "html_url": "https://github.com/acme/shop",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "mira",
+    "type": "User"
+  }
+}

@@ -345,14 +345,14 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         ),
         Nature::Degradation => ("api", "API is slow", "Half of the requests take over 2 s"),
         Nature::Security => (
-            "vpn",
+            "edge-1",
             "Many failed sign-ins",
-            "120 in 5 minutes from one address",
+            "120 in 5 minutes from 198.51.100.23",
         ),
-        Nature::Vulnerability => ("web", "CVE-2099-0001 in openssl", "Fixed in 3.0.99"),
+        Nature::Vulnerability => ("shop", "CVE-2099-0001 in openssl", "Fixed in 3.0.99"),
         Nature::Update => ("postgres", "postgres 99.1 is out", "You have 99.0"),
         Nature::Task => (
-            "backup",
+            "backup-1",
             "Backup failed",
             "The disk is full & nothing was <kept>",
         ),

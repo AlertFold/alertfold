@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use alertfold_sdk::{Link, Severity};
+use alertfold_sdk::Link;
 use minijinja::{
     AutoEscape, Environment, Error, ErrorKind, Output, State, UndefinedBehavior, Value,
     value::Serde,
@@ -83,7 +83,7 @@ struct Variables<'a> {
 impl<'a> Variables<'a> {
     fn new(incident: &'a Incident) -> Self {
         Self {
-            icon: icon(incident),
+            icon: incident.icon(),
             duration: incident.duration(),
             quiet: incident.quiet(),
             incident,
@@ -277,7 +277,7 @@ pub fn standard_group(group: &Group) -> String {
 
 /// The one of what matters most.
 fn group_icon(group: &Group) -> &'static str {
-    group.incidents.first().map_or("", icon)
+    group.incidents.first().map_or("", Incident::icon)
 }
 
 /// Never fails, whatever the incident.
@@ -286,18 +286,8 @@ pub fn standard(incident: &Incident) -> String {
         .and_then(|template| template.render(incident))
         .unwrap_or_else(|_| {
             let title: String = incident.title.chars().take(MAX_SUMMARY).collect();
-            format!("{} <b>{}</b>", icon(incident), escape(&title))
+            format!("{} <b>{}</b>", incident.icon(), escape(&title))
         })
-}
-
-fn icon(incident: &Incident) -> &'static str {
-    match (incident.status, incident.severity) {
-        (Status::Resolved, _) if incident.quiet().is_some() => "⚪",
-        (Status::Resolved, _) => "✅",
-        (_, Severity::Critical) => "🔴",
-        (_, Severity::Warning) => "🟠",
-        (_, Severity::Info) => "🔵",
-    }
 }
 
 fn shorten(summary: &str, most: usize) -> String {
@@ -402,7 +392,7 @@ fn allowed(tag: &str, attribute: &str) -> bool {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use alertfold_sdk::Nature;
+    use alertfold_sdk::{Nature, Severity};
     use jiff::Timestamp;
 
     use super::*;

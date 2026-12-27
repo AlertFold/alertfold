@@ -67,6 +67,7 @@ pub struct Destination<S = Secret> {
     pub telegram: Option<TelegramConfig<S>>,
     pub webhook: Option<WebhookConfig<S>>,
     pub email: Option<EmailConfig<S>>,
+    pub ntfy: Option<NtfyConfig<S>>,
     /// Without it, each alert has a message of its own.
     pub grouping: Option<GroupingConfig>,
 }
@@ -114,6 +115,23 @@ pub struct WebhookConfig<S = Secret> {
     pub url: String,
     /// Signs each request, so the receiver can tell it is from here.
     pub secret: Option<S>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NtfyConfig<S = Secret> {
+    #[serde(default = "default_ntfy_url")]
+    pub url: String,
+    pub topic: String,
+    /// For some natures, instead of `topic`.
+    #[serde(default)]
+    pub topics: BTreeMap<Nature, String>,
+    /// Only if the server asks for one.
+    pub token: Option<S>,
+    /// Change the notification there is. The iPhone cannot, and shows another one
+    /// for each change.
+    #[serde(default = "yes")]
+    pub updates: bool,
 }
 
 /// Exactly one of `smtp` or `resend` has to be set.
@@ -218,6 +236,9 @@ fn default_min_severity() -> Severity {
 fn default_telegram_api() -> String {
     "https://api.telegram.org".to_owned()
 }
+fn default_ntfy_url() -> String {
+    "https://ntfy.sh".to_owned()
+}
 fn default_resend_api() -> String {
     "https://api.resend.com".to_owned()
 }
@@ -246,6 +267,26 @@ impl<S> TelegramConfig<S> {
             group_templates: self.group_templates,
             api_url: self.api_url,
         })
+    }
+}
+
+/// More are refused by ntfy.
+const MAX_TOPIC: usize = 64;
+
+impl<S> NtfyConfig<S> {
+    fn validate(&self) -> Result<(), String> {
+        if !(self.url.starts_with("https://") || self.url.starts_with("http://")) {
+            return Err("`url` has to start with https:// or http://".to_owned());
+        }
+        for topic in std::iter::once(&self.topic).chain(self.topics.values()) {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            if topic.is_empty() || topic.len() > MAX_TOPIC || !topic.chars().all(plain) {
+                return Err(format!(
+                    "topic {topic:?}: use from 1 to {MAX_TOPIC} letters, digits, - and _"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -377,10 +418,12 @@ impl<S> Settings<S> {
                 destination.telegram.is_some(),
                 destination.webhook.is_some(),
                 destination.email.is_some(),
+                destination.ntfy.is_some(),
             ];
             if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
-                    "destination {:?} needs exactly one of `telegram`, `webhook` or `email`",
+                    "destination {:?} needs exactly one of `telegram`, `ntfy`, `email` or \
+                     `webhook`",
                     destination.name
                 ));
             }
@@ -398,6 +441,11 @@ impl<S> Settings<S> {
                 email
                     .validate()
                     .map_err(|problem| format!("destination {:?}: {problem}", destination.name))?;
+            }
+            if let Some(ntfy) = &destination.ntfy {
+                ntfy.validate().map_err(|problem| {
+                    format!("destination {:?}: `ntfy`: {problem}", destination.name)
+                })?;
             }
             let Some(telegram) = &destination.telegram else {
                 continue;
@@ -455,9 +503,20 @@ impl<S> Settings<S> {
                 Some(email) => Some(email.try_map(&mut read)?),
                 None => None,
             };
+            let ntfy = match destination.ntfy {
+                Some(ntfy) => Some(NtfyConfig {
+                    url: ntfy.url,
+                    topic: ntfy.topic,
+                    topics: ntfy.topics,
+                    token: ntfy.token.map(&mut read).transpose()?,
+                    updates: ntfy.updates,
+                }),
+                None => None,
+            };
             destinations.push(Destination {
                 name: destination.name,
                 email,
+                ntfy,
                 telegram,
                 webhook,
                 grouping: destination.grouping,
