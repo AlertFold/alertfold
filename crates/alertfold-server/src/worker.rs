@@ -709,6 +709,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_member_does_not_retry_a_failed_group_early() {
+        let fake = Fake::default();
+        let worker = grouping(&fake, "");
+        fake.errors
+            .lock()
+            .unwrap()
+            .push(ChannelError::Failed("offline".into()));
+        report(&worker, other("backup", Severity::Warning)).await;
+        let retry = worker.store.next_attempt("ops").await.unwrap().unwrap();
+
+        // Ask what is due one second before the retry, regardless of how long the test takes.
+        let before = retry - SignedDuration::from_secs(1);
+        let event = Routed {
+            event: other("cleanup", Severity::Warning),
+            destinations: vec!["ops".into()],
+        };
+        worker
+            .store
+            .ingest("test", vec![event], before)
+            .await
+            .unwrap();
+        let next = worker
+            .store
+            .next_pending("ops", worker.grouping.clone(), before)
+            .await
+            .unwrap();
+        assert!(next.is_none(), "the group is still in backoff");
+        let next = worker
+            .store
+            .next_pending("ops", worker.grouping.clone(), retry)
+            .await
+            .unwrap();
+        assert!(matches!(next, Some(Next::Group(group)) if group.members.len() == 2));
+    }
+
+    #[tokio::test]
     async fn a_group_that_fails_is_kept_for_later() {
         let fake = Fake {
             can_edit: true,
