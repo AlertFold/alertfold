@@ -789,12 +789,14 @@ impl Place<'_> {
 
     /// Expedite an update after repeated failures.
     fn revive(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
-        // With all that shares its message, or it would wait for them.
+        // With all that shares its message: it would wait for them, and each of them
+        // could skip the next wait again. They still count as many failures.
         t.execute(
-            "UPDATE deliveries SET next_attempt_at = ?2
-             WHERE next_attempt_at > ?2 AND shared_id IN (
+            "UPDATE deliveries SET attempts = min(attempts, ?4),
+                    next_attempt_at = min(next_attempt_at, ?2)
+             WHERE shared_id IN (
                  SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND attempts >= ?3)",
-            params![id, self.now, RESET_AFTER],
+            params![id, self.now, RESET_AFTER, MANY_ATTEMPTS],
         )?;
         t.execute(
             "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2
