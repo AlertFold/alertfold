@@ -38,6 +38,7 @@ macro_rules! store_suite {
             a_failure_waits_but_retries_continue_after_a_hundred_attempts,
             removed_destinations_cannot_pass_on_old_deliveries,
             only_what_ended_is_pruned,
+            what_went_quiet_is_kept_from_when_it_was_closed,
             filters_combine,
             only_an_open_incident_of_the_destination_can_be_acted_on,
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
@@ -380,6 +381,30 @@ pub async fn only_what_ended_is_pruned<S: Store>(new: impl AsyncFn() -> S) {
     assert_eq!(store.prune(at(50)).await.unwrap(), 1);
     let titles: Vec<_> = all(&store).await.into_iter().map(|i| i.title).collect();
     assert_eq!(titles, ["open is down", "new is down"]);
+}
+
+pub async fn what_went_quiet_is_kept_from_when_it_was_closed<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    for key in ["quiet", "ended"] {
+        send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+    }
+    send(&store, Event::resolved("ended"), 10).await;
+    told(&store, 10).await.unwrap();
+    assert_eq!(store.close_quiet("test", at(0), at(100)).await.unwrap(), 1);
+
+    // What really ended counts from then, and the other from when it was closed.
+    assert_eq!(store.prune(at(100)).await.unwrap(), 1);
+    let [quiet] = &all(&store).await[..] else {
+        panic!()
+    };
+    assert_eq!((quiet.last_seen, quiet.resolved_at), (at(0), Some(at(100))));
+    assert_eq!(store.changes(quiet.id).await.unwrap().len(), 2);
+    let end = told(&store, 100).await.unwrap();
+    assert_eq!(end.incident.status, Status::Resolved);
+
+    assert_eq!(store.prune(at(101)).await.unwrap(), 1);
+    assert!(all(&store).await.is_empty());
 }
 
 pub async fn filters_combine<S: Store>(new: impl AsyncFn() -> S) {

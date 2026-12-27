@@ -552,7 +552,8 @@ impl Store for Sqlite {
         self.run(move |t| {
             let before = before.as_millisecond();
             let deleted = t.execute(
-                "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1",
+                "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1
+                     AND (resolved_at IS NULL OR resolved_at < ?1)",
                 params![before],
             )?;
             t.execute(
