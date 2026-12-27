@@ -17,7 +17,8 @@ use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::Timestamp;
 
 use super::{
-    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, Routed, Store, Target,
+    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, RESET_AFTER, Routed, Store,
+    Target,
 };
 use crate::{
     grouping::GroupingConfig,
@@ -50,6 +51,8 @@ macro_rules! store_suite {
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
             what_could_not_be_sent_goes_together,
+            a_group_that_failed_is_tried_again_as_a_whole,
+            a_change_after_a_long_outage_hurries_the_whole_group,
             a_button_of_a_group_is_for_the_ones_it_shows,
         }
     };
@@ -802,6 +805,66 @@ pub async fn what_could_not_be_sent_goes_together<S: Store>(new: impl AsyncFn() 
         share(&store, "", second).await;
     }
     assert_eq!(keys(&store, 5_000).await.len(), 3);
+}
+
+pub async fn a_group_that_failed_is_tried_again_as_a_whole<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+    share(&store, "", 0).await;
+    let a = next_group(&store, 0).await.unwrap().members[0].incident.id;
+    store
+        .failed("ops", vec![a], "no".into(), at(10))
+        .await
+        .unwrap();
+    send(&store, Event::Firing(details("b", Severity::Warning)), 5).await;
+    share(&store, "", 5).await;
+    assert!(next_group(&store, 9).await.is_none());
+    // If it said now, the worker would ask again without a pause.
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
+
+    // The messages of others do not wait for it.
+    let mut other = details("c", Severity::Warning);
+    other.nature = Nature::Task;
+    send(&store, Event::Firing(other), 6).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(6)));
+    let alone = pending(&store, 6).await.unwrap();
+    store.delivered("ops", &alone, vec![]).await.unwrap();
+
+    assert_eq!(keys(&store, 10).await, ["a is down", "b is down"]);
+    assert_eq!(store.next_attempt("ops").await.unwrap(), None);
+
+    // One that is up to date does not hold back the rest.
+    let failed = store.failed("ops", vec![a], "no".into(), at(99));
+    failed.await.unwrap();
+    send(&store, Event::resolved("b"), 11).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
+    assert_eq!(keys(&store, 11).await, ["a is down", "b is down"]);
+}
+
+pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    for key in ["a", "b"] {
+        send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+    }
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+    let fail = async || {
+        let failed = store.failed("ops", ids.clone(), "no".into(), at(900));
+        failed.await.unwrap();
+    };
+    fail().await;
+    send(&store, Event::Firing(details("a", Severity::Info)), 1).await;
+    assert!(next_group(&store, 1).await.is_none());
+
+    for _ in 1..RESET_AFTER {
+        fail().await;
+    }
+    send(&store, Event::Firing(details("a", Severity::Warning)), 2).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(2)));
+    assert_eq!(keys(&store, 2).await, ["a is down", "b is down"]);
 }
 
 pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl AsyncFn() -> S) {

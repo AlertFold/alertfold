@@ -245,6 +245,12 @@ impl Store for Sqlite {
                        AND d.next_attempt_at <= ?2
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                        AND (s.id IS NULL OR s.not_before <= ?2)
+                       -- A message is tried again as a whole.
+                       AND NOT EXISTS (
+                           SELECT 1 FROM deliveries o JOIN known_incidents k ON k.id = o.incident_id
+                           WHERE o.shared_id = d.shared_id AND o.revision < k.revision
+                             AND o.next_attempt_at > ?2
+                             AND (o.status IS NOT NULL OR k.silenced_by IS NULL))
                      ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
                     params![destination, now.as_millisecond()],
@@ -264,11 +270,14 @@ impl Store for Sqlite {
         let destination = destination.to_owned();
         self.run(move |t| {
             let next: Option<i64> = t.query_row(
-                "SELECT min(max(d.next_attempt_at, ifnull(s.not_before, 0)))
-                 FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                     LEFT JOIN shared_messages s ON s.id = d.shared_id
-                 WHERE d.destination = ?1 AND d.revision < i.revision
-                   AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
+                "SELECT min(due) FROM (
+                     SELECT max(max(d.next_attempt_at, ifnull(s.not_before, 0))) AS due
+                     FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                         LEFT JOIN shared_messages s ON s.id = d.shared_id
+                     WHERE d.destination = ?1 AND d.revision < i.revision
+                       AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
+                     -- What shares a message goes when the last of it can.
+                     GROUP BY ifnull(d.shared_id, -d.incident_id))",
                 params![destination],
                 |row| row.get(0),
             )?;
@@ -793,6 +802,13 @@ impl Place<'_> {
 
     /// Expedite an update after repeated failures.
     fn revive(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        // With all that shares its message, or it would wait for them.
+        t.execute(
+            "UPDATE deliveries SET next_attempt_at = ?2
+             WHERE next_attempt_at > ?2 AND shared_id IN (
+                 SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND attempts >= ?3)",
+            params![id, self.now, RESET_AFTER],
+        )?;
         t.execute(
             "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2
              WHERE incident_id = ?1 AND attempts >= ?3",
