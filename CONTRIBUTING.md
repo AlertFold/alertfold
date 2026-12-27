@@ -48,6 +48,19 @@ says. While the alerts are open, press the buttons in http://127.0.0.1:8080 too.
 - Examples, tests, demos and pictures use the invented network below, and never
   anything from a real one.
 
+## Pull requests
+
+The title is like that of a commit: `feat(web): the timeline is made of cells`. The
+description has four headings, and none can be empty:
+
+- `## What` changes for who uses it.
+- `## Why` it is needed.
+- `## Tested`: what you ran or looked at, and what you did not test.
+- `## Risks`: what could go wrong, or what it does not do yet. "None" if there are none.
+
+A check that is needed to merge looks at both, and `scripts/pull-request.py` says
+what it wants.
+
 ## The invented network
 
 Acme sells online. It has `example.com`, the network `10.20.0.0/24` and these
