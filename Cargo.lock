@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "alertfold-sdk"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "reqwest",
  "serde",
@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "alertfold-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "alertfold-sdk",
  "askama",
