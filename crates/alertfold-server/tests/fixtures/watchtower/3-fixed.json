@@ -1,0 +1,104 @@
+{
+  "entries": [
+    {
+      "data": {
+        "container": "api",
+        "image": "registry.example.com/acme/api:latest",
+        "new_id": "48038a1d2257"
+      },
+      "level": "info",
+      "message": "Found new image",
+      "time": "2026-12-27T17:40:53Z"
+    },
+    {
+      "data": {
+        "container": "cron",
+        "engine": "Docker",
+        "error": "Error response from daemon: pull access denied for acme/cron, repository does not exist or may require 'docker login'",
+        "image": "acme/cron:1.0"
+      },
+      "level": "warning",
+      "message": "Could not pull image",
+      "time": "2026-12-27T17:40:54Z"
+    }
+  ],
+  "host": "app-1",
+  "report": {
+    "failed": [],
+    "fresh": [
+      {
+        "currentImageId": "597548dc283e",
+        "currentImageVersion": "2.5.0",
+        "id": "d80dbb08492b",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "597548dc283e",
+        "name": "shop",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "a1c86af00055",
+        "currentImageVersion": "2.5.1",
+        "id": "f4500c173983",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "a1c86af00055",
+        "name": "mailer",
+        "state": "Fresh"
+      }
+    ],
+    "restarted": [],
+    "scanned": [
+      {
+        "currentImageId": "5384ec97ffcd",
+        "currentImageVersion": "2.4.1",
+        "id": "3a1e6ba18617",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "48038a1d2257",
+        "name": "api",
+        "state": "Stale"
+      },
+      {
+        "currentImageId": "597548dc283e",
+        "currentImageVersion": "2.5.0",
+        "id": "d80dbb08492b",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "597548dc283e",
+        "name": "shop",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "a1c86af00055",
+        "currentImageVersion": "2.5.1",
+        "id": "f4500c173983",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "a1c86af00055",
+        "name": "mailer",
+        "state": "Fresh"
+      }
+    ],
+    "skipped": [
+      {
+        "currentImageId": "cb2eeac28165",
+        "currentImageVersion": "2.4.1",
+        "error": "Docker could not pull acme/cron:1.0: Error response from daemon: pull access denied for acme/cron, repository does not exist or may require 'docker login'",
+        "id": "07c551b1f40a",
+        "imageName": "acme/cron:1.0",
+        "latestImageId": "cb2eeac28165",
+        "name": "cron",
+        "state": "Skipped"
+      }
+    ],
+    "stale": [
+      {
+        "currentImageId": "5384ec97ffcd",
+        "currentImageVersion": "2.4.1",
+        "id": "3a1e6ba18617",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "48038a1d2257",
+        "name": "api",
+        "state": "Stale"
+      }
+    ],
+    "updated": []
+  },
+  "title": "Watchtower updates on app-1"
+}

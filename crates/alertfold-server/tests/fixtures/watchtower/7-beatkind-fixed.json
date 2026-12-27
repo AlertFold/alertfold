@@ -1,0 +1,72 @@
+{
+  "entries": [
+    {
+      "data": {},
+      "level": "info",
+      "message": "Found new registry.example.com/acme/api:latest image (1d48a85138b7)",
+      "time": "2026-12-27T17:43:13.292812335Z"
+    }
+  ],
+  "host": "app-2",
+  "report": {
+    "allUpdatedNoNotify": false,
+    "failed": [],
+    "fresh": [
+      {
+        "currentImageId": "101fe339bb37",
+        "id": "1da1f130e675",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "101fe339bb37",
+        "name": "/shop",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "47cdabb33819",
+        "id": "4ae9d33336ec",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "47cdabb33819",
+        "name": "/mailer",
+        "state": "Fresh"
+      }
+    ],
+    "scanned": [
+      {
+        "currentImageId": "101fe339bb37",
+        "id": "1da1f130e675",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "101fe339bb37",
+        "name": "/shop",
+        "state": "Fresh"
+      },
+      {
+        "currentImageId": "3401fab8ec4f",
+        "id": "49735bcd31db",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "1d48a85138b7",
+        "name": "/api",
+        "state": "Stale"
+      },
+      {
+        "currentImageId": "47cdabb33819",
+        "id": "4ae9d33336ec",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "47cdabb33819",
+        "name": "/mailer",
+        "state": "Fresh"
+      }
+    ],
+    "skipped": [],
+    "stale": [
+      {
+        "currentImageId": "3401fab8ec4f",
+        "id": "49735bcd31db",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "1d48a85138b7",
+        "name": "/api",
+        "state": "Stale"
+      }
+    ],
+    "updated": []
+  },
+  "title": "Watchtower updates on app-2"
+}

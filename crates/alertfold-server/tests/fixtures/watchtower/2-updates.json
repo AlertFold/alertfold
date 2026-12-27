@@ -1,0 +1,173 @@
+{
+  "entries": [
+    {
+      "data": {
+        "container": "api",
+        "image": "registry.example.com/acme/api:latest",
+        "new_id": "48038a1d2257"
+      },
+      "level": "info",
+      "message": "Found new image",
+      "time": "2026-12-27T17:39:40Z"
+    },
+    {
+      "data": {
+        "container": "cron",
+        "engine": "Docker",
+        "error": "Error response from daemon: pull access denied for acme/cron, repository does not exist or may require 'docker login'",
+        "image": "acme/cron:1.0"
+      },
+      "level": "warning",
+      "message": "Could not pull image",
+      "time": "2026-12-27T17:39:41Z"
+    },
+    {
+      "data": {
+        "container": "mailer",
+        "image": "registry.example.com/acme/mailer:latest",
+        "new_id": "261239901c24"
+      },
+      "level": "info",
+      "message": "Found new image",
+      "time": "2026-12-27T17:39:41Z"
+    },
+    {
+      "data": {
+        "container": "shop",
+        "image": "registry.example.com/acme/shop:latest",
+        "new_id": "597548dc283e"
+      },
+      "level": "info",
+      "message": "Found new image",
+      "time": "2026-12-27T17:39:42Z"
+    },
+    {
+      "data": {
+        "container": "mailer",
+        "id": "e9b1bc880430",
+        "signal": "SIGTERM",
+        "timeout": 30000
+      },
+      "level": "info",
+      "message": "Stopping container",
+      "time": "2026-12-27T17:39:43Z"
+    },
+    {
+      "data": {
+        "container": "shop",
+        "id": "7a12959684b1",
+        "signal": "SIGTERM",
+        "timeout": 30000
+      },
+      "level": "info",
+      "message": "Stopping container",
+      "time": "2026-12-27T17:40:13Z"
+    },
+    {
+      "data": {
+        "container": "shop",
+        "image": "registry.example.com/acme/shop:latest",
+        "new_id": "d80dbb08492b"
+      },
+      "level": "info",
+      "message": "Started new container",
+      "time": "2026-12-27T17:40:44Z"
+    },
+    {
+      "data": {
+        "container": "mailer",
+        "error": "failed to start container b6b69a09dcbe: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+        "image": "registry.example.com/acme/mailer:latest"
+      },
+      "level": "error",
+      "message": "Could not update container",
+      "time": "2026-12-27T17:40:45Z"
+    }
+  ],
+  "host": "app-1",
+  "report": {
+    "failed": [
+      {
+        "currentImageId": "76f34b8ab8b7",
+        "currentImageVersion": "2.4.1",
+        "error": "failed to start container b6b69a09dcbe: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+        "id": "e9b1bc880430",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "261239901c24",
+        "latestImageVersion": "2.5.0",
+        "name": "mailer",
+        "state": "Failed"
+      }
+    ],
+    "fresh": [],
+    "restarted": [],
+    "scanned": [
+      {
+        "currentImageId": "5384ec97ffcd",
+        "currentImageVersion": "2.4.1",
+        "id": "3a1e6ba18617",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "48038a1d2257",
+        "name": "api",
+        "state": "Stale"
+      },
+      {
+        "currentImageId": "c4327c42b36c",
+        "currentImageVersion": "2.4.1",
+        "id": "7a12959684b1",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "597548dc283e",
+        "latestImageVersion": "2.5.0",
+        "name": "shop",
+        "state": "Updated"
+      },
+      {
+        "currentImageId": "76f34b8ab8b7",
+        "currentImageVersion": "2.4.1",
+        "error": "failed to start container b6b69a09dcbe: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"does-not-exist\": executable file not found in $PATH",
+        "id": "e9b1bc880430",
+        "imageName": "registry.example.com/acme/mailer:latest",
+        "latestImageId": "261239901c24",
+        "latestImageVersion": "2.5.0",
+        "name": "mailer",
+        "state": "Failed"
+      }
+    ],
+    "skipped": [
+      {
+        "currentImageId": "cb2eeac28165",
+        "currentImageVersion": "2.4.1",
+        "error": "Docker could not pull acme/cron:1.0: Error response from daemon: pull access denied for acme/cron, repository does not exist or may require 'docker login'",
+        "id": "07c551b1f40a",
+        "imageName": "acme/cron:1.0",
+        "latestImageId": "cb2eeac28165",
+        "name": "cron",
+        "state": "Skipped"
+      }
+    ],
+    "stale": [
+      {
+        "currentImageId": "5384ec97ffcd",
+        "currentImageVersion": "2.4.1",
+        "id": "3a1e6ba18617",
+        "imageName": "registry.example.com/acme/api:latest",
+        "latestImageId": "48038a1d2257",
+        "name": "api",
+        "state": "Stale"
+      }
+    ],
+    "updated": [
+      {
+        "currentImageId": "c4327c42b36c",
+        "currentImageVersion": "2.4.1",
+        "id": "7a12959684b1",
+        "imageName": "registry.example.com/acme/shop:latest",
+        "latestImageId": "597548dc283e",
+        "latestImageVersion": "2.5.0",
+        "name": "shop",
+        "state": "Updated"
+      }
+    ]
+  },
+  "title": "Watchtower updates on app-1"
+}

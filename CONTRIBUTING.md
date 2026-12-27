@@ -78,7 +78,8 @@ After adding or changing one, make it again and read what changed:
 
 A new source needs some, from the real program and with the names above. These
 come from Alertmanager 0.35.1, Beszel 0.21.2, CrowdSec 1.8.3, Diun 4.34.0,
-fail2ban 1.1.0, Gatus 5.38.0, Healthchecks 5.1, Uptime Kuma 2.5.13 and Trivy
-0.77.0, whose reports are here without their `References`. Those of GitHub are its
-published examples with other names and results, except the secret, which is written from its description of the
+fail2ban 1.1.0, Gatus 5.38.0, Healthchecks 5.1, Uptime Kuma 2.5.13,
+Watchtower (1.26.0 of nicholas-fedor, 2.5.2 of beatkind and the original 1.7.1) and
+Trivy 0.77.0, whose reports are here without their `References`. Those of GitHub are
+its published examples with other names and results, except the secret, which is written from its description of the
 format.
