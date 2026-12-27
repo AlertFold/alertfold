@@ -6,6 +6,7 @@
 //! destinations, and one [`worker`] per destination brings its channel
 //! ([`channels`]) up to date.
 
+pub mod actions;
 pub mod api;
 pub mod app;
 pub mod channels;

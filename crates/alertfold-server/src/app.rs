@@ -29,6 +29,7 @@ use crate::{
         webhook::Webhook,
     },
     config::{Access, Config, ConfigError},
+    modules::crowdsec::health::Engine,
     routing,
     settings::{Destination, Settings, Source, SourceKind},
     sources::github,
@@ -48,6 +49,8 @@ pub struct App {
     bells: Vec<Arc<Notify>>,
     /// One per destination, in the same order.
     pub channels: Vec<Arc<dyn Channel>>,
+    /// Each CrowdSec that says how it is doing.
+    pub engines: Vec<Arc<Engine>>,
     /// When the playground last sent something.
     pub last_test: Mutex<Option<Instant>>,
     /// By the name in the address, for the bots that have a webhook.
@@ -122,6 +125,14 @@ impl App {
         for listener in listeners {
             tasks.spawn(listener.run(stop.clone()));
         }
+        let mut engines = Vec::new();
+        for source in &settings.sources {
+            if let Some(url) = &source.metrics_url {
+                let engine = Arc::new(Engine::new(source.name.clone(), url.clone()));
+                tasks.spawn(Arc::clone(&engine).run(http.clone(), stop.clone()));
+                engines.push(engine);
+            }
+        }
         tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
         tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
         Ok((
@@ -133,6 +144,7 @@ impl App {
                 password,
                 bells,
                 channels,
+                engines,
                 last_test: Mutex::default(),
                 inboxes,
             }),
@@ -207,10 +219,15 @@ impl App {
                 );
             }
         }
+        self.ring();
+        Ok(())
+    }
+
+    /// There may be something to tell.
+    pub fn ring(&self) {
         for bell in &self.bells {
             bell.notify_one();
         }
-        Ok(())
     }
 }
 

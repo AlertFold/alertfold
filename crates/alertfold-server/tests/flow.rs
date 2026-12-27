@@ -24,9 +24,14 @@ struct Running {
     address: SocketAddr,
     telegram: MockServer,
     webhook: MockServer,
+    _crowdsec: MockServer,
     _stop: watch::Sender<bool>,
     _files: Vec<TempFile>,
 }
+
+/// To go over a limit, one byte more is enough. With many more, the connection may
+/// close while they are being sent, and then there is no answer to read.
+const MEGABYTE: usize = 1024 * 1024;
 
 struct TempFile(std::path::PathBuf);
 
@@ -73,6 +78,13 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         .mount(&webhook)
         .await;
 
+    let crowdsec = MockServer::start().await;
+    let metrics = include_str!("../src/modules/crowdsec/metrics.txt");
+    Mock::given(path_regex("^/metrics$"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(metrics))
+        .mount(&crowdsec)
+        .await;
+
     let secrets = [
         ("events", EVENTS_TOKEN),
         ("gatus", GATUS_TOKEN),
@@ -90,6 +102,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         [web]
         url = "https://alerts.example.com/"
         password = {{ file = '{web}' }}
+        user_header = "Remote-User"
         [[sources]]
         name = "script"
         kind = "events"
@@ -103,6 +116,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         name = "shield"
         kind = "crowdsec"
         token = {{ file = '{crowdsec}' }}
+        metrics_url = "{metrics}/metrics"
         [[destinations]]
         name = "hook"
         webhook = {{ url = "{hook}" }}
@@ -116,6 +130,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         bot = file(2),
         web = file(3),
         crowdsec = file(4),
+        metrics = crowdsec.uri(),
         hook = webhook.uri(),
         api = telegram.uri(),
     ))
@@ -139,6 +154,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         address,
         telegram,
         webhook,
+        _crowdsec: crowdsec,
         _stop: stop,
         _files: files,
     }
@@ -403,6 +419,24 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     assert_eq!(one["attacks"].as_array().unwrap().len(), 1);
     assert_eq!(one["attacks"][0]["outcome"], "simulated");
 
+    // It is read when it starts, which may not have ended.
+    let mut health = running.read("crowdsec/health").await;
+    for _ in 0..100 {
+        if !health[0]["reading"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        health = running.read("crowdsec/health").await;
+    }
+    assert_eq!(health[0]["source"], "shield");
+    assert_eq!(health[0]["servers"][0]["name"], "edge-1");
+    let rules = health[0]["reading"]["rules"].as_array().unwrap();
+    let rule = rules.iter().find(|rule| rule["name"] == "ssh-bf").unwrap();
+    assert_eq!((&rule["alerts"], &rule["told"]), (&json!(2), &json!(2)));
+    let address = running.url("/api/v1/crowdsec/health");
+    let nobody = reqwest::get(address).await.unwrap();
+    assert_eq!(nobody.status(), 401);
+
     // The general lists can do without it.
     let count = async |path: &str| running.read(path).await.as_array().unwrap().len();
     assert_eq!(count("incidents?open=false").await, 2);
@@ -520,6 +554,61 @@ async fn the_playground_is_not_for_other_websites_or_strangers() {
 }
 
 #[tokio::test]
+async fn an_alert_can_be_handled_from_its_page() {
+    let running = start("actions", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    calls(&running.telegram, 2).await;
+    let request = |id: i64| {
+        let url = running.url(&format!("/api/v1/incidents/{id}/actions"));
+        reqwest::Client::new().post(url)
+    };
+    let act = async |id: i64, body: Value| {
+        let request = request(id).basic_auth("admin", Some("web-password"));
+        let request = request.header("remote-user", "Mira");
+        request.json(&body).send().await.unwrap()
+    };
+
+    let done = act(1, json!({"action": "acknowledge"})).await;
+    assert_eq!(done.status(), 200);
+    let page: Value = done.json().await.unwrap();
+    assert_eq!(page["incident"]["acknowledged_by"], "Mira");
+    assert_eq!(page["changes"][1]["author"], "Mira");
+    // Who sees it somewhere else knows too.
+    let told = calls(&running.telegram, 3).await;
+    assert_eq!(told[2].0, "editMessageText");
+    let text = told[2].1["text"].as_str().unwrap();
+    assert!(text.contains("Mira is on it"), "{text}");
+
+    let silence = json!({"action": "silence", "seconds": 3600});
+    let page: Value = act(1, silence).await.json().await.unwrap();
+    assert_eq!(page["incident"]["silenced"]["by"], "Mira");
+    assert!(page["incident"]["silenced"]["until"].is_string());
+
+    for (id, body, status) in [
+        (1, json!({"action": "silence", "seconds": 0}), 422),
+        (1, json!({"action": "silence", "seconds": i64::MAX}), 422),
+        (1, json!({"action": "forget"}), 422),
+        (2, json!({"action": "release"}), 404),
+    ] {
+        assert_eq!(act(id, body.clone()).await.status(), status, "{body}");
+    }
+    let resolved = Event::resolved("backup");
+    running.client().send(&resolved).await.unwrap();
+    let late = act(1, json!({"action": "release"})).await;
+    assert_eq!(late.status(), 409);
+
+    let body = json!({"action": "release"});
+    let stranger = request(1).json(&body).send().await.unwrap();
+    assert_eq!(stranger.status(), 401);
+    let known = || request(1).basic_auth("admin", Some("web-password"));
+    let other = known().header("sec-fetch-site", "cross-site").json(&body);
+    assert_eq!(other.send().await.unwrap().status(), 403);
+    let form = known().header("content-type", "text/plain");
+    let form = form.body(body.to_string()).send().await.unwrap();
+    assert_eq!(form.status(), 415);
+}
+
+#[tokio::test]
 async fn a_token_only_does_what_it_may() {
     let running = start("tokens", 200).await;
     let send = async |token: &str, nature| {
@@ -558,7 +647,7 @@ async fn github_signs_instead_of_sending_a_token() {
     let signature = "sha256=15278430c601a917dd987b74a7f277113c1a79abca058e14b2e03119653a46ae";
     assert_eq!(send(signature, format!("{body} ")).await, 401);
     assert_eq!(send("sha256=00", body.to_owned()).await, 401);
-    assert_eq!(send(signature, " ".repeat(2 * 1024 * 1024)).await, 413);
+    assert_eq!(send(signature, " ".repeat(MEGABYTE + 1)).await, 413);
     assert_eq!(send(signature, body.to_owned()).await, 202);
     let told = calls(&running.webhook, 1).await;
     assert_eq!(told[0].1["source"], "code");
@@ -567,11 +656,11 @@ async fn github_signs_instead_of_sending_a_token() {
 #[tokio::test]
 async fn takes_large_reports_but_not_any_size() {
     let running = start("sizes", 200).await;
-    for (megabytes, status) in [(2, 422), (17, 413)] {
+    for (size, status) in [(16 * MEGABYTE, 422), (16 * MEGABYTE + 1, 413)] {
         let response = reqwest::Client::new()
             .post(running.url("/api/v1/events"))
             .bearer_auth(EVENTS_TOKEN)
-            .body(" ".repeat(megabytes * 1024 * 1024))
+            .body(" ".repeat(size))
             .send()
             .await
             .unwrap();

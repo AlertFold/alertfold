@@ -233,6 +233,7 @@ mod tests {
     use ts_rs::{Config, TS};
 
     use super::*;
+    use crate::actions::Act;
     use crate::incident::{ChangeKind, Silence};
 
     /// The pages are checked against these types, so they cannot be old.
@@ -257,9 +258,11 @@ mod tests {
             SourceState::decl(&config),
             DestinationState::decl(&config),
             Overview::decl(&config),
+            Act::decl(&config),
         ]
         .into_iter()
-        .chain(modules::crowdsec::types(&config));
+        .chain(modules::crowdsec::types(&config))
+        .chain(modules::crowdsec::health::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\
                         // UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages\n"
             .to_owned();

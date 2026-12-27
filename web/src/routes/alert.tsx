@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import type { ReactNode } from 'react'
+import { Actions } from '@/components/actions'
 import { Area } from '@/components/area'
 import { FILL, HEIGHT, Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -60,6 +61,7 @@ function Page({ incident, changes, kind }: IncidentPage & { kind?: SourceKind | 
           {incident.acknowledged_by && <span>{incident.acknowledged_by} is on it</span>}
           {incident.silenced && <span>{silencedText(incident.silenced)}</span>}
         </p>
+        <Actions incident={incident} />
         {incident.summary && (
           <p className="mt-5 max-w-[75ch] whitespace-pre-line wrap-anywhere">{incident.summary}</p>
         )}

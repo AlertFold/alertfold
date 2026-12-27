@@ -87,9 +87,17 @@ links: Links | null, };
 
 export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, };
 
+export type Act = { "action": "acknowledge" } | { "action": "release" } | { "action": "silence", 
+/**
+ * Without them, until it ends.
+ */
+seconds: number | null, } | { "action": "unsilence" };
+
 export type Outcome = "blocked" | "simulated" | "allowed";
 
 export type Counts = { blocked: number, simulated: number, allowed: number, };
+
+export type Finding = { "kind": "neighbors", range: string, network: string | null, addresses: number, attacks: number, } | { "kind": "returned", addresses: Array<string>, } | { "kind": "only_simulated", rule: string, addresses: number, };
 
 export type Hour = { at: string, counts: Counts, };
 
@@ -111,7 +119,11 @@ export type AttackRow = { id: number, at: string,
  */
 title: string, address: string | null, country: string | null, network: string | null, rule: string, target: string | null, outcome: Outcome, events: number | null, };
 
-export type Crowdsec = { from: string, to: string, counts: Counts, 
+export type Crowdsec = { from: string, to: string, 
+/**
+ * The first attack that is kept, whatever the days and the filter.
+ */
+known_since: string | null, counts: Counts, 
 /**
  * Different addresses.
  */
@@ -119,7 +131,7 @@ addresses: number,
 /**
  * Addresses whose block has not ended, if nobody ended it before.
  */
-blocked_now: number, 
+blocked_now: number, findings: Array<Finding>, 
 /**
  * Only those with something, in order.
  */
@@ -132,3 +144,55 @@ attackers: Array<Attacker>,
  * The latest ones.
  */
 attacks: Array<AttackRow>, };
+
+export type Logs = { 
+/**
+ * "syslog", "traefik" and so on.
+ */
+name: string, read: number, understood: number, };
+
+export type Rule = { name: string, 
+/**
+ * Addresses that may end up breaking it.
+ */
+watching: number, 
+/**
+ * The alerts that CrowdSec keeps.
+ */
+alerts: number, 
+/**
+ * Those that Alertfold keeps.
+ */
+told: number, };
+
+export type Blocks = { origin: string, count: number, };
+
+export type Reading = { version: string | null, started_at: string | null, 
+/**
+ * Since it started, those with the most lines first.
+ */
+logs: Array<Logs>, 
+/**
+ * Lines from who is in a list of allowed ones, since it started.
+ */
+ignored: number, rules: Array<Rule>, 
+/**
+ * By where they come from, those with the most first.
+ */
+blocks: Array<Blocks>, };
+
+export type Server = { name: string, known_since: string, 
+/**
+ * Unknown until it asks again.
+ */
+asked_at: string | null, silent: boolean, };
+
+export type Point = { at: string, read: number, understood: number, };
+
+export type Problem = { "kind": "unreachable", error: string, } | { "kind": "not_reading", since: string, } | { "kind": "no_servers" } | { "kind": "silent_server", name: string, since: string, } | { "kind": "not_understood", logs: string, } | { "kind": "untold", rule: string, alerts: number, };
+
+export type EngineHealth = { source: string, checked_at: string | null, problems: Array<Problem>, 
+/**
+ * The last one that could be read.
+ */
+reading: Reading | null, servers: Array<Server>, history: Array<Point>, };

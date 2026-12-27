@@ -5,6 +5,8 @@ import { counted, modulesOf } from '../src/lib/modules'
 import { around, byNature, fold, loudest, median, perDay } from '../src/lib/spans'
 import { DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import type { Span, Tally } from '../src/lib/types'
+import { adviceOf, originName } from '../src/lib/health'
+import world from '../src/lib/world.json'
 
 const T0 = Date.UTC(2030, 0, 10)
 const at = (hours: number) => new Date(T0 + hours * HOUR).toISOString()
@@ -157,4 +159,27 @@ describe('the sources with a page of their own', () => {
       expect(found.some((slot) => slot.label)).toBe(true)
     }
   })
+})
+
+test('says what is wrong with CrowdSec and what is only good to know', () => {
+  const found = adviceOf({
+    problems: [
+      { kind: 'no_servers' },
+      { kind: 'untold', rule: 'ssh-time-based-bf', alerts: 1100 },
+      { kind: 'untold', rule: 'ssh-slow-bf', alerts: 1 },
+    ],
+  })
+  expect(found.map(({ bad }) => bad)).toEqual([true, false])
+  expect(found[1].title).toBe(`${(1101).toLocaleString()} alerts are only in CrowdSec`)
+  expect(found[1].what).toContain('ssh-time-based-bf, ssh-slow-bf')
+  expect(originName('lists:example')).toBe('Other blocklists')
+  expect(originName('something')).toBe('something')
+})
+
+test('the map has every country once, and the small ones as points', () => {
+  const shapes = Object.keys(world.shapes)
+  expect(shapes).toContain('FR')
+  expect(Object.keys(world.dots)).toContain('SG')
+  expect(shapes.filter((code) => code in world.dots)).toEqual([])
+  expect(Object.values(world.shapes).every((d) => d.startsWith('M'))).toBe(true)
 })

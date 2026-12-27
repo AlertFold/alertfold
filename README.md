@@ -24,7 +24,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, GitHub, anything that can `POST` JSON | |
 | **Destinations** | Telegram, ntfy, email, webhook | Slack, Discord |
-| **Web** | What is going on, the history of each alert, trends, an area for CrowdSec, a playground for messages | Acknowledge, silence |
+| **Web** | What is going on, the history of each alert, trends, an area for CrowdSec and its health, a playground for messages, acknowledge and silence | |
 
 ## Try it
 
@@ -116,8 +116,8 @@ topics.security = "alerts-security"   # another topic for some natures
 - Critical alerts have the highest priority, warnings the usual one, and the rest, like
   what changes or ends, make no sound.
 - Touching one opens the page of its alert, if `[web]` has its `url`. The links of the
-  alert are buttons, up to three. To say that you are on it or to silence it, there is
-  only Telegram for now.
+  alert are buttons, up to three. In that page you can say that you are on it or
+  silence it.
 
 ### Email
 
@@ -201,6 +201,9 @@ templates.update = "{{ icon }} {{ title }}"
 The page filters by status, category, severity and source, all at once, and the
 address keeps the filter: save `/?nature=security&status=open` as a bookmark.
 Choose the title of an alert to see all about it.
+
+While an alert is open, its page has the same buttons as Telegram: to say that you are
+on it and to silence it. Every message that can change shows who did it.
 
 **`/playground`** shows how a message looks while you write its template, and sends
 a test to the destination you choose:
@@ -331,6 +334,11 @@ With a proxy that asks for a login:
 - Let nothing reach Alertfold without going through the proxy, or it can skip the
   login. That includes other containers on the same network. If you cannot, set a
   `password` as well.
+- For the alerts to say who is on them, set `user_header` in `[web]` to the header
+  where the proxy puts the name, such as `Remote-User` with Authelia or
+  `X-authentik-username` with authentik. The proxy has to replace the one that a
+  visitor may send. Without it, everybody is the `username`, or "Somebody" if there is
+  no password.
 
 ### The Telegram webhook
 

@@ -140,11 +140,11 @@ pub trait Store: Send + Sync {
     /// seen stays as it was: that is how to tell it from what really ended.
     async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize>;
 
-    /// What somebody does about open incidents, from a destination that has them.
-    /// False if there are none.
+    /// What somebody does about open incidents, from a destination that has them or
+    /// from the page, which has them all. False if there are none.
     async fn act(
         &self,
-        destination: &str,
+        destination: Option<&str>,
         target: Target,
         action: Action,
         who: &str,

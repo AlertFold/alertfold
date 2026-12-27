@@ -98,6 +98,7 @@ mod tests {
             allowed_natures,
             allowed_destinations: None,
             stale_after_hours: None,
+            metrics_url: None,
         }
     }
 
