@@ -18,6 +18,19 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test -p alertfold-sdk --no-default-features --lib --locked
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run test
+      - run: bun run build
+
   dependencies:
     runs-on: ubuntu-latest
     steps:

@@ -9,12 +9,15 @@ publish.workspace = true
 [features]
 default = ["client"]
 client = ["dep:reqwest"]
+# For the pages of the server, and only while it is tested.
+ts = ["dep:ts-rs"]
 
 [dependencies]
 reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio.workspace = true

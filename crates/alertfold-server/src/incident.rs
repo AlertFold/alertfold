@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Open,
@@ -28,7 +29,9 @@ impl Status {
 /// One problem, however many times its source reports it. Channels render
 /// this, each in its own way.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Incident {
+    #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
     pub source: String,
     pub status: Status,
@@ -40,9 +43,13 @@ pub struct Incident {
     pub labels: BTreeMap<String, String>,
     pub links: Vec<Link>,
     /// Times it was reported.
+    #[cfg_attr(test, ts(type = "number"))]
     pub count: i64,
+    #[cfg_attr(test, ts(type = "string"))]
     pub first_seen: Timestamp,
+    #[cfg_attr(test, ts(type = "string"))]
     pub last_seen: Timestamp,
+    #[cfg_attr(test, ts(type = "string | null"))]
     pub resolved_at: Option<Timestamp>,
     /// Who said that they are on it.
     pub acknowledged_by: Option<String>,
@@ -102,10 +109,105 @@ fn address(page: &str, id: i64) -> String {
 
 /// Somebody does not want to hear about it for now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Silence {
     pub by: String,
     /// Without one, until it ends.
+    #[cfg_attr(test, ts(type = "string | null"))]
     pub until: Option<Timestamp>,
+}
+
+/// Something that happened to an incident.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Change {
+    pub kind: ChangeKind,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub at: Timestamp,
+    /// The last of the repeats that this counts.
+    #[cfg_attr(test, ts(type = "string"))]
+    pub last_at: Timestamp,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: i64,
+    /// How severe it was from then on.
+    pub severity: Severity,
+    /// Who did it, if it was a person.
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Opened,
+    Repeated,
+    Severity,
+    Acknowledged,
+    Released,
+    Silenced,
+    Unsilenced,
+    /// Its time was over.
+    SilenceEnded,
+    Resolved,
+    /// Closed because its source stopped repeating it.
+    Quiet,
+}
+
+impl ChangeKind {
+    const ALL: &'static [Self] = &[
+        Self::Opened,
+        Self::Repeated,
+        Self::Severity,
+        Self::Acknowledged,
+        Self::Released,
+        Self::Silenced,
+        Self::Unsilenced,
+        Self::SilenceEnded,
+        Self::Resolved,
+        Self::Quiet,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Repeated => "repeated",
+            Self::Severity => "severity",
+            Self::Acknowledged => "acknowledged",
+            Self::Released => "released",
+            Self::Silenced => "silenced",
+            Self::Unsilenced => "unsilenced",
+            Self::SilenceEnded => "silence_ended",
+            Self::Resolved => "resolved",
+            Self::Quiet => "quiet",
+        }
+    }
+
+    pub fn read(text: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == text)
+    }
+}
+
+/// From when to when an incident was going on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Span {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    pub source: String,
+    pub service: Option<String>,
+    pub title: String,
+    pub status: Status,
+    pub nature: Nature,
+    pub severity: Severity,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: i64,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub start: Timestamp,
+    /// Not for a notice, or while it is open.
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub end: Option<Timestamp>,
+    /// Nobody said that it ended: its source stopped repeating it.
+    pub quiet: bool,
 }
 
 impl Incident {

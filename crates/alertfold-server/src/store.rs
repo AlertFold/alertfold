@@ -13,19 +13,22 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     grouping::Grouping,
-    incident::{Incident, Silence, Status},
+    incident::{Change, ChangeKind, Incident, Silence, Span, Status},
 };
 
 const SCHEMA: &str = include_str!("schema.sql");
 const SILENCES: &str = include_str!("silences.sql");
 const SHARED: &str = include_str!("shared.sql");
-const SCHEMA_VERSION: i64 = 4;
+const HISTORY: &str = include_str!("history.sql");
+const SCHEMA_VERSION: i64 = 5;
 
 /// After this many failures, about a day, a delivery waits for the next change
 /// of its incident.
 pub const MAX_ATTEMPTS: i64 = 100;
 /// About ten minutes of failures: a short cut of the network is not a problem.
 const MANY_ATTEMPTS: i64 = 7;
+/// Repeats closer than this to the first of them are kept together.
+const REPEATS: i64 = 3_600_000;
 
 #[derive(Clone)]
 pub struct Store {
@@ -115,12 +118,14 @@ pub enum Action {
 }
 
 /// How many incidents are alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Tally {
     pub status: Status,
     pub nature: Nature,
     pub severity: Severity,
     pub source: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub count: usize,
 }
 
@@ -151,12 +156,14 @@ impl Store {
                 transaction.execute_batch(SCHEMA)?;
                 transaction.execute_batch(SILENCES)?;
                 transaction.execute_batch(SHARED)?;
+                transaction.execute_batch(HISTORY)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }
             1 => upgrade_1(&mut connection)?,
             2 => upgrade_2(&mut connection)?,
             3 => upgrade_3(&mut connection)?,
+            4 => upgrade_4(&mut connection)?,
             SCHEMA_VERSION => {}
             newer => return Err(StoreError::Newer(newer)),
         }
@@ -241,6 +248,7 @@ impl Store {
                 now,
             };
             for id in &closed {
+                at.record(t, *id, ChangeKind::Quiet, None)?;
                 at.ended(t, *id)?;
             }
             Ok(closed.len())
@@ -290,6 +298,7 @@ impl Store {
                 .query_map(params![now], |row| row.get(0))?
                 .collect::<std::result::Result<Vec<i64>, _>>()?;
             for id in open {
+                record(t, id, ChangeKind::SilenceEnded, now, None)?;
                 t.execute(
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
@@ -510,6 +519,73 @@ impl Store {
         .await
     }
 
+    /// What happened to an incident, in order.
+    pub async fn changes(&self, id: i64) -> Result<Vec<Change>> {
+        self.run(move |t| {
+            let mut statement =
+                t.prepare("SELECT * FROM changes WHERE incident_id = ?1 ORDER BY id")?;
+            let rows = statement.query_map(params![id], |row| {
+                Ok(Change {
+                    kind: required(row, "kind", ChangeKind::read)?,
+                    at: time(row.get("at")?)?,
+                    last_at: time(row.get("last_at")?)?,
+                    count: row.get("count")?,
+                    severity: required(row, "severity", parse)?,
+                    author: row.get("author")?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    /// When each incident that was going on after `from` began and ended: the open
+    /// ones first, and then the latest.
+    pub async fn spans(&self, from: Timestamp, filter: Filter, limit: u32) -> Result<Vec<Span>> {
+        self.run(move |t| {
+            let mut statement = t.prepare(
+                "SELECT id, source, service, title, status, nature, severity, count,
+                        first_seen, resolved_at, resolved_at > last_seen AS quiet
+                 FROM incidents
+                 WHERE (status = 'open' OR coalesce(resolved_at, first_seen) >= ?1)
+                   AND (?2 IS NULL OR nature = ?2)
+                   AND (?3 IS NULL OR severity = ?3)
+                   AND (?4 IS NULL OR source = ?4)
+                   AND (?5 IS NULL OR status = ?5)
+                 ORDER BY status = 'open' DESC, first_seen DESC, id DESC
+                 LIMIT ?6",
+            )?;
+            let rows = statement.query_map(
+                params![
+                    from.as_millisecond(),
+                    filter.nature.map(Nature::as_str),
+                    filter.severity.map(Severity::as_str),
+                    filter.source,
+                    filter.status.map(Status::as_str),
+                    limit
+                ],
+                |row| {
+                    let end: Option<i64> = row.get("resolved_at")?;
+                    Ok(Span {
+                        id: row.get("id")?,
+                        source: row.get("source")?,
+                        service: row.get("service")?,
+                        title: row.get("title")?,
+                        status: required(row, "status", status)?,
+                        nature: required(row, "nature", parse)?,
+                        severity: required(row, "severity", parse)?,
+                        count: row.get("count")?,
+                        start: time(row.get("first_seen")?)?,
+                        end: end.map(time).transpose()?,
+                        quiet: row.get::<_, Option<bool>>("quiet")?.unwrap_or_default(),
+                    })
+                },
+            )?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
     /// Whether something that the destination has to know keeps failing, or was
     /// given up.
     pub async fn stuck(&self, destination: &str) -> Result<bool> {
@@ -634,11 +710,22 @@ fn copy(connection: &Connection, version: i64) -> Result<()> {
     Ok(())
 }
 
+/// Adds the history. What happened before is not known.
+fn upgrade_4(connection: &mut Connection) -> Result<()> {
+    copy(connection, 4)?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(HISTORY)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
+}
+
 /// Adds the messages about several incidents.
 fn upgrade_3(connection: &mut Connection) -> Result<()> {
     copy(connection, 3)?;
     let transaction = connection.transaction()?;
     transaction.execute_batch(SHARED)?;
+    transaction.execute_batch(HISTORY)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())
@@ -651,6 +738,7 @@ fn upgrade_2(connection: &mut Connection) -> Result<()> {
     transaction.execute_batch("ALTER TABLE incidents ADD acknowledged_by TEXT;")?;
     transaction.execute_batch(SILENCES)?;
     transaction.execute_batch(SHARED)?;
+    transaction.execute_batch(HISTORY)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())
@@ -671,6 +759,7 @@ fn upgrade_1(connection: &mut Connection) -> Result<()> {
     transaction.execute_batch(SCHEMA)?;
     transaction.execute_batch(SILENCES)?;
     transaction.execute_batch(SHARED)?;
+    transaction.execute_batch(HISTORY)?;
     for (table, columns) in [
         (
             "incidents",
@@ -719,6 +808,17 @@ fn act(
     let Some(source) = source else {
         return Ok(false);
     };
+    let at = Place {
+        source: &source,
+        now: now.as_millisecond(),
+    };
+    let kind = match action {
+        Action::Acknowledge => ChangeKind::Acknowledged,
+        Action::Release => ChangeKind::Released,
+        Action::Silence(_) => ChangeKind::Silenced,
+        Action::Unsilence => ChangeKind::Unsilenced,
+    };
+    at.record(t, id, kind, Some(who))?;
     match action {
         Action::Acknowledge | Action::Release => {
             let who = (action == Action::Acknowledge).then_some(who);
@@ -755,10 +855,6 @@ fn act(
          WHERE sent AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
         params![id],
     )?;
-    let at = Place {
-        source: &source,
-        now: now.as_millisecond(),
-    };
     at.revive(t, id)?;
     Ok(true)
 }
@@ -778,6 +874,14 @@ impl Place<'_> {
         destinations: &[String],
     ) -> Result<()> {
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
+        let before: Option<String> = t
+            .query_row(
+                "SELECT severity FROM incidents WHERE source = ?1 AND key = ?2 AND status = ?3
+                     AND status IN ('open', 'notice')",
+                params![self.source, details.key, status.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
         // Labels may change without anybody needing to know.
         let id: i64 = t.query_row(
             "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
@@ -808,6 +912,12 @@ impl Place<'_> {
             ],
             |row| row.get(0),
         )?;
+        let kind = match before {
+            None => ChangeKind::Opened,
+            Some(severity) if severity != details.severity.as_str() => ChangeKind::Severity,
+            Some(_) => ChangeKind::Repeated,
+        };
+        self.record(t, id, kind, None)?;
         for destination in destinations {
             t.execute(
                 "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
@@ -829,7 +939,21 @@ impl Place<'_> {
                 |row| row.get(0),
             )
             .optional()?;
-        id.map_or(Ok(()), |id| self.ended(t, id))
+        let Some(id) = id else {
+            return Ok(());
+        };
+        self.record(t, id, ChangeKind::Resolved, None)?;
+        self.ended(t, id)
+    }
+
+    fn record(
+        &self,
+        t: &Transaction<'_>,
+        id: i64,
+        kind: ChangeKind,
+        author: Option<&str>,
+    ) -> Result<()> {
+        record(t, id, kind, self.now, author)
     }
 
     /// Whoever was not told of it because of a silence does not hear of its end.
@@ -858,6 +982,33 @@ impl Place<'_> {
         )?;
         Ok(())
     }
+}
+
+/// Writes down what happened to an incident, once it is as it says.
+fn record(
+    t: &Transaction<'_>,
+    id: i64,
+    kind: ChangeKind,
+    now: i64,
+    author: Option<&str>,
+) -> Result<()> {
+    if kind == ChangeKind::Repeated {
+        let joined = t.execute(
+            "UPDATE changes SET count = count + 1, last_at = ?2
+             WHERE id = (SELECT max(id) FROM changes WHERE incident_id = ?1)
+               AND kind = ?3 AND at > ?2 - ?4",
+            params![id, now, kind.as_str(), REPEATS],
+        )?;
+        if joined > 0 {
+            return Ok(());
+        }
+    }
+    t.execute(
+        "INSERT INTO changes (incident_id, kind, at, last_at, severity, author)
+         SELECT id, ?2, ?3, ?3, severity, ?4 FROM incidents WHERE id = ?1",
+        params![id, kind.as_str(), now, author],
+    )?;
+    Ok(())
 }
 
 /// Finds a message to share for what a destination has not been told about. The
@@ -1486,7 +1637,7 @@ mod tests {
         store
             .run(|t| {
                 t.execute_batch(
-                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
                      DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
                      ALTER TABLE incidents DROP acknowledged_by; PRAGMA user_version = 2;",
                 )?;
@@ -1503,6 +1654,102 @@ mod tests {
         assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
         drop(store);
         for end in ["db", "db.v2", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(end));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_history_says_what_happened() {
+        let store = Store::in_memory().unwrap();
+        let firing = |severity| Event::Firing(details("db", severity));
+        send(&store, firing(Severity::Warning), 0).await;
+        send(&store, firing(Severity::Warning), 60).await;
+        send(&store, firing(Severity::Warning), 120).await;
+        // Too late to go with the others.
+        send(&store, firing(Severity::Warning), 3_700).await;
+        send(&store, firing(Severity::Critical), 3_800).await;
+        assert!(act(&store, 1, Action::Acknowledge, 3_900).await);
+        send(&store, Event::resolved("db"), 4_000).await;
+
+        let changes = store.changes(1).await.unwrap();
+        let kinds: Vec<_> = changes.iter().map(|c| (c.kind, c.count)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (ChangeKind::Opened, 1),
+                (ChangeKind::Repeated, 2),
+                (ChangeKind::Repeated, 1),
+                (ChangeKind::Severity, 1),
+                (ChangeKind::Acknowledged, 1),
+                (ChangeKind::Resolved, 1),
+            ]
+        );
+        assert_eq!((changes[1].at, changes[1].last_at), (at(60), at(120)));
+        assert_eq!(changes[2].severity, Severity::Warning);
+        assert_eq!(changes[3].severity, Severity::Critical);
+        assert!(changes[4].author.is_some());
+
+        // It goes with its incident.
+        store.prune(at(5_000)).await.unwrap();
+        assert!(store.changes(1).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn spans_are_those_going_on_since_then() {
+        let store = Store::in_memory().unwrap();
+        for (key, start) in [("old", 0), ("late", 10), ("open", 20)] {
+            send(
+                &store,
+                Event::Firing(details(key, Severity::Warning)),
+                start,
+            )
+            .await;
+        }
+        send(&store, Event::resolved("old"), 50).await;
+        send(&store, Event::resolved("late"), 150).await;
+        send(&store, Event::Notice(details("n", Severity::Info)), 160).await;
+
+        let spans = store.spans(at(100), Filter::default(), 10).await.unwrap();
+        let found: Vec<_> = spans.iter().map(|s| (s.id, s.start, s.end)).collect();
+        assert_eq!(
+            found,
+            [
+                (3, at(20), None),
+                (4, at(160), None),
+                (2, at(10), Some(at(150)))
+            ]
+        );
+        let filter = Filter {
+            status: Some(Status::Notice),
+            ..Filter::default()
+        };
+        assert_eq!(store.spans(at(0), filter, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_database_from_before_the_history_is_upgraded() {
+        let name = format!("alertfold-{}-history.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let store = Store::open(&path).unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        store
+            .run(|t| {
+                t.execute_batch("DROP TABLE changes; PRAGMA user_version = 4;")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert!(path.with_extension("db.v4").exists());
+        assert!(store.changes(1).await.unwrap().is_empty());
+        send(&store, Event::resolved("db"), 1).await;
+        let changes = store.changes(1).await.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].kind, ChangeKind::Resolved);
+        drop(store);
+        for end in ["db", "db.v4", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));
         }
     }
@@ -1541,7 +1788,7 @@ mod tests {
         store
             .run(|t| {
                 t.execute_batch(
-                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
                      DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
                      ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;",
                 )?;
@@ -1579,7 +1826,7 @@ mod tests {
         store
             .run(|t| {
                 t.execute_batch(
-                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
                      DROP TABLE shared_messages; PRAGMA user_version = 3;",
                 )?;
                 Ok(())
@@ -1754,6 +2001,10 @@ mod tests {
         for incident in all(&store).await {
             let expected = ["b is down", "c is down"].contains(&incident.title.as_str());
             assert_eq!(incident.acknowledged_by.is_some(), expected, "{incident:?}");
+            // The history of each one has it.
+            let changes = store.changes(incident.id).await.unwrap();
+            let kept = changes.iter().any(|c| c.kind == ChangeKind::Acknowledged);
+            assert_eq!(kept, expected, "{incident:?}");
         }
     }
 

@@ -1,0 +1,154 @@
+import {
+  createColumnHelper,
+  createSortedRowModel,
+  rowSortingFeature,
+  type SortingState,
+  sortFn_text,
+  tableFeatures,
+  useTable,
+} from '@tanstack/react-table'
+import { Link } from '@tanstack/react-router'
+import { cn } from 'cn'
+import { useState } from 'react'
+import { NATURES, RANK, SEVERITIES } from '@/lib/filter'
+import { shortDigests, silencedText } from '@/lib/text'
+import { ago, exact } from '@/lib/time'
+import type { Incident } from '@/lib/types'
+import { Mark } from './severity'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
+
+const features = tableFeatures({
+  rowSortingFeature,
+  sortedRowModel: createSortedRowModel(),
+  sortFns: { text: sortFn_text },
+})
+const helper = createColumnHelper<typeof features, Incident>()
+
+const when = (incident: Incident) =>
+  incident.status === 'open' ? incident.first_seen : (incident.resolved_at ?? incident.last_seen)
+
+const columns = helper.columns([
+  // By how bad it is, and not by its name.
+  helper.accessor((incident) => RANK[incident.severity], {
+    id: 'alert',
+    header: 'Alert',
+    sortDescFirst: true,
+    cell: ({ row }) => <Title incident={row.original} />,
+  }),
+  helper.accessor((incident) => NATURES[incident.nature], {
+    id: 'nature',
+    header: 'Category',
+    sortFn: 'text',
+  }),
+  helper.accessor('source', { header: 'Source', sortFn: 'text' }),
+  helper.accessor('count', { header: 'Reports', sortDescFirst: true }),
+  helper.accessor((incident) => Date.parse(when(incident)), {
+    id: 'when',
+    header: 'When',
+    sortDescFirst: true,
+    cell: ({ row }) => (
+      <time dateTime={when(row.original)} title={exact(when(row.original))}>
+        {ago(when(row.original))}
+      </time>
+    ),
+  }),
+])
+
+const STYLES: Record<string, string> = {
+  alert: 'w-full max-w-0 whitespace-normal pl-3',
+  nature: 'max-md:hidden text-muted-foreground',
+  source: 'max-md:hidden text-muted-foreground',
+  count: 'max-sm:hidden text-right tabular-nums text-muted-foreground',
+  when: 'text-right tabular-nums pr-3 text-muted-foreground',
+}
+
+/** As they come, the worst or the latest first, until somebody sorts them. */
+export function AlertTable({ incidents, label }: { incidents: Incident[]; label: string }) {
+  const [sorting, setSorting] = useState<SortingState>([])
+  const table = useTable({
+    features,
+    columns,
+    data: incidents,
+    getRowId: (incident) => String(incident.id),
+    state: { sorting },
+    onSortingChange: setSorting,
+  })
+  return (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <Table aria-label={label}>
+        <TableHeader>
+          {table.getHeaderGroups().map((group) => (
+            <TableRow key={group.id} className="hover:bg-transparent">
+              {group.headers.map((header) => {
+                const sorted = header.column.getIsSorted()
+                return (
+                  <TableHead
+                    key={header.id}
+                    aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
+                    className={cn('h-8 font-normal text-muted-foreground', STYLES[header.column.id])}
+                  >
+                    <button
+                      type="button"
+                      className="cursor-pointer hover:text-foreground"
+                      onClick={header.column.getToggleSortingHandler()}
+                      title={header.column.id === 'alert' ? 'Sort by severity' : undefined}
+                    >
+                      <table.FlexRender header={header} />
+                      <span aria-hidden className="ml-1 inline-block w-2">
+                        {sorted && (sorted === 'asc' ? '↑' : '↓')}
+                      </span>
+                    </button>
+                  </TableHead>
+                )
+              })}
+            </TableRow>
+          ))}
+        </TableHeader>
+        <TableBody>
+          {table.getRowModel().rows.map((row) => (
+            <TableRow key={row.id} className="relative">
+              {row.getAllCells().map((cell) => (
+                <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
+                  <table.FlexRender cell={cell} />
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
+}
+
+function Title({ incident }: { incident: Incident }) {
+  const { severity, service, title, status } = incident
+  return (
+    <div className="flex gap-2.5">
+      <span className="pt-0.5">
+        <Mark severity={severity} ended={status !== 'open'} />
+      </span>
+      <div className="min-w-0">
+        <Link
+          to="/alerts/$id"
+          params={{ id: String(incident.id) }}
+          className="text-[0.9375rem] font-medium wrap-anywhere after:absolute after:inset-0"
+        >
+          {shortDigests(title)}
+        </Link>
+        <span className="sr-only">, {SEVERITIES[severity]}</span>
+        <p className="flex gap-x-3 text-muted-foreground empty:hidden">
+          {service && !title.includes(service) && (
+            <span className="max-w-1/2 shrink-0 truncate font-medium">{shortDigests(service)}</span>
+          )}
+          {incident.summary && <span className="truncate">{incident.summary}</span>}
+        </p>
+        <p className="flex flex-wrap gap-x-4 text-muted-foreground empty:hidden">
+          {incident.acknowledged_by && (
+            <span className="text-foreground">{incident.acknowledged_by} is on it</span>
+          )}
+          {incident.silenced && <span>{silencedText(incident.silenced)}</span>}
+        </p>
+      </div>
+    </div>
+  )
+}

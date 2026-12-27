@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@import "@fontsource-variable/schibsted-grotesk";
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#eef1f4, #12161d);
+  --card: light-dark(#ffffff, #1b1f27);
+  --foreground: light-dark(#1a2230, #e6eaf0);
+  --muted: light-dark(#e3e8ed, #262c37);
+  --muted-foreground: light-dark(#566172, #9aa5b5);
+  --border: light-dark(#d5dbe3, #2e3541);
+  --ring: light-dark(#3b78c4, #6aa3e0);
+  /* Marks. They tell each other apart without red and green too. */
+  --critical: light-dark(#c8322f, #e5534b);
+  --warning: light-dark(#e39a26, #cf9028);
+  --info: light-dark(#3b78c4, #4f8fd9);
+  /* The same as text. */
+  --critical-text: light-dark(#b32825, #ff8a82);
+  --good-text: light-dark(#2a6e43, #6cc98d);
+}
+
+@theme inline {
+  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--foreground);
+  --color-primary-foreground: var(--background);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--muted);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--critical);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--ring);
+  --color-critical: var(--critical);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-critical-text: var(--critical-text);
+  --color-good-text: var(--good-text);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+  }
+  h1 {
+    font-size: 1.75rem;
+    font-weight: 650;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+  h2 {
+    font-size: 1.0625rem;
+    font-weight: 600;
+  }
+  :is(a, button, summary):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}

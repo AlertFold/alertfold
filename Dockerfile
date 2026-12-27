@@ -1,7 +1,17 @@
+FROM --platform=$BUILDPLATFORM oven/bun:1 AS web
+WORKDIR /web
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
+COPY web/ ./
+RUN bun run build
+
 FROM rust:1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake gcc g++ make && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
+COPY --from=web /web/dist ./web/dist
+# Without the pages it would build too, and only say that they are missing.
+RUN test -f web/dist/index.html
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     cargo build --release --locked -p alertfold-server && cp target/release/alertfold /alertfold && mkdir /data
 

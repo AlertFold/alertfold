@@ -1,0 +1,252 @@
+//! What the pages read. It changes nothing.
+
+use std::sync::Arc;
+
+use alertfold_sdk::{Nature, Severity};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+use tracing::error;
+
+use crate::{
+    app::App,
+    channels::telegram::onboarding::{self, Links},
+    incident::{Change, Incident, Span, Status},
+    store::{Filter, StoreError, Tally},
+};
+
+const MAX_INCIDENTS: u32 = 500;
+const MAX_SPANS: u32 = 5_000;
+const MAX_DAYS: u32 = 366;
+
+/// How everything is, whatever the filter.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Overview {
+    tallies: Vec<Tally>,
+    sources: Vec<SourceState>,
+    destinations: Vec<DestinationState>,
+    retention_days: u32,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct SourceState {
+    name: String,
+    #[cfg_attr(test, ts(type = "string | null"))]
+    last_event_at: Option<Timestamp>,
+    /// Whether it still is in the configuration.
+    configured: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DestinationState {
+    name: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    waiting: i64,
+    error: Option<String>,
+    /// Whoever opens one gets the alerts. Only if the web has a password.
+    links: Option<Links>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct IncidentPage {
+    incident: Incident,
+    /// Without what happened before Alertfold kept it.
+    changes: Vec<Change>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct History {
+    #[cfg_attr(test, ts(type = "string"))]
+    from: Timestamp,
+    #[cfg_attr(test, ts(type = "string"))]
+    to: Timestamp,
+    spans: Vec<Span>,
+    /// There were too many, and the oldest are not here.
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+pub struct IncidentsQuery {
+    open: bool,
+    limit: Option<u32>,
+    status: Option<Status>,
+    nature: Option<Nature>,
+    severity: Option<Severity>,
+    source: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    days: u32,
+    status: Option<Status>,
+    nature: Option<Nature>,
+    severity: Option<Severity>,
+    source: Option<String>,
+}
+
+pub async fn overview(State(app): State<Arc<App>>) -> Response {
+    answer(read_overview(&app).await.map(Some))
+}
+
+pub async fn incidents(
+    State(app): State<Arc<App>>,
+    Query(query): Query<IncidentsQuery>,
+) -> Response {
+    let filter = Filter {
+        status: query.status,
+        nature: query.nature,
+        severity: query.severity,
+        source: query.source,
+    };
+    let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
+    answer(
+        app.store
+            .incidents(query.open, filter, limit)
+            .await
+            .map(Some),
+    )
+}
+
+pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Response {
+    let read = async {
+        let Some(incident) = app.store.incident(id).await? else {
+            return Ok(None);
+        };
+        let changes = app.store.changes(id).await?;
+        Ok(Some(IncidentPage { incident, changes }))
+    };
+    answer(read.await)
+}
+
+pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQuery>) -> Response {
+    let to = Timestamp::now();
+    let hours = i64::from(query.days.clamp(1, MAX_DAYS)) * 24;
+    let from = to
+        .checked_sub(SignedDuration::from_hours(hours))
+        .unwrap_or(Timestamp::MIN);
+    let filter = Filter {
+        status: query.status,
+        nature: query.nature,
+        severity: query.severity,
+        source: query.source,
+    };
+    let spans = app.store.spans(from, filter, MAX_SPANS + 1).await;
+    answer(spans.map(|mut spans| {
+        let truncated = spans.len() > MAX_SPANS as usize;
+        spans.truncate(MAX_SPANS as usize);
+        Some(History {
+            from,
+            to,
+            spans,
+            truncated,
+        })
+    }))
+}
+
+async fn read_overview(app: &App) -> Result<Overview, StoreError> {
+    let tallies = app.store.tallies().await?;
+    // Those of the configuration, and those that were in it.
+    let mut names: Vec<&str> = app.settings.sources.iter().map(|s| &*s.name).collect();
+    let configured = names.len();
+    for tally in &tallies {
+        if !names.contains(&&*tally.source) {
+            names.push(&tally.source);
+        }
+    }
+    let mut sources = Vec::new();
+    for (index, name) in names.into_iter().enumerate() {
+        sources.push(SourceState {
+            name: name.to_owned(),
+            last_event_at: app.store.last_event(name).await?,
+            configured: index < configured,
+        });
+    }
+    let mut destinations = Vec::new();
+    for (destination, channel) in app.settings.destinations.iter().zip(&app.channels) {
+        let health = app.store.health(&destination.name).await?;
+        let links = if app.access.password.is_none() {
+            None
+        } else {
+            onboarding::links(&app.store, &destination.name).await?
+        };
+        destinations.push(DestinationState {
+            name: destination.name.clone(),
+            waiting: health.waiting,
+            error: health.last_error.or_else(|| channel.problem()),
+            links,
+        });
+    }
+    Ok(Overview {
+        tallies,
+        sources,
+        destinations,
+        retention_days: app.settings.retention_days,
+    })
+}
+
+fn answer<T: Serialize>(read: Result<Option<T>, StoreError>) -> Response {
+    let headers = [(header::CACHE_CONTROL, "no-store")];
+    match read {
+        Ok(Some(value)) => (headers, Json(value)).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            error!(%error, "cannot read for the pages");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alertfold_sdk::Link;
+    use ts_rs::{Config, TS};
+
+    use super::*;
+    use crate::incident::{ChangeKind, Silence};
+
+    /// The pages are checked against these types, so they cannot be old.
+    #[test]
+    fn the_types_of_the_pages_are_up_to_date() {
+        let config = Config::default();
+        let types = [
+            Nature::decl(&config),
+            Severity::decl(&config),
+            Status::decl(&config),
+            Link::decl(&config),
+            Silence::decl(&config),
+            Incident::decl(&config),
+            ChangeKind::decl(&config),
+            Change::decl(&config),
+            IncidentPage::decl(&config),
+            Span::decl(&config),
+            History::decl(&config),
+            Tally::decl(&config),
+            Links::decl(&config),
+            SourceState::decl(&config),
+            DestinationState::decl(&config),
+            Overview::decl(&config),
+        ];
+        let mut text = "// Made from the Rust types. To make it again:\n\
+                        // UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages\n"
+            .to_owned();
+        for decl in types {
+            text.push_str(&format!("\nexport {decl}\n"));
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/lib/types.ts");
+        if std::env::var_os("UPDATE_TYPES").is_some() {
+            std::fs::write(path, &text).unwrap();
+        }
+        let kept = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(kept == text, "run this test with UPDATE_TYPES=1");
+    }
+}

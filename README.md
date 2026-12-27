@@ -13,8 +13,9 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 - **Nothing is lost.** Alerts are kept in SQLite before they are sent, and tried
   again for about a day. A destination that fails does not hold up the others.
 - **Small.** One binary, one file of configuration, no database to run.
-- **A page** with what is open, what happened, and whether every source and
-  destination is working.
+- **A dashboard** with what is open, what was going on at once, how it changes
+  over time, and whether every source and destination is working. It is in the
+  same binary.
 
 > Early days: the first version, not yet released.
 
@@ -22,13 +23,14 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, anything that can `POST` JSON | |
 | **Destinations** | Telegram, email, webhook | Slack, Discord |
-| **Web** | What is going on, a playground for messages | Acknowledge, silence, OIDC |
+| **Web** | What is going on, the history of each alert, trends, a playground for messages | Acknowledge, silence, OIDC |
 
 ## Try it
 
 ```sh
 cp alertfold.example.toml alertfold.toml   # and edit it
 export ALERTFOLD_WEB_PASSWORD=...         # and the others that it names
+(cd web && bun install && bun run build)   # the pages, with https://bun.sh
 cargo run --release -- check             # is everything there?
 cargo run --release
 ```

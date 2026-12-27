@@ -1,0 +1,53 @@
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig, type Plugin } from 'vite'
+
+const FONT = '@fontsource-variable/schibsted-grotesk'
+
+/** Leaves a small copy of each script and style, so that the server has nothing to compress. */
+function gzip(): Plugin {
+  const folder = fileURLToPath(new URL('./dist/assets/', import.meta.url))
+  return {
+    name: 'gzip',
+    apply: 'build',
+    closeBundle() {
+      for (const name of readdirSync(folder)) {
+        if (/\.(js|css)$/.test(name)) {
+          writeFileSync(`${folder}${name}.gz`, gzipSync(readFileSync(folder + name), { level: 9 }))
+        }
+      }
+    },
+  }
+}
+
+/** Vite only knows of the licenses of scripts. */
+function fontLicense(): Plugin {
+  const file = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+  return {
+    name: 'font-license',
+    apply: 'build',
+    closeBundle() {
+      const text = readFileSync(file(`./node_modules/${FONT}/LICENSE`), 'utf8')
+      appendFileSync(file('./dist/assets/licenses.md'), `\n## ${FONT}\n\n${text}`)
+    },
+  }
+}
+
+// Where Alertfold listens while the pages are developed.
+const server = process.env.ALERTFOLD_URL ?? 'http://127.0.0.1:8080'
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), gzip(), fontLicense()],
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  // An inlined file would need a looser content security policy.
+  build: {
+    assetsInlineLimit: 0,
+    modulePreload: { polyfill: false },
+    // Of what is in the scripts, which has to go with them.
+    license: { fileName: 'assets/licenses.md' },
+  },
+  server: { proxy: { '/api': server, '/playground': server, '/style.css': server } },
+})
