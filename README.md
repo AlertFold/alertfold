@@ -17,15 +17,31 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
   over time, and whether every source and destination is working. It is in the
   same binary.
 
-> Early days: the first version, not yet released.
+> **Alpha.** It works, but anything can change from one version to the next. Read what
+> changed before you update, and keep a copy of the database.
 
 | | Now | Planned |
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, Healthchecks, GitHub, [jobs that have to report](docs/sources.md#jobs-that-have-to-report-kind--jobs), anything that can `POST` JSON | |
-| **Destinations** | Telegram, ntfy, email, webhook | Slack, Discord |
+| **Destinations** | Telegram, Discord, ntfy, email, webhook | Slack |
 | **Web** | What is going on, the history of each alert, trends, an area for CrowdSec and its health, a playground for messages, acknowledge and silence | |
 
 ## Try it
+
+With Docker, for Intel, AMD and ARM:
+
+```sh
+curl -o alertfold.toml https://raw.githubusercontent.com/AlertFold/alertfold/main/alertfold.example.toml
+docker run -p 127.0.0.1:8080:8080 --env-file .env \
+  -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data \
+  ghcr.io/alertfold/alertfold:0.0.1
+```
+
+Before the second one, edit `alertfold.toml`, which needs `listen = "0.0.0.0:8080"`
+and `database = "/data/alertfold.db"`, and put the secrets that it names in `.env`,
+such as `ALERTFOLD_WEB_PASSWORD=...`.
+
+Or from the code, where `docker build -t alertfold .` makes the same image:
 
 ```sh
 cp alertfold.example.toml alertfold.toml   # and edit it
@@ -33,15 +49,6 @@ export ALERTFOLD_WEB_PASSWORD=...         # and the others that it names
 (cd web && bun install && bun run build)   # the pages, with https://bun.sh
 cargo run --release -- check             # is everything there?
 cargo run --release
-```
-
-Or with Docker, where the configuration needs `listen = "0.0.0.0:8080"` and
-`database = "/data/alertfold.db"`:
-
-```sh
-docker build -t alertfold .
-docker run -p 127.0.0.1:8080:8080 --env-file .env \
-  -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data alertfold
 ```
 
 Alertfold speaks plain HTTP: put a reverse proxy with TLS in front of it.
@@ -84,6 +91,28 @@ reads it.
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
+
+### Discord
+
+In the settings of a channel, in Integrations → Webhooks, create one and copy its
+address. Whoever has it can write in the channel, so it is a secret:
+
+```toml
+[[destinations]]
+name = "discord"
+[destinations.discord]
+webhook_url = { env = "ALERTFOLD_DISCORD_WEBHOOK" }
+sound_from = "critical"               # the rest arrives without a sound
+threads.security = 1234567890123456789   # a thread for some natures
+```
+
+- **Sorted by category:** in a forum, each one has a post, and Alertfold creates them.
+  In a text channel a webhook cannot create threads: create them, and write their
+  numbers in `threads`. With the developer mode of Discord on, "Copy Thread ID" is in
+  the menu of a thread.
+- There are no buttons, because only a bot can have them. The link to the page of the
+  alert, where it can be silenced, is in each message if `[web]` has its `url`.
+- No alert can mention anybody, whatever it says.
 
 ### ntfy
 

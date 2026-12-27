@@ -18,7 +18,7 @@ use crate::{
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Span, Status},
     jobs, modules,
-    settings::SourceKind,
+    settings::{Place, SourceKind},
     store::{Filter, StoreError, Tally},
 };
 
@@ -34,6 +34,8 @@ pub struct Overview {
     sources: Vec<SourceState>,
     destinations: Vec<DestinationState>,
     retention_days: u32,
+    /// Where the servers are, as in the configuration.
+    places: Vec<Place>,
 }
 
 #[derive(Serialize)]
@@ -218,6 +220,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         sources,
         destinations,
         retention_days: app.settings.retention_days,
+        places: app.settings.places.clone(),
     })
 }
 
@@ -263,6 +266,7 @@ mod tests {
             SourceKind::decl(&config),
             SourceState::decl(&config),
             DestinationState::decl(&config),
+            Place::decl(&config),
             Overview::decl(&config),
             Act::decl(&config),
         ]
@@ -270,7 +274,7 @@ mod tests {
         .chain(modules::crowdsec::types(&config))
         .chain(modules::crowdsec::health::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\
-                        // UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages\n"
+                        // UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages\n"
             .to_owned();
         for decl in types {
             text.push_str(&format!("\nexport {decl}\n"));

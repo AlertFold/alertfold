@@ -1,5 +1,5 @@
 // Made from the Rust types. To make it again:
-// UPDATE_TYPES=1 cargo test -p alertfold-server types_of_the_pages
+// UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages
 
 export type Nature = "outage" | "degradation" | "security" | "vulnerability" | "update" | "task";
 
@@ -85,7 +85,17 @@ export type DestinationState = { name: string, waiting: number, error: string | 
  */
 links: Links | null, };
 
-export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, };
+export type Place = { 
+/**
+ * What people call it, such as "Lisbon".
+ */
+name: string, latitude: number, longitude: number, servers: Array<string>, };
+
+export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, 
+/**
+ * Where the servers are, as in the configuration.
+ */
+places: Array<Place>, };
 
 export type Act = { "action": "acknowledge" } | { "action": "release" } | { "action": "silence", 
 /**

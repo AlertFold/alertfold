@@ -123,6 +123,11 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         [[destinations]]
         name = "ops"
         telegram = {{ token = {{ file = '{bot}' }}, chat_id = -5, api_url = "{api}" }}
+        [[places]]
+        name = "Lisbon"
+        latitude = 38.72
+        longitude = -9.14
+        servers = ["edge-1"]
         {more}
         "#,
         events = file(0),
@@ -445,6 +450,10 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     assert_eq!(history["spans"].as_array().unwrap().len(), 1);
     let overview = running.read("overview").await;
     assert_eq!(overview["sources"][2]["kind"], "crowdsec");
+    assert_eq!(
+        overview["places"],
+        json!([{"name": "Lisbon", "latitude": 38.72, "longitude": -9.14, "servers": ["edge-1"]}])
+    );
 }
 
 #[tokio::test]
@@ -630,10 +639,12 @@ async fn a_token_only_does_what_it_may() {
 
 #[tokio::test]
 async fn github_signs_instead_of_sending_a_token() {
-    // Cargo sets it for the tests.
-    let source = "[[sources]]\nname = \"code\"\nkind = \"github\"\n\
-                  token = { env = \"CARGO_PKG_NAME\" }";
-    let running = start_with("github", 200, source).await;
+    let token = TempFile::new("github-code", "alertfold-server");
+    let source = format!(
+        "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
+        token.0.display()
+    );
+    let running = start_with("github", 200, &source).await;
     let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
     let send = async |signature: &str, body: String| {
         let request = reqwest::Client::new()

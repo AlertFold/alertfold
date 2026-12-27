@@ -1,6 +1,6 @@
 # alertfold-sdk
 
-Event types and a small client for sending alerts to [Alertfold](../../README.md).
+Event types and a small client for sending alerts to [Alertfold](https://github.com/AlertFold/alertfold).
 
 ```rust,no_run
 use alertfold_sdk::{Client, Details, Event, Nature, Severity};

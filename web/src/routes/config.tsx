@@ -41,7 +41,7 @@ function ConfigArea(props: { page: 'destinations' | 'sources'; children: (data: 
             Sources
           </Link>
           <a href="/playground" className={tab(false).className}>
-            Messages
+            Playground
           </a>
         </>
       }

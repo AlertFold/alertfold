@@ -25,6 +25,20 @@ pub struct Settings<S = Secret> {
     pub destinations: Vec<Destination<S>>,
     /// Without any, every incident goes to every destination.
     pub routes: Vec<Route>,
+    /// Only to draw them in the map.
+    pub places: Vec<Place>,
+}
+
+/// Where some servers are.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// What people call it, such as "Lisbon".
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub servers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +141,7 @@ pub struct Destination<S = Secret> {
     pub webhook: Option<WebhookConfig<S>>,
     pub email: Option<EmailConfig<S>>,
     pub ntfy: Option<NtfyConfig<S>>,
+    pub discord: Option<DiscordConfig<S>>,
     /// Without it, each alert has a message of its own.
     pub grouping: Option<GroupingConfig>,
 }
@@ -191,6 +206,19 @@ pub struct NtfyConfig<S = Secret> {
     /// for each change.
     #[serde(default = "yes")]
     pub updates: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordConfig<S = Secret> {
+    /// Whoever has it can write in the channel.
+    pub webhook_url: S,
+    /// Threads that already exist, by nature. In a forum they are created.
+    #[serde(default)]
+    pub threads: BTreeMap<Nature, u64>,
+    /// Anything less severe arrives without a sound.
+    #[serde(default = "default_sound_from")]
+    pub sound_from: Severity,
 }
 
 /// Exactly one of `smtp` or `resend` has to be set.
@@ -527,11 +555,12 @@ impl<S> Settings<S> {
                 destination.webhook.is_some(),
                 destination.email.is_some(),
                 destination.ntfy.is_some(),
+                destination.discord.is_some(),
             ];
             if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
-                    "destination {:?} needs exactly one of `telegram`, `ntfy`, `email` or \
-                     `webhook`",
+                    "destination {:?} needs exactly one of `telegram`, `discord`, `ntfy`, \
+                     `email` or `webhook`",
                     destination.name
                 ));
             }
@@ -576,6 +605,24 @@ impl<S> Settings<S> {
             known("source", &sources, route.sources.iter().flatten())?;
             known("destination", &destinations, &route.destinations)?;
         }
+        let mut servers = Vec::new();
+        for place in &self.places {
+            let problem = if !(-90.0..=90.0).contains(&place.latitude) {
+                "`latitude` goes from -90 to 90"
+            } else if !(-180.0..=180.0).contains(&place.longitude) {
+                "`longitude` goes from -180 to 180"
+            } else if place.servers.is_empty() {
+                "`servers` needs one at least"
+            } else {
+                servers.extend(&place.servers);
+                continue;
+            };
+            return Err(format!("place {:?}: {problem}", place.name));
+        }
+        servers.sort();
+        if let Some(twice) = servers.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(format!("server {:?} is in `places` twice", twice[0]));
+        }
         Ok(())
     }
 
@@ -613,10 +660,19 @@ impl<S> Settings<S> {
                 }),
                 None => None,
             };
+            let discord = match destination.discord {
+                Some(discord) => Some(DiscordConfig {
+                    webhook_url: read(discord.webhook_url)?,
+                    threads: discord.threads,
+                    sound_from: discord.sound_from,
+                }),
+                None => None,
+            };
             destinations.push(Destination {
                 name: destination.name,
                 email,
                 ntfy,
+                discord,
                 telegram,
                 webhook,
                 grouping: destination.grouping,
@@ -628,6 +684,7 @@ impl<S> Settings<S> {
             sources,
             destinations,
             routes: self.routes,
+            places: self.places,
         })
     }
 }

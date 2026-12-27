@@ -4,4 +4,4 @@ target
 alertfold.toml
 .env
 web/node_modules
-web/dist
+crates/alertfold-server/pages
