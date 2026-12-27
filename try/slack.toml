@@ -1,0 +1,23 @@
+# Alerts in a channel of Slack, to try it: CONTRIBUTING.md says how.
+listen = "127.0.0.1:8080"
+database = "try-slack.db"
+
+[web]
+url = "http://127.0.0.1:8080"
+# Only this computer can open it.
+no_password = true
+
+[[sources]]
+name = "try"
+kind = "events"
+token = { env = "ALERTFOLD_EVENTS_SECRET" }
+
+[[destinations]]
+name = "slack"
+[destinations.slack]
+token = { env = "SLACK_BOT_AUTH_TOKEN" }
+# Its name or its number. The app has to be in it.
+channel = "#alerts"
+
+[destinations.grouping]
+update_seconds = 2

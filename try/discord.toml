@@ -1,0 +1,21 @@
+# Alerts in a channel or a forum of Discord, to try it: CONTRIBUTING.md says how.
+listen = "127.0.0.1:8080"
+database = "try-discord.db"
+
+[web]
+url = "http://127.0.0.1:8080"
+# Only this computer can open it.
+no_password = true
+
+[[sources]]
+name = "try"
+kind = "events"
+token = { env = "ALERTFOLD_EVENTS_SECRET" }
+
+[[destinations]]
+name = "discord"
+[destinations.discord]
+webhook_url = { env = "DISCORD_WEBHOOK" }
+
+[destinations.grouping]
+update_seconds = 2
