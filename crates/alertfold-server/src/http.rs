@@ -47,16 +47,24 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// For every kind of source: the token says which one it is.
+/// For every kind of source: the token says which one it is, or the signature.
 async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
-    let token = authorization(&headers, "Bearer");
-    let Some(source) = token.and_then(|token| app.source(token)) else {
-        return (StatusCode::UNAUTHORIZED, "unknown token").into_response();
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let token = authorization(&headers, "Bearer").and_then(|token| app.source(token));
+    let signature = text("x-hub-signature-256");
+    let max = match (token, signature) {
+        (Some(_), _) => MAX_EVENTS,
+        // It has to be read to know who it is from.
+        (None, Some(_)) => MAX_BODY,
+        (None, None) => return (StatusCode::UNAUTHORIZED, "unknown token").into_response(),
     };
-    let Ok(body) = body::to_bytes(body, MAX_EVENTS).await else {
+    let Ok(body) = body::to_bytes(body, max).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response();
     };
-    let events = match sources::parse(source, &body) {
+    let Some(source) = token.or_else(|| app.signer(signature?, &body)) else {
+        return (StatusCode::UNAUTHORIZED, "unknown signature").into_response();
+    };
+    let events = match sources::parse(source, text("x-github-event"), &body) {
         Ok(events) => events,
         Err(error) => {
             warn!(source = source.name, %error, "refused");

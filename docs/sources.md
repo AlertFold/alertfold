@@ -2,12 +2,12 @@
 
 Each source has a token of its own, sent as `Authorization: Bearer ...`. They
 all post to `/api/v1/events`: the token says which source it is, and `kind`
-says how to read what it sends.
+says how to read what it sends. GitHub is different: it signs with the token.
 
 | Answer | Meaning |
 |---|---|
 | 202 | Kept. It will reach its destinations |
-| 401 | No source has that token |
+| 401 | No source has that token, or signed it |
 | 403 | The source may not send that nature |
 | 413 | Over 16 MB |
 | 422 | It cannot be read; the body says why |
@@ -269,6 +269,32 @@ open.
 
 Beszel only sends text, so this reads the titles of its version 0.21. One that it
 does not know arrives as a notice.
+
+## GitHub (`kind = "github"`)
+
+In a repository, in Settings → Webhooks, add one:
+
+- **Payload URL:** `https://alerts.example.com/api/v1/events`. GitHub has to be
+  able to reach it from the internet.
+- **Content type:** `application/json`.
+- **Secret:** the token of the source. GitHub signs with it what it sends, so
+  several webhooks can share a source.
+- **Events:** choose "Let me select individual events" and the ones of the table.
+  The others are taken and ignored.
+
+| Event | Nature | Severity |
+|---|---|---|
+| Dependabot alerts | `vulnerability` | `critical`, `warning` if it is high, `info` for the rest |
+| Code scanning alerts | `vulnerability` | The same. If the rule is not about security, `warning` for an error and `info` for the rest |
+| Secret scanning alerts | `security` | `critical`. It says what kind of secret, never which one |
+| Workflow runs | `task` | `warning` |
+
+They end when GitHub says that they are fixed or closed, and a workflow when it
+works again. Workflows and code scanning only count in the default branch: those
+of a pull request are already told there.
+
+GitHub does not try again if Alertfold does not answer. What was lost can be sent
+again from "Recent deliveries", in the settings of the webhook.
 
 # Receiving Alertfold's webhook
 
