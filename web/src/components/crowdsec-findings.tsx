@@ -19,7 +19,7 @@ export function Findings({ findings }: { findings: Finding[] }) {
         findings.length > FEW && (
           <button
             type="button"
-            className="cursor-pointer rounded text-sm text-muted-foreground underline-offset-4 hover:underline"
+            className="cursor-pointer rounded underline underline-offset-4"
             onClick={() => setAll(!all)}
           >
             {all ? 'Show fewer' : `Show all ${findings.length}`}
@@ -77,7 +77,7 @@ function Row({ finding }: { finding: Finding }) {
 
 function Item(props: { title: string; what: string; children: ReactNode }) {
   return (
-    <li className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
+    <li className="flex flex-wrap items-center gap-x-6 gap-y-2 py-3">
       <div className="min-w-0 flex-1 basis-80">
         <p className="font-medium wrap-anywhere">{props.title}</p>
         <p className="text-muted-foreground wrap-anywhere">{props.what}</p>

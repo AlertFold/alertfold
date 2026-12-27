@@ -16,7 +16,7 @@ const DOTS = Object.entries(world.dots) as [string, [number, number]][]
 
 /** The more attacks, the redder. The root lets the small ones be seen. */
 const shade = (count: number, most: number) =>
-  `color-mix(in oklab, var(--critical) ${Math.round(25 + 75 * Math.sqrt(count / most))}%, var(--card))`
+  `color-mix(in oklab, var(--critical) ${Math.round(25 + 75 * Math.sqrt(count / most))}%, var(--land))`
 
 /** Where the attacks come from, and where the servers are. Lists beside it say the same. */
 export function WorldMap({ shares, selected }: { shares: Share[]; selected?: string }) {
@@ -57,7 +57,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
   return (
     <div>
       <div className="relative" aria-hidden>
-        <svg viewBox={`0 0 ${world.width} ${world.height}`} className="w-full fill-muted stroke-card stroke-[0.5]">
+        <svg viewBox={`0 0 ${world.width} ${world.height}`} className="w-full fill-(--land) stroke-background stroke-[0.5]">
           <path d={world.rest} />
           {SHAPES.map(([code, d]) => (
             <path key={code} d={d} {...mark(code)} />
@@ -92,7 +92,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
         </svg>
         {over && (
           <p
-            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.6rem)] rounded-md bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
+            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.6rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
             style={{ left: over.x, top: over.y }}
           >
             <span className="font-medium"><Country code={over.code} /></span>{' '}
@@ -102,7 +102,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
         {pointed && <PinName pin={pointed} />}
       </div>
       {places.length > 0 && (
-        <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 px-4 pb-3 text-sm">
+        <div className="flex flex-wrap items-baseline gap-x-6 narrow gap-y-1 pt-3">
           <p id="places" className="text-muted-foreground">
             Your servers
           </p>
@@ -140,7 +140,7 @@ function PinName({ pin: { x, y, places } }: { pin: Pin }) {
   const count = places.reduce((sum, { servers }) => sum + servers.length, 0)
   return (
     <p
-      className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-md bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
+      className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
       style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
     >
       <span className="font-medium">{listed(places.map(({ name }) => name))}</span>, {many(count, 'server')}

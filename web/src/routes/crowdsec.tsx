@@ -3,11 +3,10 @@ import { getRouteApi, Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Area, Panel, tab } from '@/components/area'
+import { Area, Empty, Panel, tab } from '@/components/area'
 import { Country } from '@/components/country'
 import { AddressSummary, Attackers, Attacks, OutcomeLegend, overTime, Ranking } from '@/components/crowdsec'
 import { Findings } from '@/components/crowdsec-findings'
-import { Mark } from '@/components/severity'
 import { WorldMap } from '@/components/world-map'
 import { failing } from '@/lib/health'
 import { Range } from '@/components/range'
@@ -81,7 +80,7 @@ function CrowdsecArea(props: {
                 to="."
                 search={(before) => ({ ...before, [name]: undefined })}
                 title="Remove this filter"
-                className="flex items-center gap-1.5 rounded-md bg-foreground py-1 pr-2 pl-2.5 text-background"
+                className="flex items-center gap-1.5 rounded-sm bg-foreground py-1 pr-2 pl-2.5 text-background"
               >
                 <span className="opacity-75">{ATTACK_FILTERS[name]}</span>
                 <span className="truncate font-medium">
@@ -121,10 +120,6 @@ function CrowdsecArea(props: {
   )
 }
 
-export const Empty = ({ children }: { children: ReactNode }) => (
-  <p className="rounded-lg border bg-card px-4 py-10 text-center text-muted-foreground">{children}</p>
-)
-
 const nobody = (days: number, filter: AttackFilter) =>
   `No attacks in the last ${lastDays(days)}${Object.keys(filter).length ? ' with these filters' : ''}.`
 
@@ -143,7 +138,7 @@ export function CrowdsecOverview() {
                 ? 'No attacks'
                 : `${many(total, 'attack')} from ${many(data.addresses, 'address', 'addresses')}`}
             </p>
-            <p className="mt-1 mb-5 text-muted-foreground">
+            <p className="mt-2 mb-8 text-muted-foreground">
               {data.blocked_now > 0 ? (
                 <Link
                   to="/crowdsec/addresses"
@@ -163,7 +158,7 @@ export function CrowdsecOverview() {
             {total === 0 ? (
               <Empty>{nobody(days, filter)}</Empty>
             ) : (
-              <div className="grid gap-6">
+              <div className="grid gap-14">
                 <Panel
                   title="Attacks over time"
                   more={<OutcomeLegend counts={data.counts} selected={filter.outcome} />}
@@ -179,7 +174,7 @@ export function CrowdsecOverview() {
                   empty="Not known."
                   beside={<WorldMap shares={data.countries} selected={filter.country} />}
                 />
-                <div className="grid items-start gap-6 md:grid-cols-2 xl:grid-cols-3">
+                <div className="grid items-start gap-x-12 gap-y-14 md:grid-cols-2 xl:grid-cols-3">
                   {ranking('How', 'rule', data.rules)}
                   {ranking('What they go for', 'target', data.targets)}
                   {ranking('Networks', 'network', data.networks)}
@@ -209,11 +204,10 @@ function NotWorking() {
   const wrong = failing(data)
   if (wrong.length === 0) return null
   return (
-    <p className="mb-5 flex flex-wrap items-baseline gap-x-2 rounded-lg border border-warning bg-warning/15 px-4 py-2.5">
-      <Mark severity="warning" />
+    <p className="mb-8 bg-(--paper-warning) px-4 py-2.5 text-(--on-warning)">
       {wrong[0].title}
-      {wrong.length > 1 && `, and ${wrong.length - 1} more`}.
-      <Link to="/crowdsec/health" className="underline underline-offset-4">
+      {wrong.length > 1 && `, and ${wrong.length - 1} more`}.{' '}
+      <Link to="/crowdsec/health" className="font-medium underline underline-offset-4">
         See what to do
       </Link>
     </p>
@@ -222,7 +216,7 @@ function NotWorking() {
 
 function More({ to, children }: { to: '/crowdsec/attacks' | '/crowdsec/addresses'; children: ReactNode }) {
   return (
-    <Link to={to} search={(before) => before} className="text-sm underline underline-offset-4">
+    <Link to={to} search={(before) => before} className="underline underline-offset-4">
       {children}
     </Link>
   )
@@ -236,7 +230,7 @@ function Listed(props: { shown: number; total: number; what: string; children: R
           ? `The ${props.what} ${props.shown} of ${props.total.toLocaleString()}. Filter to see others.`
           : `${props.total.toLocaleString()} in all`}
       </p>
-      <div className="rounded-lg border bg-card">{props.children}</div>
+      {props.children}
     </>
   )
 }
@@ -269,7 +263,7 @@ export function CrowdsecAddresses() {
     <CrowdsecArea page="/crowdsec/addresses">
       {(data, days, filter) => (
         <>
-          <ul aria-label="Which ones" className="mb-4 inline-flex rounded-md border bg-card p-0.5">
+          <ul aria-label="Which ones" className="narrow mb-4 -ml-2.5 flex">
             {([undefined, true] as const).map((which) => (
               <li key={String(which)}>
                 <Link
@@ -278,8 +272,8 @@ export function CrowdsecAddresses() {
                   aria-current={which === blocked || undefined}
                   activeProps={{ 'aria-current': which === blocked || undefined }}
                   className={cn(
-                    'block rounded-sm px-3 py-1',
-                    which === blocked ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground',
+                    'block rounded-sm px-2.5 py-1',
+                    which === blocked ? 'bg-foreground font-medium text-background' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
                   {which ? `Blocked now (${data.blocked_now.toLocaleString()})` : `Attacked in ${lastDays(days)}`}

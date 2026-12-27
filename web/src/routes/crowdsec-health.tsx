@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { cn } from 'cn'
 import { Check, ChevronRight, Clock, Info } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Area, Panel } from '@/components/area'
+import { Area, Empty, Panel } from '@/components/area'
 import { Mark } from '@/components/severity'
 import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,15 +12,15 @@ import { adviceOf, originName } from '@/lib/health'
 import { many } from '@/lib/text'
 import { ago, duration, exact, slotOf, slots } from '@/lib/time'
 import type { EngineHealth, Reading } from '@/lib/types'
-import { crowdsecTabs, Empty } from './crowdsec'
+import { crowdsecTabs } from './crowdsec'
 
 const LINES = [
   { key: 'understood', title: 'Understood', fill: 'bg-info' },
   { key: 'other', title: 'Not understood', fill: 'bg-faint' },
 ] as const
 
-const HEAD = 'h-8 font-normal text-muted-foreground first:pl-4 last:pr-4'
-const CELL = 'first:pl-4 last:pr-4'
+const HEAD = 'h-8 font-normal text-muted-foreground first:pl-0 last:pr-0'
+const CELL = 'first:pl-0 last:pr-0'
 const RIGHT = 'text-right'
 
 export function CrowdsecHealth() {
@@ -64,16 +64,16 @@ function Engine({ engine, several }: { engine: EngineHealth; several: boolean })
           many(bad, 'thing does not work', 'things do not work')
         )}
       </p>
-      <p className="mt-1 mb-5 text-muted-foreground">
+      <p className="mt-2 mb-8 text-muted-foreground">
         {reading?.version && `Version ${reading.version.split('-')[0]}`}
         {reading?.started_at && `, running for ${duration(Date.parse(checked_at) - Date.parse(reading.started_at))}`}
         {reading && '. '}Checked {ago(checked_at)}.
       </p>
-      <div className="grid gap-6">
+      <div className="grid gap-10">
         {found.length > 0 && (
-          <ul className="divide-y rounded-lg border bg-card">
+          <ul className="divide-y">
             {found.map(({ bad, title, what }) => (
-              <li key={title} className="flex gap-3 px-4 py-3">
+              <li key={title} className="flex gap-3 py-3">
                 <span className="grid h-6 w-4 shrink-0 place-items-center">
                   {bad ? <Mark severity="warning" /> : <Info className="size-4 text-muted-foreground" aria-hidden />}
                 </span>
@@ -87,14 +87,14 @@ function Engine({ engine, several }: { engine: EngineHealth; several: boolean })
         )}
         {reading && old && <p className="text-muted-foreground">This is what it said the last time it answered.</p>}
         {reading && (
-          <div className={cn('grid gap-6', old && 'opacity-60')}>
+          <div className={cn('grid gap-14', old && 'opacity-60')}>
             <Path reading={reading} servers={servers} />
-            <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
-              <div className="grid min-w-0 gap-6">
+            <div className="grid items-start gap-14 xl:grid-cols-[minmax(0,1fr)_24rem]">
+              <div className="grid min-w-0 gap-14">
                 <Lines history={engine.history} to={Date.parse(checked_at)} />
                 <Rules reading={reading} />
               </div>
-              <div className="grid min-w-0 gap-6">
+              <div className="grid min-w-0 gap-14">
                 <Servers servers={servers} />
                 <Blocks reading={reading} />
                 <Logs reading={reading} />
@@ -147,14 +147,14 @@ function Path({ reading, servers }: { reading: Reading; servers: EngineHealth['s
     ],
   ]
   return (
-    <ol className="grid grid-cols-2 rounded-lg border bg-card lg:grid-cols-5" aria-label="From the logs to the blocks">
+    <ol className="grid grid-cols-2 gap-x-6 gap-y-6 lg:grid-cols-5" aria-label="From the logs to the blocks">
       {steps.map(([title, value, about], index) => (
-        <li key={title} className="relative px-4 py-3 lg:px-6 lg:first:pl-4">
+        <li key={title} className="relative">
           {index > 0 && (
-            <ChevronRight className="absolute top-1/2 left-0 size-4 -translate-1/2 text-muted-foreground max-lg:hidden" aria-hidden />
+            <ChevronRight className="absolute top-9 -left-5 size-4 text-muted-foreground max-lg:hidden" aria-hidden />
           )}
           <p className="text-muted-foreground">{title}</p>
-          <p className="text-2xl font-semibold tracking-tight">{value}</p>
+          <p className="text-3xl font-semibold tracking-tight">{value}</p>
           <p className="text-sm text-muted-foreground">{about}</p>
         </li>
       ))}
@@ -199,9 +199,9 @@ function Servers({ servers }: { servers: EngineHealth['servers'] }) {
   return (
     <Panel title="Who blocks">
       {servers.length === 0 && <None>No server asks what to block.</None>}
-      <ul className="divide-y border-t">
+      <ul className="divide-y">
         {servers.map(({ name, asked_at, silent }) => (
-          <li key={name} className="flex items-center gap-3 px-4 py-2.5">
+          <li key={name} className="flex items-center gap-3 py-2">
             <span className="grid w-4 place-items-center">
               {silent && <Mark severity="warning" />}
               {!silent && asked_at && <Check className="size-4 text-good-text" aria-hidden />}
@@ -262,7 +262,7 @@ function Logs({ reading }: { reading: Reading }) {
   return (
     <Panel title="What it reads">
       {reading.logs.length === 0 && <None>It has not read any log.</None>}
-      <ul className="grid gap-3 px-4 pb-4">
+      <ul className="grid gap-3">
         {reading.logs.map(({ name, read, understood }) => (
           <li key={name}>
             <p className="flex justify-between gap-3">
@@ -278,7 +278,7 @@ function Logs({ reading }: { reading: Reading }) {
         ))}
       </ul>
       {reading.ignored > 0 && (
-        <p className="border-t px-4 py-2.5 text-sm text-muted-foreground">
+        <p className="pt-3 text-sm text-muted-foreground">
           {many(reading.ignored, 'line was', 'lines were')} from addresses that are allowed.
         </p>
       )}
@@ -290,7 +290,7 @@ function Blocks({ reading }: { reading: Reading }) {
   return (
     <Panel title="Why it blocks">
       {reading.blocks.length === 0 && <None>Nothing is blocked now.</None>}
-      <dl className="grid gap-1.5 px-4 pb-4">
+      <dl className="grid gap-1.5">
         {reading.blocks.map(({ origin, count }) => (
           <div key={origin} className="flex justify-between gap-4">
             <dt className="truncate" title={origin}>
@@ -305,5 +305,5 @@ function Blocks({ reading }: { reading: Reading }) {
 }
 
 const None = ({ children }: { children: ReactNode }) => (
-  <p className="px-4 pb-4 text-muted-foreground">{children}</p>
+  <p className="text-muted-foreground">{children}</p>
 )
