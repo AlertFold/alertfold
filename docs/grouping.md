@@ -72,11 +72,15 @@ back. Its message says so, instead of listing it again:
 > 🟠 **Shop is slow**\
 > 🔁 3rd time in 20m
 
-The first three times, you are notified. From then on Alertfold only updates the message,
-until the alert has been calm for 30 minutes. You are still notified if:
+The first three times, you are notified. While other alerts of the same message are open,
+the first two follow `tell_from`, like any other alert that joins. The third always
+notifies you, whatever `tell_from` says, so that you know that it keeps coming back.
+
+From then on Alertfold only updates the message, until the alert has been calm for 30
+minutes. You are still notified if:
 
 - it stays open for 30 minutes and nobody has acknowledged it
-- it becomes more severe than any time before
+- it becomes more severe than you have been notified of
 - it opened while it was silenced, and the silence expires
 
 Where messages can't be edited, such as in email, Alertfold sends nothing while the alert

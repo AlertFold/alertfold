@@ -31,8 +31,24 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX incidents_key ON incidents (source, key, id);
      -- The most severe that was told with a sound, of all the times in a row.
      ALTER TABLE deliveries ADD COLUMN heard TEXT;
-     -- When to tell what was left for later, if it is still so.
-     ALTER TABLE deliveries ADD COLUMN tell_at INTEGER;",
+     -- Whether it was told, with a sound, that it keeps coming back.
+     ALTER TABLE deliveries ADD COLUMN knows INTEGER NOT NULL DEFAULT 0;
+     -- When to tell what was left for later.
+     ALTER TABLE deliveries ADD COLUMN tell_at INTEGER;
+     -- A delivery and when to tell what was left for later, if it still has to be:
+     -- not of one that is silenced, or that came back since. What decides what to
+     -- send, and when, reads them from here.
+     CREATE VIEW known_deliveries AS
+     SELECT d.*, CASE WHEN d.tell_at IS NOT NULL
+         AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
+         AND NOT EXISTS (
+             SELECT 1 FROM incidents n
+             WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
+               AND (n.status = 'open' OR n.status = 'resolved' AND EXISTS (
+                   SELECT 1 FROM deliveries o
+                   WHERE o.incident_id = n.id AND o.destination = d.destination)))
+         THEN d.tell_at END AS late_at
+     FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

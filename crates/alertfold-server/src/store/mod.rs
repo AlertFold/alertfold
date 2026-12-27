@@ -71,8 +71,11 @@ pub struct Pending {
     pub told: Option<(Status, Severity)>,
     pub refs: Vec<String>,
     /// The most severe that the destination was told with a sound, of all the times in
-    /// a row. One that has it before it was told comes back without a sound.
+    /// a row.
     pub heard: Option<Severity>,
+    /// It was told, with a sound, that it keeps coming back. One that has this before
+    /// it is told comes back without a sound.
+    pub knows: bool,
     /// When to tell what was left for later.
     pub tell_at: Option<Timestamp>,
     /// It is time to.
