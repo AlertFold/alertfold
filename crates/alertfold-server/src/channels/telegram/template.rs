@@ -63,6 +63,22 @@ struct Variables<'a> {
     quiet: Option<String>,
 }
 
+impl<'a> Variables<'a> {
+    fn new(incident: &'a Incident) -> Self {
+        Self {
+            icon: icon(incident),
+            duration: incident.duration(),
+            quiet: incident.quiet(),
+            incident,
+        }
+    }
+}
+
+/// What each variable is worth for this alert.
+pub fn values(incident: &Incident) -> serde_json::Value {
+    serde_json::to_value(Variables::new(incident)).unwrap_or_default()
+}
+
 pub const VARIABLES: [&str; 19] = [
     "acknowledged_by",
     "count",
@@ -135,12 +151,7 @@ impl Template {
         if short.links.iter().map(length).sum::<usize>() > MAX_LINKS {
             short.links.clear();
         }
-        let variables = Variables {
-            icon: icon(incident),
-            duration: incident.duration(),
-            quiet: incident.quiet(),
-            incident: &short,
-        };
+        let variables = Variables::new(&short);
         let text = self
             .environment
             .get_template(NAME)
@@ -395,13 +406,7 @@ mod tests {
 
     #[test]
     fn the_list_of_variables_is_complete() {
-        let variables = Variables {
-            incident: &incident(),
-            icon: "",
-            duration: None,
-            quiet: None,
-        };
-        let json = serde_json::to_value(variables).unwrap();
+        let json = values(&incident());
         let names: BTreeSet<_> = json
             .as_object()
             .unwrap()

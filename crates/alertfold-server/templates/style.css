@@ -77,7 +77,6 @@ button:hover:enabled { border-color: var(--soft); }
 .bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0 2rem; }
 .bench section { min-width: 0; }
 textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-monospace, monospace; }
-.variables { color: var(--soft); font-size: .8rem; }
 .message, #config {
   margin: 0 0 .75rem;
   padding: .75rem 1rem;
@@ -96,6 +95,59 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 .problem:empty { display: none; }
 #config { font: .85rem/1.5 ui-monospace, monospace; }
 .only { display: block; margin: .5rem 0; }
+
+/* The playground: the template next to its message, and the values below. */
+.bench-page > :is(header, main) { max-width: 78rem; }
+input:not([type=checkbox]) {
+  width: 100%;
+  min-width: 0;
+  padding: .45rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+input:disabled { opacity: .5; }
+.title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.2rem; margin: 1.5rem 0 .6rem; }
+.title h2 { margin: 0; }
+.modes { display: flex; }
+.modes button { padding: .25rem .7rem; font-size: .85rem; }
+.modes button:first-child { border-radius: 8px 0 0 8px; }
+.modes button:last-child { margin-left: -1px; border-radius: 0 8px 8px 0; }
+:is(.modes, .tools) button[aria-pressed=true] { border-color: var(--text); background: var(--text); color: var(--back); opacity: 1; }
+.tools { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .5rem; }
+.tools :is(button, select) { width: auto; min-width: 2.2rem; padding: .25rem .55rem; font-size: .85rem; }
+.tools select { max-width: 6.5rem; }
+.address { display: flex; gap: .3rem; margin-bottom: .5rem; }
+.address button { flex: none; }
+.box { min-height: 14rem; line-height: 1.8; cursor: text; }
+.box:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.box .tag-a { color: var(--info); text-decoration: underline; }
+:is(.box, .message) :is(code, pre) { margin: 0; border-radius: 4px; background: var(--back); font: .9em ui-monospace, monospace; }
+.box .tag-span { background: var(--line); }
+.chip {
+  padding: .1rem .45rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--info) 14%, var(--card));
+  color: var(--info);
+  font-family: ui-monospace, monospace;
+  font-size: .8rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.chip.block, .chip.note { background: none; border: 1px dashed var(--line); color: var(--soft); font-size: .75rem; font-weight: 400; font-style: normal; }
+.chip.entity { padding: 0; background: none; color: inherit; font: inherit; }
+.values { display: grid; gap: .5rem 1rem; margin-top: .75rem; }
+.values > div { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); align-items: start; gap: .5rem; }
+.values .chip { justify-self: start; margin-top: .4rem; }
+.values textarea { font: inherit; }
+.values output { padding-top: .35rem; overflow-wrap: anywhere; }
+.values output.none { color: var(--soft); }
+#values h3 { margin: 1.25rem 0 0; color: var(--soft); font-size: .85rem; font-weight: 400; }
+.made { grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); }
+.made > div { grid-template-columns: auto minmax(0, 1fr); }
 
 /* The page of alerts: the filters on the left, the alerts on the right. */
 .board > :is(header, main) { max-width: 78rem; }

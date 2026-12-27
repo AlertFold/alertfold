@@ -9,6 +9,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
+node --test crates/alertfold-server/tests/js/   # the template editor, without packages
 ```
 
 - `crates/alertfold-sdk` (Apache-2.0) is the event format and the client. It

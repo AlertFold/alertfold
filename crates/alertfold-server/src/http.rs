@@ -29,6 +29,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/style.css", get(web::style))
         .route("/index.js", get(web::script))
         .route("/playground.js", get(playground::script))
+        .route("/editor.js", get(playground::editor))
+        .route("/markup.js", get(playground::markup))
         .route("/healthz", get(healthz))
         .route("/healthz/deliveries", get(deliveries))
         .route("/api/v1/events", post(events))

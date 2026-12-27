@@ -2,11 +2,12 @@
 //! the configuration by hand.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, PoisonError},
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::{Link, Nature, Severity};
+use alertfold_sdk::{Details, Event, Link, Nature, Severity};
 use askama::Template;
 use axum::{
     Json,
@@ -20,8 +21,8 @@ use tracing::{error, info};
 
 use crate::{
     app::App,
-    channels::Channel,
-    incident::{Incident, Status},
+    channels::{Channel, telegram::template},
+    incident::{Incident, Silence, Status},
     store::{Filter, StoreError},
     web,
 };
@@ -31,7 +32,7 @@ const MAX_REAL: u32 = 20;
 /// Whoever sees the page can press the button.
 const BETWEEN_TESTS: Duration = Duration::from_secs(2);
 
-/// Its script is the only one there is, and only talks to Alertfold.
+/// Its scripts are Alertfold's own, and only talk to it.
 const POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
                       connect-src 'self'; form-action 'none'; base-uri 'none'; \
                       frame-ancestors 'none'";
@@ -42,7 +43,6 @@ struct Page<'a> {
     destinations: Vec<&'a str>,
     natures: Vec<(&'static str, &'static str)>,
     real: Vec<Incident>,
-    variables: &'static [&'static str],
 }
 
 pub async fn index(State(app): State<Arc<App>>) -> Response {
@@ -66,9 +66,21 @@ pub async fn index(State(app): State<Arc<App>>) -> Response {
 }
 
 pub async fn script() -> impl IntoResponse {
+    javascript(include_str!("../templates/playground.js"))
+}
+
+pub async fn editor() -> impl IntoResponse {
+    javascript(include_str!("../templates/editor.js"))
+}
+
+pub async fn markup() -> impl IntoResponse {
+    javascript(include_str!("../templates/markup.js"))
+}
+
+fn javascript(code: &'static str) -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../templates/playground.js"),
+        code,
     )
 }
 
@@ -90,7 +102,6 @@ async fn page(app: &App) -> Result<Page<'_>, StoreError> {
             .map(|&nature| (nature.as_str(), web::title(nature)))
             .collect(),
         real,
-        variables: &crate::channels::telegram::template::VARIABLES,
     })
 }
 
@@ -104,6 +115,103 @@ pub struct Try {
     status: Status,
     /// Without it, the one of the configuration.
     template: Option<String>,
+    #[serde(default)]
+    values: Values,
+}
+
+/// What somebody wrote over the values of the alert. The rest stay as they are.
+/// Empty is as if the alert did not have it.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Values {
+    title: Option<String>,
+    summary: Option<String>,
+    service: Option<String>,
+    source: Option<String>,
+    labels: Option<BTreeMap<String, String>>,
+    links: Option<Vec<Link>>,
+    count: Option<i64>,
+    // Text, to be able to say which one is wrong.
+    first_seen: Option<String>,
+    last_seen: Option<String>,
+    resolved_at: Option<String>,
+    acknowledged_by: Option<String>,
+    silenced_by: Option<String>,
+    silenced_until: Option<String>,
+}
+
+impl Values {
+    fn write(self, incident: &mut Incident) -> Result<(), String> {
+        // With the limits of a real one, but only for what is written here.
+        let mut details = Details::new("x", incident.nature, incident.severity, "x");
+        if let Some(title) = self.title {
+            details.title.clone_from(&title);
+            incident.title = title;
+        }
+        if let Some(summary) = self.summary {
+            details.summary.clone_from(&summary);
+            incident.summary = summary;
+        }
+        if let Some(service) = self.service {
+            details.service = Some(service.clone());
+            incident.service = some(service);
+        }
+        if let Some(labels) = self.labels {
+            details.labels.clone_from(&labels);
+            incident.labels = labels;
+        }
+        if let Some(links) = self.links {
+            details.links.clone_from(&links);
+            incident.links = links;
+        }
+        Event::Notice(details)
+            .validate()
+            .map_err(|error| error.to_string())?;
+
+        if let Some(source) = self.source {
+            incident.source = source;
+        }
+        if let Some(count) = self.count {
+            incident.count = count;
+        }
+        if let Some(text) = self.first_seen {
+            incident.first_seen = time("first_seen", &text)?;
+        }
+        if let Some(text) = self.last_seen {
+            incident.last_seen = time("last_seen", &text)?;
+        }
+        if incident.status == Status::Resolved {
+            incident.resolved_at = Some(match self.resolved_at {
+                Some(text) => time("resolved_at", &text)?,
+                None => incident.resolved_at.unwrap_or(incident.last_seen),
+            });
+        }
+        if let Some(who) = self.acknowledged_by {
+            incident.acknowledged_by = some(who);
+        }
+        if let Some(by) = self.silenced_by {
+            incident.silenced = some(by).map(|by| Silence {
+                by,
+                until: incident.silenced.take().and_then(|before| before.until),
+            });
+        }
+        if let (Some(text), Some(silence)) = (self.silenced_until, &mut incident.silenced) {
+            silence.until = some(text)
+                .map(|text| time("silenced.until", &text))
+                .transpose()?;
+        }
+        Ok(())
+    }
+}
+
+fn some(text: String) -> Option<String> {
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn time(name: &str, text: &str) -> Result<Timestamp, String> {
+    text.trim()
+        .parse()
+        .map_err(|_| format!("{name} is not a time such as 2030-01-31T08:30:00Z"))
 }
 
 #[derive(Serialize)]
@@ -116,14 +224,16 @@ struct Preview {
     /// What to write in the configuration.
     config: Option<String>,
     nature: Nature,
+    /// What each variable is worth.
+    values: serde_json::Value,
 }
 
 pub async fn preview(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Json(given): Json<Try>,
+    Json(mut given): Json<Try>,
 ) -> Response {
-    let (channel, incident) = match prepare(&app, &headers, &given).await {
+    let (channel, incident) = match prepare(&app, &headers, &mut given).await {
         Ok(both) => both,
         Err(refusal) => return refusal,
     };
@@ -139,6 +249,7 @@ pub async fn preview(
         text,
         error,
         nature: incident.nature,
+        values: template::values(&incident),
     })
     .into_response()
 }
@@ -146,9 +257,9 @@ pub async fn preview(
 pub async fn send(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
-    Json(given): Json<Try>,
+    Json(mut given): Json<Try>,
 ) -> Response {
-    let (channel, incident) = match prepare(&app, &headers, &given).await {
+    let (channel, incident) = match prepare(&app, &headers, &mut given).await {
         Ok(both) => both,
         Err(refusal) => return refusal,
     };
@@ -174,7 +285,7 @@ pub async fn send(
 async fn prepare(
     app: &App,
     headers: &HeaderMap,
-    given: &Try,
+    given: &mut Try,
 ) -> Result<(Arc<dyn Channel>, Incident), Response> {
     // Another website open in the same browser cannot use this one. The JSON
     // already stops it; this is for proxies that answer to everybody.
@@ -213,9 +324,12 @@ async fn prepare(
     }
     incident.status = given.status;
     incident.resolved_at = match given.status {
-        Status::Resolved => incident.resolved_at.or(Some(incident.last_seen)),
+        Status::Resolved => incident.resolved_at,
         Status::Open | Status::Notice => None,
     };
+    std::mem::take(&mut given.values)
+        .write(&mut incident)
+        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error).into_response())?;
     Ok((Arc::clone(channel), incident))
 }
 
@@ -277,6 +391,14 @@ fn quote(template: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_variable_can_be_seen_and_added() {
+        let page = include_str!("../templates/playground.html");
+        for name in template::VARIABLES {
+            assert!(page.contains(&format!("\"{name}\"")), "{name}");
+        }
+    }
 
     #[test]
     fn what_is_copied_means_the_same() {
