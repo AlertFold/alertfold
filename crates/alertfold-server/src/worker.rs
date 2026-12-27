@@ -20,6 +20,8 @@ use crate::{
 
 const LONGEST_WAIT: Duration = Duration::from_secs(15 * 60);
 const IDLE: Duration = Duration::from_secs(60);
+/// In the middle of a delivery, which Alertfold finishes before it stops.
+const SHORT_WAIT: Duration = Duration::from_secs(3);
 
 pub struct Worker {
     pub store: Arc<dyn Store>,
@@ -210,7 +212,7 @@ impl Worker {
         // The new one says it all. One that cannot be taken away, as when it is too
         // old, has to be right at least.
         for message in &pending.refs {
-            if let Err(error) = self.channel.delete(message).await
+            if let Err(error) = self.delete(message).await
                 && error != ChannelError::Gone
             {
                 warn!(destination = self.destination, group = group.id, %error, "cannot delete a message");
@@ -221,6 +223,17 @@ impl Worker {
         }
         refs.push(sent);
         Ok(refs)
+    }
+
+    /// A new message was just sent, so the channel may ask to wait a bit.
+    async fn delete(&self, message: &str) -> Result<(), ChannelError> {
+        match self.channel.delete(message).await {
+            Err(ChannelError::Wait(wait)) if wait <= SHORT_WAIT => {
+                tokio::time::sleep(wait).await;
+                self.channel.delete(message).await
+            }
+            result => result,
+        }
     }
 }
 
@@ -310,6 +323,8 @@ mod tests {
         log: Arc<Mutex<Vec<String>>>,
         errors: Arc<Mutex<Vec<ChannelError>>>,
         cannot_delete: bool,
+        /// What it asks to wait before deleting.
+        busy: Arc<Mutex<Vec<Duration>>>,
     }
 
     impl Fake {
@@ -351,6 +366,9 @@ mod tests {
         async fn delete(&self, message: &str) -> Result<(), ChannelError> {
             if self.cannot_delete {
                 return Err(ChannelError::Failed("too old".into()));
+            }
+            if let Some(wait) = self.busy.lock().unwrap().pop() {
+                return Err(ChannelError::Wait(wait));
             }
             self.act(format!("delete {message}"))
         }
@@ -614,6 +632,19 @@ mod tests {
                 "send 3 open, news critical",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn waits_a_bit_to_delete_a_message_but_not_long() {
+        for (wait, then) in [(1, "delete m1"), (60_000, "edit m1 3 open")] {
+            let fake = Fake {
+                can_edit: true,
+                busy: Arc::new(Mutex::new(vec![Duration::from_millis(wait)])),
+                ..Fake::default()
+            };
+            let log = storm(fake, "").await;
+            assert_eq!(log[2..4], ["send 3 open, news critical", then]);
+        }
     }
 
     #[tokio::test]
