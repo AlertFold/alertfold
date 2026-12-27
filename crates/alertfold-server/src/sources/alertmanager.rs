@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
 use super::SourceError;
@@ -85,6 +85,22 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
         .into_iter()
         .find_map(label)
         .cloned();
+    // The first is what a rule says on purpose, and the last is what was asked, which
+    // may be a website if a probe did it.
+    if let Some(server) = ["server", "nodename", "hostname", "host", "node", "instance"]
+        .into_iter()
+        .find_map(label)
+    {
+        let kind = if server.contains("://") {
+            SubjectKind::Site
+        } else {
+            SubjectKind::Server
+        };
+        details = details.about(kind, server);
+    }
+    if let Some(image) = label("image") {
+        details = details.about(SubjectKind::Image, image);
+    }
     details.labels = alert.labels;
     let details = details.clamp();
     if once {

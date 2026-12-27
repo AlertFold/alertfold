@@ -6,7 +6,7 @@ use std::{
     net::IpAddr,
 };
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +65,9 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
 
 impl Alert {
     fn details(self, nature: Nature) -> Details {
-        let service = self.service();
+        let site = self.seen("target_fqdn");
+        // What was attacked: the website, or else the kind of service.
+        let service = site.clone().or_else(|| self.seen("service"));
         let source = self.source.unwrap_or_default();
         let value = source.value.unwrap_or_default();
         let decisions = self.decisions.unwrap_or_default();
@@ -131,6 +133,10 @@ impl Alert {
             Details::new(key, nature, severity, format!("{who} {was} {done}: {rule}"))
                 .summary(lines.join("\n"));
         for (name, value) in context {
+            // As `docs/sources.md` says to call it.
+            if name == "server" {
+                details = details.about(SubjectKind::Server, &value);
+            }
             details = details.label(name, value);
         }
         // The page reads these, so they are not of the context.
@@ -141,6 +147,9 @@ impl Alert {
         if let Some(service) = service {
             details = details.service(service);
         }
+        if let Some(site) = site {
+            details = details.about(SubjectKind::Site, site);
+        }
         if source
             .scope
             .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
@@ -148,26 +157,21 @@ impl Alert {
         {
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
+                .about(SubjectKind::Address, &value)
                 .label("ip", value);
         }
         details.clamp()
     }
 
-    /// What was attacked: the website, or else the kind of service.
-    fn service(&self) -> Option<String> {
-        let seen = || {
-            self.events
-                .iter()
-                .flatten()
-                .filter_map(|event| event.meta.as_ref())
-                .flatten()
-        };
-        ["target_fqdn", "service"].into_iter().find_map(|name| {
-            seen()
-                .find(|meta| meta.key.as_deref() == Some(name))
-                .and_then(|meta| meta.value.clone())
-                .filter(|value| !value.is_empty())
-        })
+    /// What its events say of something.
+    fn seen(&self, name: &str) -> Option<String> {
+        let events = self.events.iter().flatten();
+        events
+            .filter_map(|event| event.meta.as_ref())
+            .flatten()
+            .find(|meta| meta.key.as_deref() == Some(name))
+            .and_then(|meta| meta.value.clone())
+            .filter(|value| !value.is_empty())
     }
 }
 
@@ -441,6 +445,7 @@ mod tests {
             service: details.service,
             labels: details.labels,
             links: details.links,
+            about: Vec::new(),
             count: 1,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,

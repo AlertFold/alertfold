@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, Subject};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
@@ -18,8 +18,15 @@ use super::{
 };
 use crate::{
     grouping::Grouping,
-    incident::{Change, ChangeKind, Incident, Silence, Span, Status},
+    incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
+    subjects::Known,
 };
+
+/// How many relatives of each sort are read.
+const MAX_RELATIVES: usize = 5;
+/// One that began this long before or after another ended, in milliseconds, was at
+/// about the same time.
+const NEARBY: i64 = 1_800_000;
 
 pub struct Sqlite {
     connection: Arc<Mutex<Connection>>,
@@ -88,6 +95,34 @@ impl Store for Sqlite {
             )?;
             Ok(removed as u64)
         }).await
+    }
+
+    async fn rename(&self, known: Known) -> Result<()> {
+        self.run(move |t| {
+            let mut rows = t.prepare(
+                "SELECT incident_id, kind, value FROM subjects WHERE kind IN ('server', 'site')",
+            )?;
+            let all = rows
+                .query_map([], |row| {
+                    let kind = required(row, "kind", parse)?;
+                    let value = row.get("value")?;
+                    Ok((row.get(0)?, Subject { kind, value }))
+                })?
+                .collect::<std::result::Result<Vec<(i64, Subject)>, _>>()?;
+            for (id, old) in all {
+                let new = known.settle(vec![old.clone()]);
+                if new == [old.clone()] {
+                    continue;
+                }
+                t.execute(
+                    "DELETE FROM subjects WHERE incident_id = ?1 AND kind = ?2 AND value = ?3",
+                    params![id, old.kind.as_str(), old.value],
+                )?;
+                is_about(t, id, &new)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
@@ -405,6 +440,48 @@ impl Store for Sqlite {
                 incident,
             )
             .optional()?)
+        })
+        .await
+    }
+
+    async fn related(&self, id: i64) -> Result<Related> {
+        self.run(move |t| {
+            // Attacks have an address, and nothing else does.
+            Ok(Related {
+                same: relatives(
+                    t,
+                    "SELECT o.incident_id, o.kind, o.value
+                     FROM subjects m JOIN subjects o ON o.kind = m.kind AND o.value = m.value
+                     WHERE m.incident_id = ?1 AND CASE
+                         WHEN EXISTS (SELECT 1 FROM subjects
+                                      WHERE incident_id = ?1 AND kind = 'address')
+                         THEN m.kind = 'address'
+                         ELSE m.kind <> 'server' AND NOT EXISTS (
+                             SELECT 1 FROM subjects
+                             WHERE incident_id = o.incident_id AND kind = 'address') END",
+                    params![id],
+                )?,
+                nearby: relatives(
+                    t,
+                    "SELECT o.incident_id, o.kind, o.value
+                     FROM subjects m JOIN subjects o ON o.kind = m.kind AND o.value = m.value
+                         JOIN incidents mine ON mine.id = m.incident_id
+                         JOIN incidents other ON other.id = o.incident_id
+                     WHERE m.incident_id = ?1 AND m.kind = 'server'
+                       AND (mine.status = 'open' OR other.first_seen <= mine.last_seen + ?2)
+                       AND (other.status = 'open' OR other.last_seen >= mine.first_seen - ?2)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM subjects WHERE kind = 'address'
+                               AND incident_id IN (m.incident_id, o.incident_id))
+                       -- Those are in the other list.
+                       AND NOT EXISTS (
+                           SELECT 1 FROM subjects a JOIN subjects b
+                               ON b.kind = a.kind AND b.value = a.value
+                           WHERE a.incident_id = m.incident_id AND a.kind <> 'server'
+                             AND b.incident_id = o.incident_id)",
+                    params![id, NEARBY],
+                )?,
+            })
         })
         .await
     }
@@ -731,6 +808,9 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
+        // Nobody needs to know if this changes either.
+        t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+        is_about(t, id, &details.about)?;
         for destination in destinations {
             t.execute(
                 "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
@@ -807,6 +887,48 @@ impl Place<'_> {
     }
 }
 
+fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject]) -> Result<()> {
+    let mut insert = t.prepare_cached(
+        "INSERT OR IGNORE INTO subjects (incident_id, kind, value) VALUES (?1, ?2, ?3)",
+    )?;
+    for Subject { kind, value } in about {
+        insert.execute(params![id, kind.as_str(), value])?;
+    }
+    Ok(())
+}
+
+/// The incidents of `found`, which has a row for each thing they share with the one
+/// that is the first of `params`. The same problem at another time is not one.
+fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) -> Result<Relatives> {
+    let mut rows = t.prepare(&format!(
+        "WITH found AS ({found})
+         SELECT i.id, i.source, i.status, i.severity, i.title, i.first_seen,
+                json_group_array(json_object('kind', f.kind, 'value', f.value)) AS shared,
+                count(*) OVER () AS total
+         FROM found f JOIN incidents i ON i.id = f.incident_id
+         WHERE NOT EXISTS (SELECT 1 FROM incidents mine
+                           WHERE mine.id = ?1 AND mine.source = i.source AND mine.key = i.key)
+         GROUP BY i.id
+         ORDER BY i.status = 'open' DESC, i.first_seen DESC, i.id DESC
+         LIMIT {MAX_RELATIVES}"
+    ))?;
+    let mut relatives = Relatives::default();
+    let mut rows = rows.query(params)?;
+    while let Some(row) = rows.next()? {
+        relatives.total = row.get("total")?;
+        relatives.some.push(Relative {
+            id: row.get("id")?,
+            source: row.get("source")?,
+            status: required(row, "status", status)?,
+            severity: required(row, "severity", parse)?,
+            title: row.get("title")?,
+            first_seen: time(row.get("first_seen")?)?,
+            shared: json(row, "shared")?,
+        });
+    }
+    Ok(relatives)
+}
+
 /// Writes down what happened to an incident, once it is as it says.
 fn record(
     t: &Transaction<'_>,
@@ -862,7 +984,9 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
-        let key = rules.key(&incident);
+        let Some(key) = rules.key(&incident) else {
+            continue;
+        };
         // One that has not been sent, as when the network is down, takes
         // whatever comes.
         let there_is: Option<i64> = t
@@ -1036,6 +1160,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         service: row.get("service")?,
         labels: json(row, "labels")?,
         links: json(row, "links")?,
+        about: json(row, "about")?,
         count: row.get("count")?,
         first_seen: time(row.get("first_seen")?)?,
         last_seen: time(row.get("last_seen")?)?,

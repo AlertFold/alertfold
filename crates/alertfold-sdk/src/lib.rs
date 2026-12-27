@@ -6,4 +6,6 @@ mod event;
 
 #[cfg(feature = "client")]
 pub use client::{Client, ClientError};
-pub use event::{Details, Event, Invalid, Link, Nature, Severity, UnknownValue};
+pub use event::{
+    Details, Event, Invalid, Link, Nature, Severity, Subject, SubjectKind, UnknownValue,
+};

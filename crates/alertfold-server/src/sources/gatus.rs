@@ -3,7 +3,7 @@
 //! reads `name=value` lines instead, and `errors`, which goes last, may have
 //! any number of them.
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 
 use super::SourceError;
 
@@ -45,6 +45,10 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             .summary(summary.join("\n"))
             .service(name)
             .link("Endpoint", field("url").unwrap_or_default());
+            // That of a DNS endpoint is only who it asks, and has no scheme.
+            if let Some(url) = field("url").filter(|url| url.contains("://")) {
+                details = details.about(SubjectKind::Site, url);
+            }
             for label in ["group", "probe"] {
                 if let Some(value) = field(label) {
                     details = details.label(label, value);

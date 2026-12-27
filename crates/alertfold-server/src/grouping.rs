@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Nature, Severity};
+use alertfold_sdk::{Nature, Severity, SubjectKind};
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::incident::Incident;
 
@@ -39,6 +40,8 @@ pub enum By {
     Service,
     Severity,
     Label(String),
+    /// What it is about, whatever each tool calls it.
+    Subject(SubjectKind),
 }
 
 /// From which severity, if any.
@@ -79,10 +82,14 @@ impl TryFrom<String> for By {
             "source" => Ok(Self::Source),
             "service" => Ok(Self::Service),
             "severity" => Ok(Self::Severity),
-            _ => match text.strip_prefix("labels.") {
-                Some(label) if !label.is_empty() => Ok(Self::Label(label.to_owned())),
+            // An alert may be about many of them, and hardly ever the same ones.
+            "advisory" => Err("cannot group by advisory".to_owned()),
+            _ => match (text.strip_prefix("labels."), text.parse()) {
+                (Some(label), _) if !label.is_empty() => Ok(Self::Label(label.to_owned())),
+                (_, Ok(kind)) => Ok(Self::Subject(kind)),
                 _ => Err(format!(
-                    "cannot group by {text:?}: use source, service, severity or labels.NAME"
+                    "cannot group by {text:?}: use source, service, severity, server, site, \
+                     image, repository, address or labels.NAME"
                 )),
             },
         }
@@ -139,19 +146,28 @@ impl Rules {
         }
     }
 
-    /// What an alert has of what they need in common.
-    pub fn key(&self, incident: &Incident) -> String {
-        let values: Vec<Option<&str>> = self
-            .by
-            .iter()
-            .map(|by| match by {
-                By::Source => Some(incident.source.as_str()),
-                By::Service => incident.service.as_deref(),
-                By::Severity => Some(incident.severity.as_str()),
-                By::Label(name) => incident.labels.get(name).map(String::as_str),
-            })
-            .collect();
-        serde_json::json!(values).to_string()
+    /// What an alert has of what they need in common. None if it is not known what
+    /// it is about: two of those have nothing in common.
+    pub fn key(&self, incident: &Incident) -> Option<String> {
+        let mut values = Vec::new();
+        for by in &self.by {
+            values.push(match by {
+                By::Source => json!(incident.source),
+                By::Service => json!(incident.service),
+                By::Severity => json!(incident.severity),
+                By::Label(name) => json!(incident.labels.get(name)),
+                By::Subject(kind) => {
+                    let about = incident.about.iter().filter(|s| s.kind == *kind);
+                    let mut about: Vec<_> = about.map(|subject| &subject.value).collect();
+                    if about.is_empty() {
+                        return None;
+                    }
+                    about.sort();
+                    json!(about)
+                }
+            });
+        }
+        Some(json!(values).to_string())
     }
 }
 
@@ -235,6 +251,8 @@ mod tests {
         }
         for (text, expected) in [
             ("by = [\"team\"]", "labels.NAME"),
+            ("by = [\"labels.\"]", "labels.NAME"),
+            ("by = [\"advisory\"]", "by advisory"),
             ("tell_from = \"high\"", "or never"),
             ("lits = 1", "unknown field"),
         ] {

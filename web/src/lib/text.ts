@@ -1,5 +1,5 @@
 import { duration, short } from './time'
-import type { Incident, Silence } from './types'
+import type { Incident, Silence, Subject, SubjectKind } from './types'
 
 /** "app@sha256:0123abcd…": nobody reads the other 56 digits. */
 export const shortDigests = (text: string) =>
@@ -20,6 +20,21 @@ export const many = (count: number, one: string, several = `${one}s`) =>
 /** "a", "a and b", "a, b and c". */
 export const listed = (parts: string[]) =>
   parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+
+export const SUBJECTS: Record<SubjectKind, string> = {
+  server: 'Server',
+  site: 'Website',
+  image: 'Image',
+  repository: 'Repository',
+  address: 'Address',
+  advisory: 'Vulnerability',
+}
+
+/** "nginx, CVE-2099-1 and 3 more". */
+export function shared(subjects: Subject[]) {
+  const names = subjects.map(({ value }) => value)
+  return listed(names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names)
+}
 
 /** Nobody is on it, and nobody said that it can wait. */
 export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =>

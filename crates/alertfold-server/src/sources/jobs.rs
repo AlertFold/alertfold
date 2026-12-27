@@ -35,17 +35,15 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Event, SourceError> {
         }
     };
     let summary: Vec<_> = how.into_iter().chain(field("summary")).collect();
-    Ok(Event::Firing(
-        Details::new(
-            &name,
-            source.nature.unwrap_or(Nature::Task),
-            job.severity,
-            format!("{name} failed"),
-        )
-        .summary(summary.join("\n"))
-        .service(&name)
-        .clamp(),
-    ))
+    let details = Details::new(
+        &name,
+        source.nature.unwrap_or(Nature::Task),
+        job.severity,
+        format!("{name} failed"),
+    )
+    .summary(summary.join("\n"))
+    .service(&name);
+    Ok(Event::Firing(job.runs_on(details).clamp()))
 }
 
 #[cfg(test)]

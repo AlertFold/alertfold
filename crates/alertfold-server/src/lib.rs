@@ -22,5 +22,6 @@ pub mod routing;
 pub mod settings;
 pub mod sources;
 pub mod store;
+pub mod subjects;
 pub mod web;
 pub mod worker;

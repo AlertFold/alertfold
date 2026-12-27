@@ -13,7 +13,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 
 use super::{
@@ -22,7 +22,9 @@ use super::{
 };
 use crate::{
     grouping::GroupingConfig,
-    incident::{ChangeKind, Incident, Status},
+    incident::{ChangeKind, Incident, Related, Relatives, Status},
+    settings::Server,
+    subjects::Known,
 };
 
 #[macro_export]
@@ -52,6 +54,11 @@ macro_rules! store_suite {
             some_sources_can_be_read_apart,
             a_destination_is_stuck_until_something_arrives,
             who_shares_a_message_can_be_chosen,
+            what_is_known_to_be_the_same_can_share_a_message,
+            what_others_say_of_the_same_thing_is_found,
+            what_happens_near_is_found_only_if_it_was_then,
+            an_attack_is_only_related_to_its_attacker,
+            a_server_can_get_its_name_later,
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
             one_that_waits_is_told_at_once_when_it_becomes_urgent,
@@ -881,6 +888,149 @@ pub async fn who_shares_a_message_can_be_chosen<S: Store>(new: impl AsyncFn() ->
     };
     assert_eq!(messages(&new, "by = [\"labels.team\"]", 0, same).await, 1);
     assert_eq!(messages(&new, "by = [\"labels.team\"]", 0, team).await, 2);
+}
+
+pub async fn what_is_known_to_be_the_same_can_share_a_message<S: Store>(new: impl AsyncFn() -> S) {
+    let by = "by = [\"server\"]";
+    // It is not known where they are, so nothing says that they go together.
+    assert_eq!(messages(&new, by, 0, |_| {}).await, 2);
+
+    for (server, expected) in [("db-1", 1), ("db-2", 2)] {
+        let store = new().await;
+        for (key, server) in [("a", "db-1"), ("b", server)] {
+            let details = details(key, Severity::Warning).about(SubjectKind::Server, server);
+            send(&store, Event::Firing(details), 0).await;
+        }
+        share(&store, by, 0).await;
+        let mut messages = 0;
+        while !keys(&store, 0).await.is_empty() {
+            messages += 1;
+        }
+        assert_eq!(messages, expected, "{server}");
+    }
+}
+
+/// What is related to the alert of this key, by title.
+async fn related(store: &dyn Store, key: &str) -> (Vec<String>, Vec<String>) {
+    let title = format!("{key} is down");
+    let all = all(store).await;
+    let one = all.iter().find(|incident| incident.title == title).unwrap();
+    let Related { same, nearby } = store.related(one.id).await.unwrap();
+    let titles = |found: Relatives| found.some.into_iter().map(|one| one.title).collect();
+    (titles(same), titles(nearby))
+}
+
+async fn tell(store: &dyn Store, key: &str, second: i64, about: &[(SubjectKind, &str)]) {
+    let mut details = details(key, Severity::Warning);
+    for (kind, value) in about {
+        details = details.about(*kind, *value);
+    }
+    send(store, Event::Firing(details), second).await;
+}
+
+pub async fn what_others_say_of_the_same_thing_is_found<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Advisory, Image, Server};
+    let store = new().await;
+    let flaws = [(Image, "nginx"), (Advisory, "CVE-1"), (Advisory, "CVE-2")];
+    tell(&store, "old", 0, &[(Image, "nginx")]).await;
+    send(&store, Event::resolved("old"), 1).await;
+    tell(&store, "scan", 2, &flaws).await;
+    tell(
+        &store,
+        "code",
+        3,
+        &[(Advisory, "CVE-2"), (Advisory, "CVE-1")],
+    )
+    .await;
+    tell(&store, "other", 4, &[(Image, "redis"), (Server, "nginx")]).await;
+    // The open ones first, whatever how long ago the others were.
+    let (same, nearby) = related(&store, "scan").await;
+    assert_eq!(same, ["code is down", "old is down"]);
+    assert!(nearby.is_empty());
+
+    let scan = all(&store).await;
+    let scan = scan.iter().find(|one| one.title == "scan is down").unwrap();
+    assert_eq!(scan.about.len(), 3);
+    let same = store.related(scan.id).await.unwrap().same;
+    assert_eq!((same.total, same.some[0].shared.len()), (2, 2));
+
+    // What is no longer about it is not, and the same problem is not another one.
+    tell(&store, "code", 5, &[]).await;
+    send(&store, Event::resolved("scan"), 6).await;
+    tell(&store, "scan", 7, &flaws).await;
+    assert_eq!(related(&store, "scan").await.0, ["old is down"]);
+
+    for n in 0..12 {
+        tell(&store, &format!("more-{n}"), 8, &[(Image, "nginx")]).await;
+    }
+    let scan = all(&store).await;
+    let scan = scan.iter().find(|one| one.title == "scan is down").unwrap();
+    let same = store.related(scan.id).await.unwrap().same;
+    assert_eq!((same.total, same.some.len()), (13, 5));
+}
+
+pub async fn what_happens_near_is_found_only_if_it_was_then<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server, Site};
+    const HOUR: i64 = 3_600;
+    let store = new().await;
+    let here = [(Server, "db-1")];
+    tell(&store, "long-ago", 0, &here).await;
+    send(&store, Event::resolved("long-ago"), 60).await;
+    tell(&store, "still-open", 61, &here).await;
+    tell(&store, "just-before", 9 * HOUR, &here).await;
+    send(&store, Event::resolved("just-before"), 10 * HOUR - 60).await;
+    tell(&store, "elsewhere", 10 * HOUR, &[(Server, "db-10")]).await;
+    let both = [(Server, "db-1"), (Site, "shop.example.com")];
+    tell(&store, "shop", 10 * HOUR, &both).await;
+    tell(&store, "shop-too", 10 * HOUR, &both).await;
+    let (same, nearby) = related(&store, "shop").await;
+    assert_eq!(same, ["shop-too is down"]);
+    assert_eq!(nearby, ["still-open is down", "just-before is down"]);
+    // It ended long before the others began.
+    assert_eq!(related(&store, "long-ago").await.1, ["still-open is down"]);
+}
+
+pub async fn an_attack_is_only_related_to_its_attacker<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Address, Server, Site};
+    let store = new().await;
+    let edge = [(Server, "edge-1"), (Site, "shop.example.com")];
+    let from = |ip| [edge[0], edge[1], (Address, ip)];
+    tell(&store, "shop", 0, &edge).await;
+    tell(&store, "attack", 0, &from("198.51.100.23")).await;
+    tell(&store, "again", 1, &from("198.51.100.23")).await;
+    tell(&store, "another", 2, &from("198.51.100.24")).await;
+    let none = Vec::<String>::new();
+    assert_eq!(related(&store, "shop").await, (none.clone(), none.clone()));
+    let again = vec!["again is down".to_owned()];
+    assert_eq!(related(&store, "attack").await, (again, none));
+}
+
+pub async fn a_server_can_get_its_name_later<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.11")]).await;
+    tell(&store, "b", 0, &[(Site, "shop.example.com")]).await;
+    // It already has both names.
+    tell(
+        &store,
+        "c",
+        0,
+        &[(Machine, "10.20.0.11"), (Machine, "edge-1")],
+    )
+    .await;
+    assert_eq!(related(&store, "a").await.1, ["c is down"]);
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: vec!["shop.example.com".into()],
+    };
+    for _ in 0..2 {
+        let known = Known::new(std::slice::from_ref(&server)).unwrap();
+        store.rename(known).await.unwrap();
+        assert_eq!(related(&store, "a").await.1, ["c is down", "b is down"]);
+        let about = all(&store).await.into_iter().map(|one| one.about.len());
+        assert_eq!(about.sum::<usize>(), 4);
+    }
 }
 
 pub async fn a_message_does_not_take_more_than_it_may<S: Store>(new: impl AsyncFn() -> S) {

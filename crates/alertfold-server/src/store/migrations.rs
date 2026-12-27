@@ -23,7 +23,24 @@ const FIRST_VERSION: i64 = 5;
 ///
 /// Foreign keys are off while they run, so that a table can be made again without
 /// deleting what refers to it. They are checked at the end.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    // 6: what incidents are about.
+    "CREATE TABLE subjects (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         kind TEXT NOT NULL,
+         value TEXT NOT NULL,
+         PRIMARY KEY (incident_id, kind, value)
+     ) STRICT, WITHOUT ROWID;
+     CREATE INDEX subjects_value ON subjects (kind, value);
+     DROP VIEW known_incidents;
+     CREATE VIEW known_incidents AS
+     SELECT i.*, s.author AS silenced_by, s.until AS silenced_until,
+         (SELECT json_group_array(json_object('kind', kind, 'value', value))
+          FROM subjects WHERE incident_id = i.id) AS about
+     FROM incidents i LEFT JOIN silences s
+         ON s.source = i.source AND s.key = i.key AND i.status = 'open'
+         AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
+];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
 /// that is in a file is copied next to it.

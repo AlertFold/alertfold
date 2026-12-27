@@ -51,11 +51,65 @@ invalid, the whole request is rejected.
 | `service` | No | Affected service |
 | `labels` | No | Object with string values |
 | `links` | No | Array of objects with a `title` and a `url` |
+| `about` | No | Array of objects with a `kind` and a `value`: [what the alert is about](#what-alerts-are-about) |
 
 A `resolved` event only needs `status` and `key`.
 
 A `notice` is delivered once per key. Use a different key for each occurrence, such as
 `deploy/1.4.2`.
+
+## What alerts are about
+
+Alertfold reads from each alert the things that other tools may also report on. The page of
+an alert uses them to list the related ones, and you can
+[group messages](grouping.md#grouping-by-what-alerts-are-about) by them.
+
+| Kind | Example | Read from |
+|---|---|---|
+| `server` | `db-1` | Alertmanager (`server`, `nodename`, `hostname`, `host`, `node` or `instance` label, in that order), Beszel, Watchtower, fail2ban, CrowdSec (`server` context), and `server` in a scheduled job |
+| `site` | `shop.example.com` | Gatus, Uptime Kuma, CrowdSec, and Alertmanager if the label is a URL |
+| `image` | `nginx` | Trivy, Diun, Watchtower and Alertmanager (`image` label) |
+| `repository` | `acme/shop` | GitHub, and Trivy if the image has the `org.opencontainers.image.source` label |
+| `address` | `198.51.100.23` | CrowdSec and fail2ban |
+| `advisory` | `CVE-2022-48174` | Trivy and Dependabot |
+
+Ports, image tags, uppercase letters and the like are ignored: `Edge-1:9100` is `edge-1`,
+and `docker.io/library/nginx:1.30` is `nginx`. A website with an IP address, or with a name
+without dots, is a server.
+
+Custom events can say what they are about:
+
+```json
+{"status": "firing", "key": "replica/db-1", "nature": "degradation", "severity": "warning",
+ "title": "The replica is behind", "about": [{"kind": "server", "value": "db-1"}]}
+```
+
+### Names of servers
+
+Alertfold never guesses that two names are the same server. If your tools call one in
+different ways, list them:
+
+```toml
+[[servers]]
+name = "edge-1"
+aliases = ["edge-1.example.com", "10.20.0.11"]
+sites = ["shop.example.com"]
+```
+
+`sites` are the websites that only run on that server, so that an outage of one of them is
+related to what happens there. Leave out those that run on several servers.
+
+When Alertfold starts, it also applies new names to the alerts it already has. Removing a
+name only affects the alerts that are reported from then on.
+
+### Related alerts
+
+- **About the same thing:** alerts that share a website, image, repository or vulnerability.
+- **On the same server, around the same time:** alerts that were open within 30 minutes of
+  each other. They may be unrelated.
+
+An alert with an `address` is an attack, and is only related to others from the same
+address.
 
 ## Scheduled jobs (`kind = "jobs"`)
 
@@ -73,6 +127,7 @@ token = { env = "ALERTFOLD_CRON_TOKEN" }
 name = "backup-db-1"
 max_silence = "26h"
 severity = "critical"   # defaults to "warning"
+server = "db-1"         # optional, where the job runs
 ```
 
 `max_silence` is the maximum time between two reports, in minutes (`"90m"`), hours
@@ -590,6 +645,7 @@ changes and when it is resolved:
   "service": null,
   "labels": {},
   "links": [],
+  "about": [],
   "count": 1,
   "first_seen": "2026-12-27T05:12:04Z",
   "last_seen": "2026-12-27T05:12:04Z",

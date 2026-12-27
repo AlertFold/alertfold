@@ -1,6 +1,7 @@
 {
   "1-backup-failed.form": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -17,6 +18,7 @@
   ],
   "2-backup-done.form": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},

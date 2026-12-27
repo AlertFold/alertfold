@@ -1,6 +1,12 @@
 {
   "1-disks-almost-full.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "backup-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -32,6 +38,12 @@
       "title": "DiskSpaceLow"
     },
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -65,6 +77,12 @@
   ],
   "2-postgres-down.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -97,6 +115,12 @@
   ],
   "3-login.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "edge-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -130,6 +154,12 @@
   ],
   "4-one-disk-is-well.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "backup-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 2,
       "labels": {
@@ -161,6 +191,12 @@
       "title": "DiskSpaceLow"
     },
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -194,6 +230,12 @@
   ],
   "5-postgres-up.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

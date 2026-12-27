@@ -1,6 +1,12 @@
 {
   "1-started.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -17,6 +23,16 @@
   ],
   "2-updates.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        },
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -33,6 +49,16 @@
       "title": "shop was updated to 2.5.0"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
+        },
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -49,6 +75,16 @@
       "title": "api can be updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
+        },
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -67,6 +103,16 @@
   ],
   "3-fixed.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
+        },
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 2,
       "labels": {
@@ -83,6 +129,16 @@
       "title": "api can be updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
+        },
+        {
+          "kind": "server",
+          "value": "app-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -101,6 +157,16 @@
   ],
   "4-original-updates.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/proxy"
+        },
+        {
+          "kind": "server",
+          "value": "edge-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -117,6 +183,16 @@
       "title": "proxy was updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/metrics"
+        },
+        {
+          "kind": "server",
+          "value": "edge-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -135,6 +211,16 @@
   ],
   "5-original-fixed.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/metrics"
+        },
+        {
+          "kind": "server",
+          "value": "edge-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -153,6 +239,16 @@
   ],
   "6-beatkind-updates.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        },
+        {
+          "kind": "server",
+          "value": "app-2"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -169,6 +265,16 @@
       "title": "shop was updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
+        },
+        {
+          "kind": "server",
+          "value": "app-2"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -185,6 +291,16 @@
       "title": "api can be updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
+        },
+        {
+          "kind": "server",
+          "value": "app-2"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -203,6 +319,16 @@
   ],
   "7-beatkind-fixed.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
+        },
+        {
+          "kind": "server",
+          "value": "app-2"
+        }
+      ],
       "acknowledged_by": null,
       "count": 2,
       "labels": {
@@ -219,6 +345,16 @@
       "title": "api can be updated"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
+        },
+        {
+          "kind": "server",
+          "value": "app-2"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

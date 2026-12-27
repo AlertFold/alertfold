@@ -24,7 +24,7 @@ separately.
 | Option | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
-| `by` | `[]` | Additional fields that must match: `"source"`, `"service"`, `"severity"` or `"labels.NAME"` |
+| `by` | `[]` | What alerts must have in common, besides their nature: `"server"`, `"site"`, `"image"`, `"repository"`, `"address"`, `"source"`, `"service"`, `"severity"` or `"labels.NAME"`. If there are several, all of them must match |
 | `window_seconds` | `120` | Maximum time since the last alert for a new one to join the group |
 | `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
 | `max_alerts` | `50` | Maximum number of alerts in a group |
@@ -48,6 +48,24 @@ wait_seconds = 300
 max_minutes = 720
 window_seconds = 43200
 ```
+
+## Grouping by what alerts are about
+
+Each tool names things its own way. With `"server"`, `"site"`, `"image"`, `"repository"` or
+`"address"`, Alertfold compares [what alerts are about](sources.md#what-alerts-are-about)
+instead of a label:
+
+```toml
+[destinations.grouping]
+by = ["server"]
+```
+
+- `by = ["server"]` combines what fails on one server, separately from the others.
+- `by = ["site"]` combines the alerts of Gatus and Uptime Kuma about the same website.
+
+An alert gets a message of its own if Alertfold doesn't know what it is about, for
+example an outage without a known server. This is different from `"service"` and
+`"labels.NAME"`, where all the alerts without the field are grouped together.
 
 ## Behavior
 

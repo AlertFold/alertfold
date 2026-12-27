@@ -6,7 +6,7 @@ import { readFilter, summary } from '../src/lib/filter'
 import { counted, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
 import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
-import { needsSomebody, oneLine, state } from '../src/lib/text'
+import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
 import type { Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
 import world from '../src/lib/world.json'
@@ -272,6 +272,7 @@ describe('an alert', () => {
     service: null,
     labels: {},
     links: [],
+    about: [],
     count: 1,
     first_seen: at(0),
     last_seen: at(2),
@@ -296,4 +297,12 @@ describe('an alert', () => {
   test('has its summary in one line', () => {
     expect(oneLine('It is down.\n\nSince 14:02\nIn app-2')).toBe('It is down. Since 14:02, In app-2')
   })
+})
+
+test('what two alerts share is named, but not all of it', () => {
+  const flaws = (count: number) =>
+    Array.from({ length: count }, (_, n) => ({ kind: 'advisory' as const, value: `CVE-${n}` }))
+  expect(shared(flaws(1))).toBe('CVE-0')
+  expect(shared(flaws(3))).toBe('CVE-0, CVE-1 and CVE-2')
+  expect(shared(flaws(5))).toBe('CVE-0, CVE-1 and 3 more')
 })

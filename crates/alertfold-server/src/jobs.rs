@@ -96,17 +96,15 @@ fn quiet(source: &Source, job: &Job, last: Option<Timestamp>) -> Event {
         || "It has never reported".to_owned(),
         |at| format!("Last report: {}", at.strftime("%b %-d, %H:%M UTC")),
     );
-    Event::Firing(
-        Details::new(
-            &job.name,
-            source.nature.unwrap_or(Nature::Task),
-            job.severity,
-            format!("{} has not reported", job.name),
-        )
-        .summary(format!("{last}\nLongest silence: {}", job.max_silence))
-        .service(&job.name)
-        .clamp(),
+    let details = Details::new(
+        &job.name,
+        source.nature.unwrap_or(Nature::Task),
+        job.severity,
+        format!("{} has not reported", job.name),
     )
+    .summary(format!("{last}\nLongest silence: {}", job.max_silence))
+    .service(&job.name);
+    Event::Firing(job.runs_on(details).clamp())
 }
 
 /// When the last of its jobs reported. For its source, Alertfold missing one is

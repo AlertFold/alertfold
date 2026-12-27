@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::{Details, Event, Link, Nature, Severity};
+use alertfold_sdk::{Details, Event, Link, Nature, Severity, Subject, SubjectKind};
 use askama::Template;
 use axum::{
     Json,
@@ -140,6 +140,7 @@ struct Values {
     source: Option<String>,
     labels: Option<BTreeMap<String, String>>,
     links: Option<Vec<Link>>,
+    about: Option<Vec<Subject>>,
     count: Option<i64>,
     // Text, to be able to say which one is wrong.
     first_seen: Option<String>,
@@ -173,6 +174,10 @@ impl Values {
         if let Some(links) = self.links {
             details.links.clone_from(&links);
             incident.links = links;
+        }
+        if let Some(about) = self.about {
+            details.about.clone_from(&about);
+            incident.about = about;
         }
         Event::Notice(details)
             .validate()
@@ -374,6 +379,10 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         service: Some(service.to_owned()),
         labels: [("team".to_owned(), "platform".to_owned())].into(),
         links: Vec::new(),
+        about: vec![Subject {
+            kind: SubjectKind::Server,
+            value: "app-1".to_owned(),
+        }],
         count: 3,
         first_seen,
         last_seen: now,

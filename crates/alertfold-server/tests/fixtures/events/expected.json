@@ -1,6 +1,7 @@
 {
   "1-backup-failed.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -24,6 +25,7 @@
   ],
   "2-backup-done.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -47,6 +49,7 @@
   ],
   "3-several.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -63,6 +66,7 @@
       "title": "shop 2.5.0 was deployed"
     },
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},

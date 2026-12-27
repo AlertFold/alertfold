@@ -128,7 +128,8 @@ pub fn values(incident: &Incident) -> serde_json::Value {
     serde_json::to_value(Variables::new(incident)).unwrap_or_default()
 }
 
-pub const VARIABLES: [&str; 19] = [
+pub const VARIABLES: [&str; 20] = [
+    "about",
     "acknowledged_by",
     "count",
     "duration",
@@ -412,6 +413,7 @@ mod tests {
                 title: "Go".into(),
                 url: "https://example.com/?a=1&b=2".into(),
             }],
+            about: Vec::new(),
             count: 2,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,

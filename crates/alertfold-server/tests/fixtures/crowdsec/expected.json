@@ -1,6 +1,12 @@
 {
   "1-ssh.json": [
     {
+      "about": [
+        {
+          "kind": "address",
+          "value": "198.51.100.23"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -29,6 +35,16 @@
   ],
   "2-web.json": [
     {
+      "about": [
+        {
+          "kind": "address",
+          "value": "198.51.100.40"
+        },
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

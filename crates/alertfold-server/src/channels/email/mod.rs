@@ -324,6 +324,7 @@ mod tests {
                 title: "Logs".into(),
                 url: "https://logs.example.com/?a=1&b=2".into(),
             }],
+            about: Vec::new(),
             count: 1,
             first_seen: at(0),
             last_seen: at(0),

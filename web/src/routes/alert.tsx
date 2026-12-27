@@ -4,12 +4,14 @@ import { cn } from 'cn'
 import type { ReactNode } from 'react'
 import { AlertList } from '@/components/alert-list'
 import { Area } from '@/components/area'
+import { RelatedAlerts } from '@/components/related'
 import { FILL, HEIGHT } from '@/components/severity'
 import { StripTitle } from '@/components/strip'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, incidentQuery, overviewQuery } from '@/lib/api'
 import { NATURES } from '@/lib/filter'
 import { kindOf } from '@/lib/modules'
+import { SUBJECTS } from '@/lib/text'
 import { duration, exact, short } from '@/lib/time'
 import type { Change, IncidentPage } from '@/lib/types'
 import { AlertsArea } from './alerts'
@@ -58,7 +60,7 @@ export function AlertPage() {
 const LINK = 'underline underline-offset-4 wrap-anywhere'
 
 /** With `address`, it is an attack from there. */
-function Page({ incident, changes, address }: IncidentPage & { address?: string }) {
+function Page({ incident, changes, related, address }: IncidentPage & { address?: string }) {
   const listed = { status: incident.status === 'open' ? undefined : incident.status }
   return (
     <article className="min-w-0">
@@ -88,6 +90,7 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
           )}
           <h2 className="mb-4">What happened</h2>
           <Changes changes={changes} />
+          <RelatedAlerts {...related} />
         </div>
         <section>
           <h2 className="mb-3">Details</h2>
@@ -103,6 +106,14 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
               </Link>
             </Fact>
             {incident.service && <Fact name="Service">{incident.service}</Fact>}
+            {incident.about
+              // The message names the worst ones, and there may be a hundred.
+              .filter(({ kind }) => kind !== 'advisory')
+              .map(({ kind, value }) => (
+                <Fact key={kind + value} name={SUBJECTS[kind]}>
+                  {value}
+                </Fact>
+              ))}
             <Fact name="First seen">{exact(incident.first_seen)}</Fact>
             <Fact name="Last seen">{exact(incident.last_seen)}</Fact>
             <Fact name="Reports">{incident.count.toLocaleString()}</Fact>

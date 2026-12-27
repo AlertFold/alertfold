@@ -1,6 +1,7 @@
 {
   "1-test-button.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -17,6 +18,12 @@
   ],
   "2-certificate.json": [
     {
+      "about": [
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -33,6 +40,12 @@
   ],
   "3-shop-down.json": [
     {
+      "about": [
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -57,6 +70,12 @@
   ],
   "4-database-down.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -73,6 +92,12 @@
   ],
   "5-shop-up.json": [
     {
+      "about": [
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -97,6 +122,12 @@
   ],
   "6-database-up.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -113,6 +144,7 @@
   ],
   "7-backup-quiet.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -129,6 +161,7 @@
   ],
   "8-backup-done.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},

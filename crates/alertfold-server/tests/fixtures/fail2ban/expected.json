@@ -1,6 +1,16 @@
 {
   "1-ssh.form": [
     {
+      "about": [
+        {
+          "kind": "address",
+          "value": "198.51.100.77"
+        },
+        {
+          "kind": "server",
+          "value": "edge-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

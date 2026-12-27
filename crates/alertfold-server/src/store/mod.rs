@@ -14,7 +14,8 @@ use jiff::Timestamp;
 
 use crate::{
     grouping::Grouping,
-    incident::{Change, Incident, Span, Status},
+    incident::{Change, Incident, Related, Span, Status},
+    subjects::Known,
 };
 pub use sqlite::Sqlite;
 
@@ -149,6 +150,10 @@ pub trait Store: Send + Sync {
     /// Returns the number of delivery records removed, including completed ones.
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64>;
 
+    /// Writes what incidents are about with the names of now, in case somebody said
+    /// that two of them are the same server. What is no longer said is not undone.
+    async fn rename(&self, known: Known) -> Result<()>;
+
     /// Records what a source sent: all of it, or nothing.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 
@@ -218,6 +223,10 @@ pub trait Store: Send + Sync {
     async fn tallies(&self) -> Result<Vec<Tally>>;
 
     async fn incident(&self, id: i64) -> Result<Option<Incident>>;
+
+    /// What has to do with an incident. An attack is only related to what else its
+    /// attacker does, or it would be next to all the others.
+    async fn related(&self, id: i64) -> Result<Related>;
 
     /// What happened to an incident, in order.
     async fn changes(&self, id: i64) -> Result<Vec<Change>>;

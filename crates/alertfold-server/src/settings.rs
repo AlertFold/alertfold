@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use alertfold_sdk::{Nature, Severity};
+use alertfold_sdk::{Details, Nature, Severity, SubjectKind};
 use jiff::SignedDuration;
 use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     channels::telegram::template::{GroupTemplate, Template},
     grouping::GroupingConfig,
+    subjects::Known,
 };
 
 /// `S` is what a secret is: where to find it while it is only text in a file,
@@ -27,6 +28,8 @@ pub struct Settings<S = Secret> {
     pub routes: Vec<Route>,
     /// Only to draw them in the map.
     pub places: Vec<Place>,
+    /// The other names of some servers, and what runs on them.
+    pub servers: Vec<Server>,
     /// Everything is invented and nothing may leave. Not in the file: see `demo`.
     pub demo: bool,
 }
@@ -41,6 +44,19 @@ pub struct Place {
     pub latitude: f64,
     pub longitude: f64,
     pub servers: Vec<String>,
+}
+
+/// What no tool knows about a server.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    pub name: String,
+    /// How else the tools call it: another name, or an address.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// The domains of the websites that are only there.
+    #[serde(default)]
+    pub sites: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +90,18 @@ pub struct Job {
     pub max_silence: Silence,
     #[serde(default = "default_job_severity")]
     pub severity: Severity,
+    /// Where it runs.
+    pub server: Option<String>,
+}
+
+impl Job {
+    /// The same details, about its server too.
+    pub fn runs_on(&self, details: Details) -> Details {
+        match &self.server {
+            Some(server) => details.about(SubjectKind::Server, server),
+            None => details,
+        }
+    }
 }
 
 /// Such as "90m", "26h" or "8d".
@@ -688,7 +716,7 @@ impl<S> Settings<S> {
         if let Some(twice) = servers.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(format!("server {:?} is in `places` twice", twice[0]));
         }
-        Ok(())
+        Known::new(&self.servers).map(|_| ())
     }
 
     /// The same with every secret changed by `read`, which stops at the first
@@ -765,6 +793,7 @@ impl<S> Settings<S> {
             destinations,
             routes: self.routes,
             places: self.places,
+            servers: self.servers,
             demo: self.demo,
         })
     }

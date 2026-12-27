@@ -28,6 +28,7 @@ from the alert are escaped automatically.
 | `count` | Number of times the alert was reported |
 | `labels.NAME` | Value of a label |
 | `links` | List of links, each with a `title` and a `url` |
+| `about` | List of [what the alert is about](sources.md#what-alerts-are-about), each with a `kind` and a `value` |
 | `first_seen`, `last_seen`, `resolved_at` | Timestamps |
 | `duration` | How long the alert was open. Only set once it is resolved |
 | `quiet` | True if the alert was closed because its source stopped reporting it |

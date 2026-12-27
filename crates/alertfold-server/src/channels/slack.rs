@@ -414,6 +414,7 @@ mod tests {
                 link("Logs", "https://logs.example.com/?a=1&b=2"),
                 link("Alertfold", "https://alerts.example.com/alerts/7"),
             ],
+            about: Vec::new(),
             count: 1,
             first_seen: at(0),
             last_seen: at(60),

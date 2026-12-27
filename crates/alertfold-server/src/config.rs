@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use axum::http::HeaderName;
 use serde::Deserialize;
 
-use crate::settings::{Destination, Place, Route, Secret, Settings, Source};
+use crate::settings::{Destination, Place, Route, Secret, Server, Settings, Source};
 
 #[derive(Debug)]
 pub struct Config<S = Secret> {
@@ -44,6 +44,8 @@ struct File {
     routes: Vec<Route>,
     #[serde(default)]
     places: Vec<Place>,
+    #[serde(default)]
+    servers: Vec<Server>,
 }
 
 /// Exactly one of `password` and `no_password` has to be set.
@@ -116,6 +118,7 @@ impl Config<SecretRef> {
             destinations: file.destinations,
             routes: file.routes,
             places: file.places,
+            servers: file.servers,
             demo: false,
         };
         settings.validate().map_err(ConfigError::Invalid)?;

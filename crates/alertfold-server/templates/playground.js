@@ -36,6 +36,15 @@ if (form) {
           return { title: title || url, url };
         }),
     },
+    about: {
+      show: (about) => about.map(({ kind, value }) => `${kind} ${value}`),
+      // Without those that are still being written.
+      read: (lines) =>
+        lines
+          .map((line) => /^(server|site|image|repository|address|advisory)\s+(.+)$/.exec(line))
+          .filter(Boolean)
+          .map(([, kind, value]) => ({ kind, value })),
+    },
   };
   const fields = [...form.querySelectorAll("[data-value]")];
   const readField = ({ dataset, value }) => {
@@ -204,6 +213,8 @@ if (form) {
       if (name === "links") {
         const link = '<a href="{{ link.url }}">{{ link.title }}</a>';
         writer.insert(`{% for link in links %}{% if not loop.first %} · {% endif %}${link}{% endfor %}`);
+      } else if (name === "about") {
+        writer.insert("{% for thing in about %}{% if not loop.first %}, {% endif %}{{ thing.value }}{% endfor %}");
       } else if (name === "labels") {
         const [first] = Object.keys(last?.values.labels ?? {});
         const plain = /^[a-z_]\w*$/i.test(first ?? "team");

@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::Sha256;
@@ -236,9 +236,13 @@ fn dependabot(told: Dependabot) -> Option<Event> {
     let mut details = Details::new(key, Nature::Vulnerability, severity(level), title)
         .summary(summary.into_iter().flatten().collect::<Vec<_>>().join("\n"))
         .service(repository)
+        .about(SubjectKind::Repository, repository)
         .link("GitHub", alert.html_url);
     if let Some(found) = advisory {
-        details = details.label("advisory", found.cve_id.unwrap_or(found.ghsa_id));
+        let advisory = found.cve_id.unwrap_or(found.ghsa_id);
+        details = details
+            .about(SubjectKind::Advisory, &advisory)
+            .label("advisory", advisory);
     }
     Some(Event::Firing(details.clamp()))
 }
@@ -277,6 +281,7 @@ fn code_scanning(told: CodeScanning) -> Option<Event> {
     )
     .summary("Found by code scanning")
     .service(&repository)
+    .about(SubjectKind::Repository, &repository)
     .label("rule", &rule.id)
     .link("GitHub", told.alert.html_url);
     Some(Event::Firing(details.clamp()))
@@ -309,6 +314,7 @@ fn secret_scanning(told: SecretScanning) -> Option<Event> {
     )
     .summary(summary)
     .service(&repository)
+    .about(SubjectKind::Repository, &repository)
     .link("GitHub", alert.html_url);
     Some(Event::Firing(details.clamp()))
 }
@@ -351,6 +357,7 @@ fn workflow(told: Workflow) -> Option<Event> {
     )
     .summary(commit)
     .service(&repository)
+    .about(SubjectKind::Repository, &repository)
     .label("branch", branch)
     .label("trigger", run.event)
     .link("GitHub", run.html_url);
