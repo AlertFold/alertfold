@@ -1,0 +1,231 @@
+//! Everything that is kept. [`Store`] is what the rest of Alertfold asks for, and
+//! [`sqlite`] is the only module that knows about SQL.
+
+pub mod sqlite;
+#[cfg(any(test, feature = "testing"))]
+pub mod suite;
+
+use std::sync::Arc;
+
+use alertfold_sdk::{Event, Nature, Severity};
+use async_trait::async_trait;
+use jiff::Timestamp;
+
+use crate::{
+    grouping::Grouping,
+    incident::{Change, Incident, Span, Status},
+};
+pub use sqlite::Sqlite;
+
+/// After this many failures, about a day, a delivery waits for the next change
+/// of its incident.
+pub const MAX_ATTEMPTS: i64 = 100;
+/// About ten minutes of failures: a short cut of the network is not a problem.
+pub const MANY_ATTEMPTS: i64 = 7;
+/// Repeats closer than this to the first of them, in milliseconds, are kept
+/// together.
+pub const REPEATS: i64 = 3_600_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database: {0}")]
+    Database(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("the database is from a newer Alertfold (schema {0})")]
+    Newer(i64),
+    #[error("a database task did not finish")]
+    Task,
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// An event and where its incident has to be told.
+pub struct Routed {
+    pub event: Event,
+    pub destinations: Vec<String>,
+}
+
+/// An incident that a destination has not been told about, or not all of it.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub incident: Incident,
+    pub revision: i64,
+    /// The one the destination knows.
+    pub told_revision: i64,
+    pub attempts: i64,
+    /// What the destination was last told, if anything.
+    pub told: Option<(Status, Severity)>,
+    pub refs: Vec<String>,
+}
+
+impl Pending {
+    /// Whether the destination does not know all of it, and it is not given up.
+    pub fn waits(&self) -> bool {
+        self.told_revision < self.revision && self.attempts < MAX_ATTEMPTS
+    }
+}
+
+/// A message about several incidents that is not up to date.
+#[derive(Debug, Clone)]
+pub struct PendingGroup {
+    pub id: i64,
+    pub nature: Nature,
+    pub refs: Vec<String>,
+    /// Silences that ended since it was last told.
+    pub again: i64,
+    /// All it tells, the open ones and the most severe first.
+    pub members: Vec<Pending>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Next {
+    One(Box<Pending>),
+    Group(PendingGroup),
+}
+
+/// What a button is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Incident(i64),
+    /// All the open ones that the message has told.
+    Group(i64),
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Filter {
+    pub status: Option<Status>,
+    pub nature: Option<Nature>,
+    pub severity: Option<Severity>,
+    pub source: Option<String>,
+}
+
+/// What somebody does about an incident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Acknowledge,
+    Release,
+    /// For some seconds, or until it ends.
+    Silence(Option<i64>),
+    Unsilence,
+}
+
+/// How many incidents are alike.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Tally {
+    pub status: Status,
+    pub nature: Nature,
+    pub severity: Severity,
+    pub source: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: usize,
+}
+
+/// How a destination is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    pub waiting: i64,
+    pub last_error: Option<String>,
+}
+
+/// Where incidents and their deliveries are kept. Each method is done as a whole or
+/// not at all. What they have to do is in `suite`, which tests any of them.
+#[async_trait]
+pub trait Store: Send + Sync {
+    /// Records what a source sent: all of it, or nothing.
+    async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
+
+    /// Closes what a source has not repeated since `before`. When it was last
+    /// seen stays as it was: that is how to tell it from what really ended.
+    async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize>;
+
+    /// What somebody does about open incidents, from a destination that has them.
+    /// False if there are none.
+    async fn act(
+        &self,
+        destination: &str,
+        target: Target,
+        action: Action,
+        who: &str,
+        now: Timestamp,
+    ) -> Result<bool>;
+
+    /// Ends the silences whose time is over. What is still going on is told again,
+    /// as if it was new.
+    async fn wake(&self, now: Timestamp) -> Result<usize>;
+
+    /// The next thing to tell a destination, the most severe first.
+    async fn next_pending(
+        &self,
+        destination: &str,
+        grouping: Arc<Grouping>,
+        now: Timestamp,
+    ) -> Result<Option<Next>>;
+
+    /// When the next failed delivery has to be tried again.
+    async fn next_attempt(&self, destination: &str) -> Result<Option<Timestamp>>;
+
+    /// The destination knows this revision now.
+    async fn delivered(
+        &self,
+        destination: &str,
+        pending: &Pending,
+        refs: Vec<String>,
+    ) -> Result<()>;
+
+    /// The destination knows all that this message tells. The next change waits
+    /// until `not_before`.
+    async fn group_delivered(
+        &self,
+        destination: &str,
+        group: PendingGroup,
+        refs: Vec<String>,
+        not_before: Timestamp,
+    ) -> Result<()>;
+
+    async fn failed(
+        &self,
+        destination: &str,
+        incidents: Vec<i64>,
+        error: String,
+        next: Timestamp,
+    ) -> Result<()>;
+
+    /// Forgets the failures of a destination that has been fixed.
+    async fn retry_now(&self, destination: &str) -> Result<()>;
+
+    /// The open ones, the most severe first, or the others, the latest first.
+    async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>>;
+
+    /// Everything there is, counted by all that a `Filter` looks at.
+    async fn tallies(&self) -> Result<Vec<Tally>>;
+
+    async fn incident(&self, id: i64) -> Result<Option<Incident>>;
+
+    /// What happened to an incident, in order.
+    async fn changes(&self, id: i64) -> Result<Vec<Change>>;
+
+    /// When each incident that was going on after `from` began and ended: the open
+    /// ones first, and then the latest.
+    async fn spans(&self, from: Timestamp, filter: Filter, limit: u32) -> Result<Vec<Span>>;
+
+    /// Whether something that the destination has to know keeps failing, or was
+    /// given up.
+    async fn stuck(&self, destination: &str) -> Result<bool>;
+
+    async fn health(&self, destination: &str) -> Result<Health>;
+
+    async fn last_event(&self, source: &str) -> Result<Option<Timestamp>>;
+
+    /// Deletes what ended before `before`. An open incident is never deleted.
+    async fn prune(&self, before: Timestamp) -> Result<usize>;
+
+    async fn channel_state(&self, destination: &str, key: &str) -> Result<Option<String>>;
+
+    /// `None` forgets it.
+    async fn set_channel_state(
+        &self,
+        destination: &str,
+        key: &str,
+        value: Option<String>,
+    ) -> Result<()>;
+}

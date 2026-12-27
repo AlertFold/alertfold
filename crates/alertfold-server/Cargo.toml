@@ -13,6 +13,10 @@ name = "alertfold"
 name = "alertfold"
 path = "src/main.rs"
 
+[features]
+# The tests that any store has to pass, for whoever writes another one.
+testing = []
+
 [dependencies]
 askama.workspace = true
 async-trait.workspace = true

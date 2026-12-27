@@ -8,7 +8,7 @@ pub mod template;
 
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use alertfold_sdk::{Nature, Severity};
@@ -43,7 +43,7 @@ pub struct Telegram {
     group_templates: BTreeMap<Nature, GroupTemplate>,
     /// Why the last message about a nature could not use its template.
     problems: Mutex<BTreeMap<Own, String>>,
-    store: Store,
+    store: Arc<dyn Store>,
     destination: String,
 }
 
@@ -64,7 +64,7 @@ impl Telegram {
         http: reqwest::Client,
         config: &TelegramConfig,
         token: Secret,
-        store: Store,
+        store: Arc<dyn Store>,
         destination: String,
     ) -> Self {
         Self {
@@ -529,7 +529,7 @@ mod tests {
             crate::channels::http_client().unwrap(),
             &config,
             Secret::from(TOKEN),
-            Store::in_memory().unwrap(),
+            Arc::new(crate::store::Sqlite::in_memory().unwrap()),
             "ops".into(),
         )
     }
