@@ -44,6 +44,9 @@ macro_rules! store_suite {
             only_an_open_incident_of_the_destination_can_be_acted_on,
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
             a_silence_does_not_hide_what_gets_worse,
+            what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
+            a_group_silenced_on_its_way_is_told_the_end,
+            the_end_is_told_if_it_was_told_before_a_silence,
             the_history_says_what_happened,
             spans_are_those_going_on_since_then,
             some_sources_can_be_read_apart,
@@ -575,6 +578,87 @@ pub async fn a_silence_does_not_hide_what_gets_worse<S: Store>(new: impl AsyncFn
     )
     .await;
     assert_eq!(told(&store, 5).await.unwrap().incident.silenced, None);
+}
+
+pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    for arrives in [true, false] {
+        let store = new().await;
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        let first = pending(&store, 0).await.unwrap();
+        let id = first.incident.id;
+        assert!(act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        if arrives {
+            let refs = vec!["m1".into()];
+            store.delivered("ops", &first, refs).await.unwrap();
+            let end = told(&store, 2).await.unwrap();
+            assert_eq!(end.incident.status, Status::Resolved);
+            assert_eq!(end.told, Some((Status::Open, Severity::Warning)));
+            assert_eq!(end.refs, ["m1"]);
+        } else {
+            let failed = store.failed("ops", vec![id], "no".into(), at(2));
+            failed.await.unwrap();
+        }
+        assert!(pending(&store, 9).await.is_none());
+        assert_eq!(store.next_attempt("ops").await.unwrap(), None);
+    }
+
+    // One that was deleted in the meantime does not come back.
+    let store = new().await;
+    send(&store, Event::Notice(details("n", Severity::Info)), 0).await;
+    let notice = pending(&store, 0).await.unwrap();
+    assert_eq!(store.prune(at(1)).await.unwrap(), 1);
+    store
+        .delivered("ops", &notice, vec!["m1".into()])
+        .await
+        .unwrap();
+    assert!(pending(&store, 1).await.is_none());
+}
+
+pub async fn a_group_silenced_on_its_way_is_told_the_end<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    for key in ["a", "b"] {
+        send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+    }
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let (id, a) = (group.id, group.members[0].incident.id);
+    assert!(act(&store, a, Action::Silence(None), 1).await);
+    send(&store, Event::resolved("a"), 2).await;
+    store
+        .group_delivered("ops", group, vec!["m1".into()], at(2))
+        .await
+        .unwrap();
+
+    // It is still in the same message.
+    let group = next_group(&store, 2).await.unwrap();
+    assert_eq!((group.id, group.refs.as_slice()), (id, &["m1".into()][..]));
+    let members: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| (m.incident.title.as_str(), m.incident.status))
+        .collect();
+    assert_eq!(
+        members,
+        [("b is down", Status::Open), ("a is down", Status::Resolved)]
+    );
+}
+
+/// When a silence ends it is told as if it was new, but its message is there.
+pub async fn the_end_is_told_if_it_was_told_before_a_silence<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+    let id = told(&store, 0).await.unwrap().incident.id;
+    act(&store, id, Action::Silence(Some(10)), 1).await;
+    told(&store, 1).await.unwrap();
+    assert_eq!(store.wake(at(11)).await.unwrap(), 1);
+    act(&store, id, Action::Silence(None), 12).await;
+    send(&store, Event::resolved("db-1"), 13).await;
+    let end = told(&store, 13).await.unwrap();
+    assert_eq!(end.incident.status, Status::Resolved);
+    assert_eq!(end.refs, ["m1"]);
 }
 
 pub async fn the_history_says_what_happened<S: Store>(new: impl AsyncFn() -> S) {

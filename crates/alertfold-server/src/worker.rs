@@ -495,6 +495,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_alert_is_silenced_and_ends_during_the_first_send() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = worker(&fake);
+        let store = &worker.store;
+        let event = Routed {
+            event: other("backup", Severity::Warning),
+            destinations: vec!["ops".into()],
+        };
+        store
+            .ingest("test", vec![event], Timestamp::now())
+            .await
+            .unwrap();
+        let next = store
+            .next_pending("ops", worker.grouping.clone(), Timestamp::now())
+            .await
+            .unwrap();
+        let Some(Next::One(pending)) = next else {
+            panic!("expected a pending alert")
+        };
+
+        // The channel has accepted the message. Pause before saving its ID.
+        let refs = worker.deliver(&pending).await.unwrap();
+        let target = Target::Incident(pending.incident.id);
+        let silence = crate::store::Action::Silence(None);
+        assert!(
+            store
+                .act(None, target, silence, "Mira", Timestamp::now())
+                .await
+                .unwrap()
+        );
+        let end = Routed {
+            event: Event::resolved("backup"),
+            destinations: Vec::new(),
+        };
+        store
+            .ingest("test", vec![end], Timestamp::now())
+            .await
+            .unwrap();
+
+        store.delivered("ops", &pending, refs).await.unwrap();
+        worker.step().await.unwrap();
+        assert_eq!(
+            *fake.log.lock().unwrap(),
+            ["send open warning", "edit m1 resolved warning"]
+        );
+    }
+
+    #[tokio::test]
     async fn a_message_that_is_gone_is_sent_again() {
         let fake = Fake {
             can_edit: true,
