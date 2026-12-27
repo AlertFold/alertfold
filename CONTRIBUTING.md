@@ -23,6 +23,11 @@ and, in `web`, `ALERTFOLD_URL=http://127.0.0.1:8080 bun run dev`.
 Their types are made from the Rust ones. After changing what `api.rs` answers:
 `UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages`.
 
+To see how alerts look in a real channel, `scripts/try-channel.py discord` or
+`scripts/try-channel.py slack --channel C0123456789` sends some invented ones. Use a
+channel for tests, and put its secret in `.env`, which Git ignores:
+`DISCORD_WEBHOOK` or `SLACK_BOT_AUTH_TOKEN`.
+
 - `crates/alertfold-sdk` (Apache-2.0) is the event format and the client. It
   never depends on the server, or on anything copyleft.
 - `crates/alertfold-server` (AGPL-3.0) is everything else. A new tool is a module
