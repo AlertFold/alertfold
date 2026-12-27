@@ -28,6 +28,9 @@ Their types are made from the Rust ones. After changing what `api.rs` answers:
 - `crates/alertfold-server` (AGPL-3.0) is everything else. A new tool is a module
   in `sources`, and a new channel is a `Channel` in `channels`: nothing outside
   that folder should know how a channel works.
+- A source can have an area of its own in the pages: what it answers is a module
+  in `modules`, and what it shows is in `web/src/routes` and in the list of
+  `web/src/lib/modules.ts`. The general lists leave out what it sends.
 - Examples, tests, demos and pictures use the invented network below, and never
   anything from a real one.
 

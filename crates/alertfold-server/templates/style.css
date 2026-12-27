@@ -1,28 +1,62 @@
 :root {
   color-scheme: light dark;
-  --back: light-dark(#f5f4f0, #14151a);
-  --card: light-dark(#ffffff, #1d1f26);
-  --line: light-dark(#dddad1, #30333d);
-  --text: light-dark(#1f2026, #e8e6df);
-  --soft: light-dark(#62636b, #a0a2ab);
-  --critical: light-dark(#c22f2f, #ff7a70);
-  --warning: light-dark(#a35a00, #f2aa4c);
-  --info: light-dark(#2563a8, #7db4f0);
-  --resolved: light-dark(#2f7a4b, #6cc98d);
+  /* As in web/src/index.css. */
+  --back: light-dark(#eef1f4, #12161d);
+  --card: light-dark(#ffffff, #1b1f27);
+  --line: light-dark(#d5dbe3, #2e3541);
+  --hover: light-dark(#e3e8ed, #262c37);
+  --text: light-dark(#1a2230, #e6eaf0);
+  --soft: light-dark(#566172, #9aa5b5);
+  --critical: light-dark(#b32825, #ff8a82);
+  --info: light-dark(#2f66ab, #6aa3e0);
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
   background: var(--back);
   color: var(--text);
-  font: 15px/1.5 system-ui, sans-serif;
+  font: 15px/1.5 "Schibsted Grotesk Variable", system-ui, sans-serif;
 }
-header, main { max-width: 60rem; margin: 0 auto; padding: 1.25rem 1rem; }
-header { display: flex; align-items: center; justify-content: space-between; padding-bottom: 0; }
+
+/* The menus, as the other pages have them. */
+.areas { background: var(--card); border-bottom: 1px solid var(--line); }
 .name {
-  font: 600 1.25rem ui-monospace, monospace;
+  display: block;
+  padding: .9rem 1.25rem;
   color: inherit;
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -.025em;
   text-decoration: none;
+}
+.areas nav { display: flex; gap: .125rem; padding: 0 .75rem .75rem; overflow-x: auto; }
+.areas nav a {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding: .375rem .625rem;
+  border-radius: 6px;
+  color: var(--soft);
+  text-decoration: none;
+}
+.areas nav a:hover { background: var(--hover); color: var(--text); }
+.areas nav a[aria-current] { background: var(--text); color: var(--back); font-weight: 500; }
+.areas nav p { display: none; margin: 0; padding: 1.25rem .625rem .25rem; color: var(--soft); font-size: .875rem; }
+.areas svg { flex: none; width: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.area { min-width: 0; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.5rem; padding: 0 1rem; border-bottom: 1px solid var(--line); }
+.top h1 { margin: 0; padding: .75rem 0; font-size: 1.0625rem; font-weight: 650; }
+.top nav { display: flex; gap: .25rem; align-self: end; margin-bottom: -1px; }
+.top nav a { padding: .75rem .625rem; border-bottom: 2px solid transparent; color: var(--soft); text-decoration: none; }
+.top nav a:hover { color: var(--text); }
+.top nav a[aria-current] { border-color: var(--text); color: var(--text); font-weight: 500; }
+main { max-width: 100rem; margin: 0 auto; padding: 1.5rem 1rem; }
+@media (min-width: 64rem) {
+  body { display: grid; grid-template-columns: 14.5rem minmax(0, 1fr); min-height: 100dvh; }
+  .areas { position: sticky; top: 0; height: 100dvh; overflow-y: auto; border: 0; border-right: 1px solid var(--line); }
+  .areas nav { display: grid; }
+  .areas nav p { display: block; }
+  .top, main { padding-inline: 2rem; }
 }
 
 a:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
@@ -46,8 +80,6 @@ dd.error, dd.link { flex-basis: 100%; }
 dd.error { color: var(--critical); }
 dd.link a { color: var(--info); }
 
-header nav { display: flex; gap: 1rem; }
-header nav a { color: var(--soft); }
 [hidden] { display: none !important; }
 fieldset { margin: 0; padding: 0; border: 0; }
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
@@ -89,8 +121,7 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
 #config { font: .85rem/1.5 ui-monospace, monospace; }
 .only { display: block; margin: .5rem 0; }
 
-/* The playground: the template next to its message, and the values below. */
-.bench-page > :is(header, main) { max-width: 78rem; }
+/* The template next to its message, and the values below. */
 input:not([type=checkbox]) {
   width: 100%;
   min-width: 0;

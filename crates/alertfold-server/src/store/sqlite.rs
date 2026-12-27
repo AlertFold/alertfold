@@ -350,6 +350,7 @@ impl Store for Sqlite {
                    AND (?3 IS NULL OR severity = ?3)
                    AND (?4 IS NULL OR source = ?4)
                    AND (?5 IS NULL OR status = ?5)
+                   AND source NOT IN (SELECT value FROM json_each(?7))
                  ORDER BY CASE WHEN ?1 THEN
                               CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
                           END, last_seen DESC, id DESC
@@ -362,7 +363,8 @@ impl Store for Sqlite {
                     filter.severity.map(Severity::as_str),
                     filter.source,
                     filter.status.map(Status::as_str),
-                    limit
+                    limit,
+                    to_json(&filter.except)?
                 ],
                 incident,
             )?;
@@ -433,6 +435,7 @@ impl Store for Sqlite {
                    AND (?3 IS NULL OR severity = ?3)
                    AND (?4 IS NULL OR source = ?4)
                    AND (?5 IS NULL OR status = ?5)
+                   AND source NOT IN (SELECT value FROM json_each(?7))
                  ORDER BY status = 'open' DESC, first_seen DESC, id DESC
                  LIMIT ?6",
             )?;
@@ -443,7 +446,8 @@ impl Store for Sqlite {
                     filter.severity.map(Severity::as_str),
                     filter.source,
                     filter.status.map(Status::as_str),
-                    limit
+                    limit,
+                    to_json(&filter.except)?
                 ],
                 |row| {
                     let end: Option<i64> = row.get("resolved_at")?;
@@ -462,6 +466,22 @@ impl Store for Sqlite {
                     })
                 },
             )?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            // It was last seen after it was first seen, and that has an index.
+            let mut statement = t.prepare(
+                "SELECT * FROM known_incidents
+                 WHERE last_seen >= ?1 AND first_seen >= ?1
+                   AND source IN (SELECT value FROM json_each(?2))
+                 ORDER BY first_seen DESC, id DESC",
+            )?;
+            let rows = statement
+                .query_map(params![from.as_millisecond(), to_json(&sources)?], incident)?;
             Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await

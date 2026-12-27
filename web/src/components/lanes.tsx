@@ -11,16 +11,15 @@ const MAX_ROWS = 12
 const COLUMNS = 'grid grid-cols-[7.5rem_minmax(0,1fr)] sm:grid-cols-[13rem_minmax(0,1fr)]'
 
 /** One lane per category. Folded, it is one strip; unfolded, one bar per alert. */
-export function Lanes({ history, only }: { history: History; only?: Nature }) {
+export function Lanes({ history }: { history: History }) {
   const [unfolded, setUnfolded] = useState<Partial<Record<Nature, boolean>>>({})
   const [from, to] = [Date.parse(history.from), Date.parse(history.to)]
   const place = (at: number) => ((Math.min(to, Math.max(from, at)) - from) / (to - from)) * 100
   const marks = ticks(from, to)
 
   return (
-    <div className="rounded-lg border bg-card py-2">
+    <div className="pb-2">
       {keys(NATURES)
-        .filter((nature) => !only || nature === only)
         .map((nature) => {
           const spans = history.spans.filter((span) => span.nature === nature)
           const open = unfolded[nature] ?? false
@@ -34,7 +33,7 @@ export function Lanes({ history, only }: { history: History; only?: Nature }) {
                   disabled={spans.length === 0}
                   title={spans.length ? (open ? 'Fold' : 'Unfold') : undefined}
                   onClick={() => setUnfolded({ ...unfolded, [nature]: !open })}
-                  className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left enabled:cursor-pointer enabled:hover:bg-muted disabled:text-muted-foreground sm:px-3"
+                  className="flex min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left enabled:cursor-pointer enabled:hover:bg-muted disabled:text-muted-foreground sm:px-4"
                 >
                   <Chevron open={open} hidden={spans.length === 0} />
                   <span className="flex-1 truncate">{NATURES[nature]}</span>
@@ -166,7 +165,13 @@ function Unfolded(props: { spans: Span[]; to: number; place: (at: number) => num
       })}
       {spans.length > MAX_ROWS && (
         <li className="py-0.5 pl-8 text-sm text-muted-foreground">
-          and {spans.length - MAX_ROWS} more, in the lists below
+          <Link
+            to="/alerts"
+            search={{ nature: spans[0].nature, status: spans[MAX_ROWS].status }}
+            className="underline underline-offset-4"
+          >
+            and {spans.length - MAX_ROWS} more
+          </Link>
         </li>
       )}
     </ul>

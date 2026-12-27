@@ -55,11 +55,12 @@ const columns = helper.columns([
 ])
 
 const STYLES: Record<string, string> = {
-  alert: 'w-full max-w-0 whitespace-normal pl-3',
-  nature: 'max-md:hidden text-muted-foreground',
-  source: 'max-md:hidden text-muted-foreground',
-  count: 'max-sm:hidden text-right tabular-nums text-muted-foreground',
-  when: 'text-right tabular-nums pr-3 text-muted-foreground',
+  alert: 'whitespace-normal pl-4',
+  // By the room of the table, and not of the page.
+  nature: '@max-4xl:hidden w-32 text-muted-foreground',
+  source: '@max-2xl:hidden w-36 truncate text-muted-foreground',
+  count: '@max-xl:hidden w-20 text-right tabular-nums text-muted-foreground',
+  when: 'w-28 text-right tabular-nums pr-4 text-muted-foreground',
 }
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
@@ -74,8 +75,8 @@ export function AlertTable({ incidents, label }: { incidents: Incident[]; label:
     onSortingChange: setSorting,
   })
   return (
-    <div className="overflow-hidden rounded-lg border bg-card">
-      <Table aria-label={label}>
+    <div className="@container">
+      <Table aria-label={label} className="table-fixed">
         <TableHeader>
           {table.getHeaderGroups().map((group) => (
             <TableRow key={group.id} className="hover:bg-transparent">
@@ -89,12 +90,12 @@ export function AlertTable({ incidents, label }: { incidents: Incident[]; label:
                   >
                     <button
                       type="button"
-                      className="cursor-pointer hover:text-foreground"
+                      className="relative cursor-pointer hover:text-foreground"
                       onClick={header.column.getToggleSortingHandler()}
                       title={header.column.id === 'alert' ? 'Sort by severity' : undefined}
                     >
                       <table.FlexRender header={header} />
-                      <span aria-hidden className="ml-1 inline-block w-2">
+                      <span aria-hidden className="absolute left-full">
                         {sorted && (sorted === 'asc' ? '↑' : '↓')}
                       </span>
                     </button>
@@ -140,7 +141,9 @@ function Title({ incident }: { incident: Incident }) {
           {service && !title.includes(service) && (
             <span className="max-w-1/2 shrink-0 truncate font-medium">{shortDigests(service)}</span>
           )}
-          {incident.summary && <span className="truncate">{incident.summary}</span>}
+          {incident.summary && (
+            <span className="truncate">{incident.summary.split('\n').filter(Boolean).join(', ')}</span>
+          )}
         </p>
         <p className="flex flex-wrap gap-x-4 text-muted-foreground empty:hidden">
           {incident.acknowledged_by && (

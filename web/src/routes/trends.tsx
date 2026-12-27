@@ -1,67 +1,95 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { cn } from 'cn'
+import { Panel } from '@/components/area'
 import { Range } from '@/components/range'
-import { FILL, Legend, Mark } from '@/components/severity'
+import { FILL, Legend } from '@/components/severity'
+import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { historyQuery, overviewQuery } from '@/lib/api'
 import { keys, NATURES, SEVERITIES } from '@/lib/filter'
-import { byNature, type Day, loudest, perDay } from '@/lib/spans'
+import { modulesOf } from '@/lib/modules'
+import { byNature, loudest, perDay } from '@/lib/spans'
+import { many } from '@/lib/text'
 import { date, days as lastDays, duration } from '@/lib/time'
+import type { History } from '@/lib/types'
+import { DashboardArea } from './dashboard'
 
-const RANGES = [
+export const TRENDS_RANGES = [
   { days: 7, label: '7 days' },
   { days: 30, label: '30 days' },
   { days: 90, label: '90 days' },
 ] as const
+const SERIES = keys(SEVERITIES).map((key) => ({ key, title: SEVERITIES[key], fill: FILL[key] }))
 const NONE = {}
 const route = getRouteApi('/trends')
 
 export function Trends() {
   const { days = 30 } = route.useSearch()
   const navigate = route.useNavigate()
-  const { data: overview } = useQuery(overviewQuery)
   const { data: history, isError } = useQuery(historyQuery(days, NONE))
-  const kept = overview?.retention_days ?? Infinity
+  const range = (
+    <Range
+      options={TRENDS_RANGES}
+      value={days}
+      onChange={(days) => navigate({ search: { days: days === 30 ? undefined : days } })}
+    />
+  )
+  return (
+    <DashboardArea page="trends" actions={range}>
+      {history ? <Found days={days} history={history} /> : !isError && <Skeleton className="h-96" />}
+    </DashboardArea>
+  )
+}
 
-  if (!history) return isError ? null : <Skeleton className="h-96" />
+function Found({ days, history }: { days: number; history: History }) {
+  const { data: overview } = useQuery(overviewQuery)
+  const kept = overview?.retention_days ?? Infinity
   const starts = lastDays(days, Date.parse(history.to))
   const began = history.spans.filter((span) => Date.parse(span.start) >= starts[0])
   const natures = byNature(began).filter((row) => row.alerts > 0)
   const loud = loudest(began, 10)
+  const found = perDay(began, starts)
+  const step = Math.ceil(starts.length / 8)
+  const slots = starts.map((start, index) => ({
+    start,
+    title: date(start),
+    label: (starts.length - 1 - index) % step === 0 ? date(start) : undefined,
+  }))
   return (
-    <div className="grid gap-10">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <h1>
-          {began.length} {began.length === 1 ? 'alert' : 'alerts'} in {days} days
-        </h1>
-        <Range
-          options={RANGES}
-          value={days}
-          onChange={(days) => navigate({ search: { days: days === 30 ? undefined : days } })}
-        />
-      </div>
-      {(kept < days || history.truncated) && (
-        <p className="-mt-6 text-muted-foreground">
-          {history.truncated
-            ? 'There are too many to count, and the oldest are missing.'
-            : `Alerts that ended more than ${kept} days ago are deleted, so they are missing here.`}
+    <div className="grid gap-6">
+      <div>
+        <p className="headline">
+          {many(began.length, 'alert')} in {days} days
         </p>
-      )}
-      <section>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h2>New alerts per day</h2>
-          <Legend />
-        </div>
-        <PerDay found={perDay(began, starts)} />
-      </section>
+        <p className="mt-1 text-muted-foreground empty:hidden">
+          {history.truncated && 'There are too many to count, and the oldest are missing. '}
+          {!history.truncated &&
+            kept < days &&
+            `Alerts that ended more than ${kept} days ago are deleted, so they are missing here. `}
+          {modulesOf(overview).map(({ kind, title, to }) => (
+            <span key={kind}>
+              Without {title}, which has{' '}
+              <Link to={to} className="underline underline-offset-4">
+                its own page
+              </Link>
+              .
+            </span>
+          ))}
+        </p>
+      </div>
+      <Panel title="New alerts per day" more={<Legend />}>
+        <TimeBars
+          slots={slots}
+          counts={found.map((day) => day.counts)}
+          series={SERIES}
+          nothing="No new alerts"
+        />
+      </Panel>
       {began.length > 0 && (
-        <div className="grid gap-10 lg:grid-cols-2">
-          <section className="min-w-0">
-            <h2 className="mb-3">Time to resolve</h2>
-            <div className="rounded-lg border bg-card px-2 py-1">
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <Panel title="Time to resolve">
+            <div className="px-2 pb-2">
               <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
@@ -91,10 +119,9 @@ export function Trends() {
                 </TableBody>
               </Table>
             </div>
-          </section>
-          <section className="min-w-0">
-            <h2 className="mb-3">What alerts the most</h2>
-            <ol className="grid gap-2">
+          </Panel>
+          <Panel title="What alerts the most">
+            <ol className="grid grid-cols-[minmax(0,1fr)] gap-2 px-4 pb-4">
               {loud.map((row) => (
                 <li key={row.source + row.name}>
                   <div className="flex justify-between gap-4 text-sm">
@@ -102,8 +129,8 @@ export function Trends() {
                       {row.name}{' '}
                       {row.name !== row.source && (
                         <Link
-                          to="/"
-                          search={{ source: row.source }}
+                          to="/alerts"
+                          search={{ source: row.source, status: 'resolved' }}
                           className="text-muted-foreground hover:underline"
                         >
                           from {row.source}
@@ -121,105 +148,9 @@ export function Trends() {
                 </li>
               ))}
             </ol>
-          </section>
+          </Panel>
         </div>
       )}
     </div>
-  )
-}
-
-/** A round number that nothing goes over, and that has a round half. */
-function ceiling(most: number) {
-  const size = 10 ** Math.floor(Math.log10(Math.max(1, most)))
-  return Math.max(4, [1, 2, 4, 6, 8, 10].map((n) => n * size).find((n) => n >= most) ?? most)
-}
-
-function PerDay({ found }: { found: Day[] }) {
-  const top = ceiling(Math.max(...found.map((day) => day.total)))
-  const step = Math.ceil(found.length / 8)
-  return (
-    <>
-      <div className="rounded-lg border bg-card px-4 pt-5 pb-3">
-        <div className="relative ml-8 h-52">
-          {[top, top / 2, 0].map((value) => (
-            <div
-              key={value}
-              className="absolute inset-x-0 border-t"
-              style={{ bottom: `${(value / top) * 100}%` }}
-            >
-              <span className="absolute -left-8 w-6 -translate-y-1/2 text-right text-xs text-muted-foreground tabular-nums">
-                {value}
-              </span>
-            </div>
-          ))}
-          <div className="absolute inset-0 flex">
-            {found.map((day) => (
-              <Tooltip key={day.start}>
-                <TooltipTrigger
-                  aria-label={`${date(day.start)}: ${day.total}`}
-                  className="flex h-full flex-1 flex-col-reverse items-center gap-0.5 rounded-xs hover:bg-muted/60"
-                >
-                  {keys(SEVERITIES)
-                    .filter((severity) => day.counts[severity] > 0)
-                    .map((severity) => (
-                      <span
-                        key={severity}
-                        className={cn('w-3/4 max-w-6 last:rounded-t', FILL[severity])}
-                        style={{ height: `${(day.counts[severity] / top) * 100}%` }}
-                      />
-                    ))}
-                </TooltipTrigger>
-                <TooltipContent className="text-sm">
-                  <p className="opacity-75">{date(day.start)}</p>
-                  {day.total === 0 && <p>No new alerts</p>}
-                  {keys(SEVERITIES)
-                    .filter((severity) => day.counts[severity] > 0)
-                    .map((severity) => (
-                      <p key={severity} className="flex items-center gap-2">
-                        <Mark severity={severity} />
-                        {day.counts[severity]} {SEVERITIES[severity].toLowerCase()}
-                      </p>
-                    ))}
-                </TooltipContent>
-              </Tooltip>
-            ))}
-          </div>
-        </div>
-        <div className="mt-1.5 ml-8 flex text-xs text-muted-foreground" aria-hidden>
-          {found.map((day, index) => (
-            <span key={day.start} className="relative h-4 flex-1">
-              {(found.length - 1 - index) % step === 0 && (
-                <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap">
-                  {date(day.start)}
-                </span>
-              )}
-            </span>
-          ))}
-        </div>
-      </div>
-      <details className="mt-2 text-sm">
-        <summary className="w-fit cursor-pointer rounded text-muted-foreground">Show as a table</summary>
-        <Table className="mt-2 w-auto">
-          <TableHeader>
-            <TableRow>
-              {['Day', ...Object.values(SEVERITIES), 'All'].map((title) => (
-                <TableHead key={title}>{title}</TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {found.toReversed().map((day) => (
-              <TableRow key={day.start}>
-                <TableCell>{date(day.start)}</TableCell>
-                {keys(SEVERITIES).map((severity) => (
-                  <TableCell key={severity}>{day.counts[severity]}</TableCell>
-                ))}
-                <TableCell>{day.total}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </details>
-    </>
   )
 }

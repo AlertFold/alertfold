@@ -4,7 +4,10 @@
       "acknowledged_by": null,
       "count": 1,
       "labels": {
+        "duration": "4h",
+        "events": "6",
         "ip": "198.51.100.23",
+        "outcome": "blocked",
         "scenario": "crowdsecurity/ssh-bf",
         "target_user": "root"
       },
@@ -29,8 +32,11 @@
       "acknowledged_by": null,
       "count": 1,
       "labels": {
+        "duration": "4h",
+        "events": "5",
         "ip": "198.51.100.40",
         "method": "GET",
+        "outcome": "blocked",
         "scenario": "crowdsecurity/http-sensitive-files",
         "status": "404",
         "target_uri": "/.env, /.git/config, /backup.sql, /.aws/credentials, /db.sql",

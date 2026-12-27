@@ -40,6 +40,43 @@ export function days(count: number, now: number) {
   )
 }
 
+/** A part of the time of a chart. Only some have a label below. */
+export interface Slot {
+  start: number
+  title: string
+  label?: string
+}
+
+/** The hours, the quarters of a day or the days that touch the last `count` days. */
+export function slots(count: number, to: number): Slot[] {
+  const from = to - count * DAY
+  const hours = count <= 1 ? 1 : count <= 7 ? 6 : 24
+  const found: Slot[] = []
+  const at = new Date(from)
+  at.setHours(hours === 1 ? at.getHours() : 0, 0, 0, 0)
+  while (at.getTime() <= to) {
+    const start = at.getTime()
+    const hour = at.getHours()
+    at.setHours(hour + hours)
+    const end = at.getTime()
+    if (end <= from) continue
+    const title =
+      hours === 24 ? date(start) : `${short(start)} to ${CLOCK.format(new Date(end))}`
+    const label =
+      hours === 1 ? (hour % 3 === 0 ? CLOCK.format(start) : undefined) : hour === 0 ? date(start) : undefined
+    found.push({ start, title, label })
+  }
+  if (hours < 24) return found
+  const step = Math.ceil(found.length / 8)
+  return found.map((slot, index) =>
+    (found.length - 1 - index) % step === 0 ? slot : { ...slot, label: undefined },
+  )
+}
+
+/** In which slot each one is, or none if it was before them all. */
+export const slotOf = (slots: Pick<Slot, 'start'>[], at: number) =>
+  slots.findLastIndex((slot) => slot.start <= at)
+
 /** Where to put the marks of a time axis, at round hours or days. */
 export function ticks(from: number, to: number) {
   const length = to - from

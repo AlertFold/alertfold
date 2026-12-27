@@ -96,6 +96,8 @@ pub struct Filter {
     pub nature: Option<Nature>,
     pub severity: Option<Severity>,
     pub source: Option<String>,
+    /// Without what these sent.
+    pub except: Vec<String>,
 }
 
 /// What somebody does about an incident.
@@ -207,6 +209,9 @@ pub trait Store: Send + Sync {
     /// When each incident that was going on after `from` began and ended: the open
     /// ones first, and then the latest.
     async fn spans(&self, from: Timestamp, filter: Filter, limit: u32) -> Result<Vec<Span>>;
+
+    /// What these sources first told after `from`, the latest first.
+    async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
     /// Whether something that the destination has to know keeps failing, or was
     /// given up.

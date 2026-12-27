@@ -14,6 +14,8 @@
   --critical: light-dark(#c8322f, #e5534b);
   --warning: light-dark(#e39a26, #cf9028);
   --info: light-dark(#3b78c4, #4f8fd9);
+  /* What did not really happen. */
+  --faint: light-dark(#a9b4c3, #5d626b);
   /* The same as text. */
   --critical-text: light-dark(#b32825, #ff8a82);
   --good-text: light-dark(#2a6e43, #6cc98d);
@@ -39,6 +41,7 @@
   --color-critical: var(--critical);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --color-faint: var(--faint);
   --color-critical-text: var(--critical-text);
   --color-good-text: var(--good-text);
 }
@@ -54,17 +57,24 @@
     font-size: 0.9375rem;
   }
   h1 {
-    font-size: 1.75rem;
+    font-size: 1.0625rem;
     font-weight: 650;
-    line-height: 1.2;
-    letter-spacing: -0.015em;
   }
   h2 {
-    font-size: 1.0625rem;
+    font-size: 1rem;
     font-weight: 600;
   }
   :is(a, button, summary):focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+}
+
+/* What the page says before anything else. */
+@utility headline {
+  font-size: 1.75rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
 }

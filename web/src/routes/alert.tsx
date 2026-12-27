@@ -2,13 +2,17 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import type { ReactNode } from 'react'
+import { Area } from '@/components/area'
 import { FILL, HEIGHT, Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, incidentQuery, overviewQuery } from '@/lib/api'
 import { NATURES, SEVERITIES } from '@/lib/filter'
+import { kindOf } from '@/lib/modules'
 import { silencedText } from '@/lib/text'
 import { duration, exact } from '@/lib/time'
-import type { Change, Incident } from '@/lib/types'
+import type { Change, Incident, IncidentPage, SourceKind } from '@/lib/types'
+import { AlertsArea } from './alerts'
+import { crowdsecTabs } from './crowdsec'
 
 const route = getRouteApi('/alerts/$id')
 
@@ -18,22 +22,35 @@ export function AlertPage() {
   const { data: overview } = useQuery(overviewQuery)
   if (error instanceof ApiError && [400, 404].includes(error.status)) {
     return (
-      <>
-        <h1>There is no such alert</h1>
+      <AlertsArea>
+        <p className="headline">There is no such alert</p>
         {overview && (
           <p className="mt-2 text-muted-foreground">
             Alerts that ended more than {overview.retention_days} days ago are deleted.
           </p>
         )}
-      </>
+      </AlertsArea>
     )
   }
-  if (!data) return error ? null : <Skeleton className="h-80" />
-  const { incident, changes } = data
+  // Without knowing what it is, the menu on top would change under the pointer.
+  if (!data || !overview) return error ? null : <Skeleton className="m-8 h-80" />
+  const kind = kindOf(overview, data.incident)
+  const page = <Page {...data} kind={kind} />
+  return kind === 'crowdsec' ? (
+    <Area title="CrowdSec" tabs={crowdsecTabs()}>
+      {page}
+    </Area>
+  ) : (
+    <AlertsArea status={data.incident.status}>{page}</AlertsArea>
+  )
+}
+
+function Page({ incident, changes, kind }: IncidentPage & { kind?: SourceKind | null }) {
+  const address = kind === 'crowdsec' ? incident.labels.ip : undefined
   return (
     <article className="grid gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="min-w-0">
-        <h1 className="max-w-[40ch] wrap-anywhere">{incident.title}</h1>
+        <h2 className="headline max-w-[40ch] wrap-anywhere">{incident.title}</h2>
         <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="flex items-center gap-2">
             <Mark severity={incident.severity} ended={incident.status !== 'open'} />
@@ -46,8 +63,19 @@ export function AlertPage() {
         {incident.summary && (
           <p className="mt-5 max-w-[75ch] whitespace-pre-line wrap-anywhere">{incident.summary}</p>
         )}
-        {incident.links.length > 0 && (
+        {(address || incident.links.length > 0) && (
           <ul className="mt-4 flex flex-wrap gap-x-5">
+            {address && (
+              <li>
+                <Link
+                  to="/crowdsec/attacks"
+                  search={{ address, days: 30 }}
+                  className="underline underline-offset-4"
+                >
+                  All its attacks
+                </Link>
+              </li>
+            )}
             {incident.links.map((link) => (
               <li key={link.url + link.title}>
                 <a
@@ -66,12 +94,12 @@ export function AlertPage() {
       </div>
       <dl className="content-start self-start rounded-lg border bg-card px-4 py-2 text-sm">
         <Fact name="Category">
-          <Link to="/" search={{ nature: incident.nature }} className="underline underline-offset-4">
+          <Link to="/alerts" search={{ nature: incident.nature, status: incident.status }} className="underline underline-offset-4">
             {NATURES[incident.nature]}
           </Link>
         </Fact>
         <Fact name="Source">
-          <Link to="/" search={{ source: incident.source }} className="underline underline-offset-4">
+          <Link to="/alerts" search={{ source: incident.source, status: incident.status }} className="underline underline-offset-4">
             {incident.source}
           </Link>
         </Fact>

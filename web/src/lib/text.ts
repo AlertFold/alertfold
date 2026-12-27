@@ -7,3 +7,12 @@ export const shortDigests = (text: string) =>
 
 export const silencedText = ({ by, until }: Silence) =>
   `Silenced by ${by} until ${until ? short(until) : 'it ends'}`
+
+export const lastDays = (days: number) => (days === 1 ? '24 hours' : `${days} days`)
+
+export const blockedNow = (count: number) =>
+  count === 0 ? 'No address is blocked now' : `${many(count, 'address is', 'addresses are')} blocked now`
+
+/** "1 alert", "1,200 alerts". */
+export const many = (count: number, one: string, several = `${one}s`) =>
+  `${count.toLocaleString()} ${count === 1 ? one : several}`
