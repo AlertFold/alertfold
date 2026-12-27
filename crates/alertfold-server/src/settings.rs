@@ -86,6 +86,7 @@ pub struct Destination<S = Secret> {
     pub email: Option<EmailConfig<S>>,
     pub ntfy: Option<NtfyConfig<S>>,
     pub discord: Option<DiscordConfig<S>>,
+    pub slack: Option<SlackConfig<S>>,
     /// Without it, each alert has a message of its own.
     pub grouping: Option<GroupingConfig>,
 }
@@ -163,6 +164,20 @@ pub struct DiscordConfig<S = Secret> {
     /// Anything less severe arrives without a sound.
     #[serde(default = "default_sound_from")]
     pub sound_from: Severity,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlackConfig<S = Secret> {
+    /// The one of the bot of an app, with the permission `chat:write`.
+    pub token: S,
+    /// Its number, or its name.
+    pub channel: String,
+    /// For some natures, instead of `channel`.
+    #[serde(default)]
+    pub channels: BTreeMap<Nature, String>,
+    #[serde(default = "default_slack_api")]
+    pub api_url: String,
 }
 
 /// Exactly one of `smtp` or `resend` has to be set.
@@ -266,6 +281,9 @@ fn default_min_severity() -> Severity {
 }
 fn default_telegram_api() -> String {
     "https://api.telegram.org".to_owned()
+}
+fn default_slack_api() -> String {
+    "https://slack.com/api".to_owned()
 }
 fn default_ntfy_url() -> String {
     "https://ntfy.sh".to_owned()
@@ -465,11 +483,12 @@ impl<S> Settings<S> {
                 destination.email.is_some(),
                 destination.ntfy.is_some(),
                 destination.discord.is_some(),
+                destination.slack.is_some(),
             ];
             if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
-                    "destination {:?} needs exactly one of `telegram`, `discord`, `ntfy`, \
-                     `email` or `webhook`",
+                    "destination {:?} needs exactly one of `telegram`, `slack`, `discord`, \
+                     `ntfy`, `email` or `webhook`",
                     destination.name
                 ));
             }
@@ -586,11 +605,21 @@ impl<S> Settings<S> {
                 }),
                 None => None,
             };
+            let slack = match destination.slack {
+                Some(slack) => Some(SlackConfig {
+                    token: read(slack.token)?,
+                    channel: slack.channel,
+                    channels: slack.channels,
+                    api_url: slack.api_url,
+                }),
+                None => None,
+            };
             destinations.push(Destination {
                 name: destination.name,
                 email,
                 ntfy,
                 discord,
+                slack,
                 telegram,
                 webhook,
                 grouping: destination.grouping,
