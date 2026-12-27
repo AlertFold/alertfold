@@ -171,14 +171,22 @@ impl Discord {
         }
         match self.post(&body, None).await {
             Err(Refusal::Said(FORUM_NEEDS_THREAD, _)) => {
-                body["thread_name"] = web::title(nature).into();
-                let sent = self.post(&body, None).await?;
-                let thread = sent.channel_id;
-                let name = name(Some(&thread), &sent.id);
+                // The message that opens a post stays at the top for good, also if it is
+                // deleted, so it is not an alert.
+                let title = web::title(nature);
+                let first = json!({
+                    "content": "Alertfold writes here about the alerts of this kind.",
+                    "thread_name": title,
+                    "allowed_mentions": {"parse": []},
+                    "flags": SILENT,
+                });
+                let thread = self.post(&first, None).await?.channel_id;
+                let kept = Some(thread.clone());
                 self.store
-                    .set_channel_state(&self.destination, &key, Some(thread))
+                    .set_channel_state(&self.destination, &key, kept)
                     .await?;
-                Ok(name)
+                let sent = self.post(&body, Some(&thread)).await?;
+                Ok(name(Some(&thread), &sent.id))
             }
             result => Ok(name(None, &result?.id)),
         }
@@ -470,7 +478,7 @@ fn escape_words(line: &str, out: &mut String) {
             continue;
         }
         for c in word.chars() {
-            if "\\*_~`|[]<".contains(c) {
+            if "\\*_~`|[]<@".contains(c) {
                 out.push('\\');
             }
             out.push(c);
@@ -661,11 +669,12 @@ mod tests {
             .mount(&server)
             .await;
         let discord = discord(&server.uri(), BTreeMap::new());
-        assert_eq!(discord.send(&incident()).await.unwrap(), "77/77");
+        // Not the message that opens the post, which has to stay.
+        assert_eq!(discord.send(&incident()).await.unwrap(), "77/78");
         assert_eq!(discord.send(&incident()).await.unwrap(), "77/78");
         discord.edit("77/78", &resolved()).await.unwrap();
         // Only the first one had to find out.
-        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 
     #[tokio::test]
@@ -747,7 +756,8 @@ mod tests {
                 "a\\_b \\*\\*c\\*\\* \\`d\\` \\|\\|e\\|\\|",
             ),
             ("[x](https://a.example)", "\\[x\\](https://a.example)"),
-            ("<@1> <#2>", "\\<@1> \\<#2>"),
+            ("<@1> <#2>", "\\<\\@1> \\<#2>"),
+            ("@everyone", "\\@everyone"),
             ("# big\n  - one\n> two", "\\# big\n  \\- one\n\\> two"),
             (
                 "see https://a.example/b_c_d ok_",
