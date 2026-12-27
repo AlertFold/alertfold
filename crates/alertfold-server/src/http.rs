@@ -12,7 +12,7 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use tracing::{error, warn};
 
-use crate::{api, app::App, modules, playground, sources, sources::SourceError, web};
+use crate::{actions, api, app::App, modules, playground, sources, sources::SourceError, web};
 
 const MAX_BODY: usize = 1024 * 1024;
 /// A report of Trivy has megabytes. Only for who has a token.
@@ -33,6 +33,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/overview", get(api::overview))
         .route("/api/v1/incidents", get(api::incidents))
         .route("/api/v1/incidents/{id}", get(api::incident))
+        .route("/api/v1/incidents/{id}/actions", post(actions::act))
         .route("/api/v1/history", get(api::history))
         .route("/api/v1/crowdsec", get(modules::crowdsec::page))
         .route("/playground", get(playground::index))

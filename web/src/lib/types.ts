@@ -87,6 +87,12 @@ links: Links | null, };
 
 export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, };
 
+export type Act = { "action": "acknowledge" } | { "action": "release" } | { "action": "silence", 
+/**
+ * Without them, until it ends.
+ */
+seconds: number | null, } | { "action": "unsilence" };
+
 export type Outcome = "blocked" | "simulated" | "allowed";
 
 export type Counts = { blocked: number, simulated: number, allowed: number, };

@@ -13,6 +13,8 @@ retention_days = 90
 # README.
 username = "admin"
 password = { env = "ALERTFOLD_WEB_PASSWORD" }
+# Who is on an alert, if a proxy asks people to sign in and says it in a header.
+# user_header = "Remote-User"
 
 # ---------------------------------------------------------------- sources
 # Each one has a token of its own, of 16 characters or more

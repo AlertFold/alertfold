@@ -2,6 +2,7 @@
 
 use std::{net::SocketAddr, path::PathBuf};
 
+use axum::http::HeaderName;
 use serde::Deserialize;
 
 use crate::settings::{Destination, Route, Secret, Settings, Source};
@@ -20,6 +21,8 @@ pub struct Access<S = Secret> {
     pub username: String,
     /// Without it, anyone who reaches the port can read every incident.
     pub password: Option<S>,
+    /// Where the proxy says who it is. Without it, everybody is `username`.
+    pub user_header: Option<HeaderName>,
 }
 
 /// The file as it is written.
@@ -51,6 +54,7 @@ struct Web {
     password: Option<SecretRef>,
     #[serde(default)]
     no_password: bool,
+    user_header: Option<String>,
 }
 
 /// Where a secret is. Never the secret itself, so the file can be shared.
@@ -98,6 +102,11 @@ impl Config<SecretRef> {
                 "[web] `url` has to start with https:// or http://".to_owned(),
             ));
         }
+        let user_header = web.user_header.map(|name| {
+            HeaderName::try_from(&name).map_err(|_| {
+                ConfigError::Invalid(format!("[web] `user_header`: {name:?} is not a header"))
+            })
+        });
         let settings = Settings {
             page: web.url,
             retention_days: file.retention_days,
@@ -112,6 +121,7 @@ impl Config<SecretRef> {
             access: Access {
                 username: web.username,
                 password: web.password,
+                user_header: user_header.transpose()?,
             },
             settings,
         })
@@ -126,6 +136,7 @@ impl Config<SecretRef> {
             access: Access {
                 username: self.access.username,
                 password: self.access.password.map(read).transpose()?,
+                user_header: self.access.user_header,
             },
             settings: self.settings.try_map(read)?,
         })
@@ -215,6 +226,10 @@ mod tests {
                 "needs either",
             ),
             (&format!("{open}typo = 1\n"), "unknown field"),
+            (
+                &format!("{open}user_header = \"Remote User\"\n"),
+                "is not a header",
+            ),
             (
                 &format!("{open}url = \"a.example\"\n"),
                 "https:// or http://",

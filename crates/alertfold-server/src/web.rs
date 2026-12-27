@@ -80,6 +80,15 @@ pub async fn style() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css)
 }
 
+/// Another website open in the same browser cannot use this one. The JSON already
+/// stops it; this is for proxies that answer to everybody.
+pub fn is_from_another_site(headers: &HeaderMap) -> bool {
+    let from = headers
+        .get("sec-fetch-site")
+        .and_then(|from| from.to_str().ok());
+    from.is_some_and(|from| from != "same-origin")
+}
+
 pub fn title(nature: Nature) -> &'static str {
     match nature {
         Nature::Outage => "Outages",
