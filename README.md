@@ -22,7 +22,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 | | Now | Planned |
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, GitHub, anything that can `POST` JSON | |
-| **Destinations** | Telegram, Discord, ntfy, email, webhook | Slack |
+| **Destinations** | Telegram, Slack, Discord, ntfy, email, webhook | |
 | **Web** | What is going on, the history of each alert, trends, an area for CrowdSec, a playground for messages, acknowledge and silence | |
 
 ## Try it
@@ -84,6 +84,30 @@ reads it.
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
+
+### Slack
+
+1. In [your apps](https://api.slack.com/apps), create one from scratch in your
+   workspace.
+2. In OAuth & Permissions, add `chat:write` to the Bot Token Scopes and install it.
+   Copy the token of the bot, which starts with `xoxb-`.
+3. Invite it to the channel: `/invite @` and its name.
+
+```toml
+[[destinations]]
+name = "slack"
+[destinations.slack]
+token = { env = "ALERTFOLD_SLACK_TOKEN" }
+channel = "C0123456789"               # at the end of "About", in the channel
+channels.security = "C9876543210"     # another channel for some natures
+```
+
+- Invite it to each channel. If it cannot write in the one of a nature, the alert goes
+  to `channel`.
+- There are no buttons yet. The link to the page of the alert, where you can say that
+  you are on it or silence it, is in each message if `[web]` has its `url`.
+- No alert can mention anybody, whatever it says. Which messages have a sound is up to
+  each person, in the settings of the channel.
 
 ### Discord
 

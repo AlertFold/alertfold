@@ -4,6 +4,7 @@
 pub mod discord;
 pub mod email;
 pub mod ntfy;
+pub mod slack;
 pub mod telegram;
 pub mod webhook;
 
