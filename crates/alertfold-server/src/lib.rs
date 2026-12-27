@@ -14,6 +14,7 @@ pub mod config;
 pub mod grouping;
 pub mod http;
 pub mod incident;
+pub mod jobs;
 pub mod modules;
 pub mod playground;
 pub mod routing;

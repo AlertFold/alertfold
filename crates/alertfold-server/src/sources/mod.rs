@@ -8,6 +8,7 @@ mod fail2ban;
 mod gatus;
 pub mod github;
 mod healthchecks;
+mod jobs;
 mod trivy;
 
 use alertfold_sdk::{Event, Nature};
@@ -44,6 +45,7 @@ pub fn parse(
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
+        SourceKind::Jobs => vec![jobs::parse(source, body)?],
         SourceKind::Healthchecks => healthchecks::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
     };
@@ -101,6 +103,7 @@ mod tests {
             allowed_destinations: None,
             stale_after_hours: None,
             metrics_url: None,
+            jobs: Vec::new(),
         }
     }
 

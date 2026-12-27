@@ -46,6 +46,17 @@ token = { env = "ALERTFOLD_BACKUPS_TOKEN" }
 allowed_natures = ["task"]
 allowed_destinations = ["ops"]
 
+# What has to report every so often, such as a backup. Alertfold says so when it
+# does not: see docs/sources.md.
+# [[sources]]
+# name = "cron"
+# kind = "jobs"
+# token = { env = "ALERTFOLD_CRON_TOKEN" }
+# [[sources.jobs]]
+# name = "backup-db-1"
+# max_silence = "26h"
+# severity = "critical"
+
 # ----------------------------------------------------------- destinations
 
 [[destinations]]

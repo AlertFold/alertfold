@@ -17,7 +17,7 @@ use crate::{
     app::App,
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Span, Status},
-    modules,
+    jobs, modules,
     settings::{Place, SourceKind},
     store::{Filter, StoreError, Tally},
 };
@@ -188,10 +188,16 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
     }
     let mut sources = Vec::new();
     for (index, name) in names.into_iter().enumerate() {
+        let source = app.settings.sources.get(index);
         sources.push(SourceState {
             name: name.to_owned(),
-            last_event_at: app.store.last_event(name).await?,
-            kind: app.settings.sources.get(index).map(|source| source.kind),
+            last_event_at: match source {
+                Some(source) if source.kind == SourceKind::Jobs => {
+                    jobs::last_report(&*app.store, source).await?
+                }
+                _ => app.store.last_event(name).await?,
+            },
+            kind: source.map(|source| source.kind),
         });
     }
     let mut destinations = Vec::new();

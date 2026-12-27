@@ -20,6 +20,7 @@ const KINDS: Record<SourceKind, string> = {
   fail2ban: 'fail2ban',
   beszel: 'Beszel',
   healthchecks: 'Healthchecks',
+  jobs: 'Jobs that report',
   github: 'GitHub',
 }
 const LINK = 'underline underline-offset-4'

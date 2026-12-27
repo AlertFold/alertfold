@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, fmt};
 
 use alertfold_sdk::{Nature, Severity};
+use jiff::SignedDuration;
 use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,59 @@ pub struct Source<S = Secret> {
     pub stale_after_hours: Option<u32>,
     /// Where CrowdSec has its metrics, to know how it is doing.
     pub metrics_url: Option<String>,
+    /// The jobs that report to it. Only for `kind = "jobs"`.
+    #[serde(default = "Vec::new")]
+    pub jobs: Vec<Job>,
+}
+
+/// Something that has to report every so often.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub name: String,
+    /// The longest time without a report.
+    pub max_silence: Silence,
+    #[serde(default = "default_job_severity")]
+    pub severity: Severity,
+}
+
+/// Such as "90m", "26h" or "8d".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Silence {
+    count: u32,
+    unit: char,
+}
+
+impl Silence {
+    pub fn duration(self) -> SignedDuration {
+        let minutes = match self.unit {
+            'd' => 24 * 60,
+            'h' => 60,
+            _ => 1,
+        };
+        SignedDuration::from_mins(i64::from(self.count) * minutes)
+    }
+}
+
+impl TryFrom<String> for Silence {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        ['m', 'h', 'd']
+            .into_iter()
+            .find_map(|unit| {
+                let count = text.strip_suffix(unit)?.parse().ok()?;
+                (count > 0).then_some(Self { count, unit })
+            })
+            .ok_or_else(|| format!("{text:?} is not a time such as \"90m\", \"26h\" or \"8d\""))
+    }
+}
+
+impl fmt::Display for Silence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.count, self.unit)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -73,6 +127,8 @@ pub enum SourceKind {
     Fail2ban,
     Beszel,
     Healthchecks,
+    /// Each one says when it ends, and Alertfold when it does not.
+    Jobs,
     /// Its token is the secret of the webhook.
     Github,
 }
@@ -276,6 +332,10 @@ pub struct Secret(String);
 fn default_sound_from() -> Severity {
     Severity::Critical
 }
+fn default_job_severity() -> Severity {
+    Severity::Warning
+}
+
 fn default_min_severity() -> Severity {
     Severity::Info
 }
@@ -436,6 +496,23 @@ impl TelegramConfig {
     }
 }
 
+impl<S> Source<S> {
+    /// The same with the secret that `read` gives.
+    pub fn map<T, E>(self, read: impl FnOnce(S) -> Result<T, E>) -> Result<Source<T>, E> {
+        Ok(Source {
+            name: self.name,
+            kind: self.kind,
+            token: read(self.token)?,
+            nature: self.nature,
+            allowed_natures: self.allowed_natures,
+            allowed_destinations: self.allowed_destinations,
+            stale_after_hours: self.stale_after_hours,
+            metrics_url: self.metrics_url,
+            jobs: self.jobs,
+        })
+    }
+}
+
 impl<S> Settings<S> {
     /// What the types cannot say, such as a route to a destination that does
     /// not exist.
@@ -461,6 +538,20 @@ impl<S> Settings<S> {
                     ));
                 }
             }
+            let is_jobs = source.kind == SourceKind::Jobs;
+            let problem = if is_jobs && source.jobs.is_empty() {
+                "needs at least one `[[sources.jobs]]`"
+            } else if !is_jobs && !source.jobs.is_empty() {
+                "`jobs` is only for kind = \"jobs\""
+            } else if is_jobs && source.stale_after_hours.is_some() {
+                "`stale_after_hours` would close what is missed"
+            } else {
+                ""
+            };
+            if !problem.is_empty() {
+                return Err(format!("source {:?}: {problem}", source.name));
+            }
+            names("job", source.jobs.iter().map(|job| &job.name))?;
             if source.stale_after_hours == Some(0) {
                 return Err(format!(
                     "source {:?}: `stale_after_hours` is at least 1",
@@ -562,16 +653,7 @@ impl<S> Settings<S> {
     pub fn try_map<T, E>(self, mut read: impl FnMut(S) -> Result<T, E>) -> Result<Settings<T>, E> {
         let mut sources = Vec::new();
         for source in self.sources {
-            sources.push(Source {
-                name: source.name,
-                kind: source.kind,
-                token: read(source.token)?,
-                nature: source.nature,
-                allowed_natures: source.allowed_natures,
-                allowed_destinations: source.allowed_destinations,
-                stale_after_hours: source.stale_after_hours,
-                metrics_url: source.metrics_url,
-            });
+            sources.push(source.map(&mut read)?);
         }
         let mut destinations = Vec::new();
         for destination in self.destinations {
