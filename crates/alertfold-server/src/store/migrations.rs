@@ -35,6 +35,9 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE deliveries ADD COLUMN heard TEXT;
      -- Whether it was told, with a sound, that it keeps coming back.
      ALTER TABLE deliveries ADD COLUMN knows INTEGER NOT NULL DEFAULT 0;
+     -- How severe it was when the destination heard that it came back, if it did. Not
+     -- all of them hear of each time.
+     ALTER TABLE deliveries ADD COLUMN back_as TEXT;
      -- When to tell what was left for later.
      ALTER TABLE deliveries ADD COLUMN tell_at INTEGER;
      -- A delivery and when to tell what was left for later, if it still has to be:
@@ -50,7 +53,7 @@ const MIGRATIONS: &[&str] = &[
                AND n.status <> 'notice' AND o.destination = d.destination)
          THEN d.tell_at END AS late_at,
          -- Whether another message of the destination tells how it came back.
-         i.returned_as IS NOT NULL AND EXISTS (
+         d.back_as IS NOT NULL AND EXISTS (
              SELECT 1 FROM known_incidents n JOIN deliveries o ON o.incident_id = n.id
              WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
                AND n.status <> 'notice' AND o.destination = d.destination

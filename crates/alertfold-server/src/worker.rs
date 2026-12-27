@@ -1542,6 +1542,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_destination_is_told_how_it_came_back_for_it() {
+        for more in ["", "enabled = false"] {
+            let story = Story::new(true, more);
+            let pager = Fake {
+                can_edit: true,
+                ..Fake::default()
+            };
+            let ops = &story.worker;
+            let other_worker = Worker {
+                store: Arc::clone(&ops.store),
+                destination: "pager".into(),
+                channel: Arc::new(pager.clone()),
+                page: None,
+                grouping: Arc::clone(&ops.grouping),
+                bell: Arc::default(),
+                clock: Arc::clone(&ops.clock),
+            };
+            let mut logs = Vec::new();
+            for (minute, severity, destinations) in [
+                (0, Severity::Warning, vec!["ops", "pager"]),
+                (10, Severity::Info, vec!["ops"]),
+                (20, Severity::Critical, vec!["ops", "pager"]),
+            ] {
+                story.wait_until(minute * 60);
+                let events = vec![Routed {
+                    event: other("a", severity),
+                    destinations: destinations.into_iter().map(String::from).collect(),
+                }];
+                ops.store.ingest("test", events, story.now()).await.unwrap();
+                let log = story.work().await;
+                while other_worker.step().await.unwrap().is_none() {}
+                logs.push((log, std::mem::take(&mut *pager.log.lock().unwrap())));
+                story.ends(minute + 5).await;
+                while other_worker.step().await.unwrap().is_none() {}
+                pager.log.lock().unwrap().clear();
+            }
+            let lines = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+            assert_eq!(
+                logs[1..],
+                [
+                    (
+                        lines(&["send open info", "edit m1 continued warning"]),
+                        lines(&[])
+                    ),
+                    (
+                        lines(&["send open critical", "edit m1 escalated info"]),
+                        lines(&["send open critical", "edit m1 escalated warning"])
+                    ),
+                ],
+                "{more}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_deleted_message_is_not_sent_again_to_say_that_it_is_back() {
         for more in ["", "enabled = false"] {
             let story = Story::new(true, more);

@@ -1,6 +1,7 @@
 //! Keeps everything in a file, with nothing to install.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     str::FromStr,
     sync::{Arc, Mutex, PoisonError},
@@ -227,7 +228,7 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.shared_id
+                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision OR d.late_at <= ?2)
@@ -863,9 +864,10 @@ impl Place<'_> {
 /// The message about the last time has to say how this one came back, in each destination
 /// that is about to be told of it: not while it is silenced, nor where it does not go.
 fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
-    let last = t
+    let mut back: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let pairs = t
         .prepare(
-            "SELECT DISTINCT p.id
+            "SELECT p.id, d.destination
              FROM known_incidents i JOIN deliveries o ON o.incident_id = i.id
                  JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
                  JOIN deliveries d ON d.incident_id = p.id AND d.destination = o.destination
@@ -877,22 +879,29 @@ fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
                    WHERE n.source = i.source AND n.key = i.key AND n.id > p.id AND n.id < i.id
                      AND n.status = 'resolved' AND e.destination = o.destination)",
         )?
-        .query_map(params![id], |row| row.get(0))?
-        .collect::<std::result::Result<Vec<i64>, _>>()?;
-    for last in last {
+        .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<(i64, String)>, _>>()?;
+    for (last, destination) in pairs {
+        back.entry(last).or_default().push(destination);
+    }
+    for (last, destinations) in back {
+        let destinations = to_json(&destinations)?;
         t.execute(
-            "UPDATE incidents SET revision = revision + 1,
-                    returned_as = (SELECT severity FROM incidents WHERE id = ?2)
-             WHERE id = ?1",
-            params![last, id],
+            "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
+            params![last],
+        )?;
+        t.execute(
+            "UPDATE deliveries SET back_as = (SELECT severity FROM incidents WHERE id = ?2)
+             WHERE incident_id = ?1 AND destination IN (SELECT value FROM json_each(?3))",
+            params![last, id, destinations],
         )?;
         // The others know all there is to know.
         t.execute(
             "UPDATE deliveries SET revision = revision + 1
              WHERE incident_id = ?1 AND status IS NOT NULL
                AND revision = (SELECT revision - 1 FROM incidents WHERE id = ?1)
-               AND destination NOT IN (SELECT destination FROM deliveries WHERE incident_id = ?2)",
-            params![last, id],
+               AND destination NOT IN (SELECT value FROM json_each(?2))",
+            params![last, destinations],
         )?;
     }
     Ok(())
@@ -1148,10 +1157,9 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     let status = optional(row, "told_status", status)?;
     let severity = optional(row, "told_severity", parse)?;
     let mut incident = incident(row)?;
-    if !row.get::<_, bool>("continued")? {
-        // For this destination it only ended.
-        incident.returned_as = None;
-    }
+    // If not, for this destination it only ended.
+    let continued: bool = row.get("continued")?;
+    incident.returned_as = optional(row, "back_as", parse)?.filter(|_| continued);
     Ok(Pending {
         incident,
         revision: row.get("revision")?,
@@ -1173,7 +1181,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
-                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued
+                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
