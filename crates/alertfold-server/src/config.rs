@@ -179,6 +179,23 @@ mod tests {
     }
 
     #[test]
+    fn history_needs_at_least_one_day() {
+        let config = |days| {
+            Config::parse(&format!(
+                "retention_days = {days}\n[web]\nno_password = true\n"
+            ))
+        };
+        assert!(
+            config(0)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("retention_days")
+        );
+        assert!(config(1).is_ok());
+    }
+
+    #[test]
     fn mistakes_are_refused() {
         let open = "[web]\nno_password = true\n";
         let telegram = |more: &str| {

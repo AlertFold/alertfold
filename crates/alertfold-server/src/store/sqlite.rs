@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::de::DeserializeOwned;
 
 use super::{
-    Action, Filter, Health, MANY_ATTEMPTS, MAX_ATTEMPTS, Next, Pending, PendingGroup, REPEATS,
+    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
     Result, Routed, Store, StoreError, Tally, Target,
 };
 use crate::{
@@ -231,12 +231,12 @@ impl Store for Sqlite {
                      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND d.revision < i.revision
-                       AND d.attempts < ?2 AND d.next_attempt_at <= ?3
+                       AND d.next_attempt_at <= ?2
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
-                       AND (s.id IS NULL OR s.not_before <= ?3)
+                       AND (s.id IS NULL OR s.not_before <= ?2)
                      ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
-                    params![destination, MAX_ATTEMPTS, now.as_millisecond()],
+                    params![destination, now.as_millisecond()],
                     |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
                 )
                 .optional()?;
@@ -257,9 +257,8 @@ impl Store for Sqlite {
                  FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                      LEFT JOIN shared_messages s ON s.id = d.shared_id
                  WHERE d.destination = ?1 AND d.revision < i.revision
-                   AND d.attempts < ?2
                    AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
-                params![destination, MAX_ATTEMPTS],
+                params![destination],
                 |row| row.get(0),
             )?;
             Ok(next.and_then(|at| Timestamp::from_millisecond(at).ok()))
@@ -870,12 +869,12 @@ impl Place<'_> {
         self.revive(t, id)
     }
 
-    /// Gives deliveries that were given up on another chance.
+    /// Expedite an update after repeated failures.
     fn revive(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
         t.execute(
             "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2
              WHERE incident_id = ?1 AND attempts >= ?3",
-            params![id, self.now, MAX_ATTEMPTS],
+            params![id, self.now, RESET_AFTER],
         )?;
         Ok(())
     }
