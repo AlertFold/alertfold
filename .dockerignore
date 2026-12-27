@@ -3,3 +3,5 @@ target
 *.db*
 alertfold.toml
 .env
+web/node_modules
+web/dist

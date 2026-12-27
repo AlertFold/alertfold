@@ -22,6 +22,7 @@ lettre = { version = "0.11", default-features = false, features = ["aws-lc-rs", 
 minijinja = { version = "3", default-features = false, features = ["builtins", "fuel", "macros", "serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+rust-embed = { version = "8.14", features = ["mime-guess"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -31,6 +32,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
 wiremock = "0.6"
 
 [workspace.lints.rust]

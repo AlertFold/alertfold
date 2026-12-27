@@ -526,6 +526,8 @@ impl Onboarding {
 }
 
 /// Both have the same code, so only one can be used.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Links {
     pub you: String,
     pub group: String,

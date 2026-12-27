@@ -134,19 +134,16 @@ impl Running {
         Client::new(&self.url(""), EVENTS_TOKEN)
     }
 
-    async fn page(&self) -> String {
-        self.page_at("/").await
-    }
-
-    async fn page_at(&self, path: &str) -> String {
-        let request = reqwest::Client::new().get(self.url(path));
+    /// What the pages read.
+    async fn read(&self, path: &str) -> Value {
+        let request = reqwest::Client::new().get(self.url(&format!("/api/v1/{path}")));
         let response = request
             .basic_auth("admin", Some("web-password"))
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
-        response.text().await.unwrap()
+        assert_eq!(response.status(), 200, "{path}");
+        response.json().await.unwrap()
     }
 }
 
@@ -204,7 +201,11 @@ async fn a_problem_is_one_message_that_ends_resolved() {
     for message in [&before[1], &after[2]] {
         assert!(message.1["text"].as_str().unwrap().contains(link));
     }
-    assert!(running.page_at("/alerts/1").await.contains("Backup failed"));
+    let kept = running.read("incidents/1").await;
+    assert_eq!(kept["incident"]["title"], "Backup failed");
+    let kinds = kept["changes"].as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds.map(|change| &change["kind"]).collect();
+    assert_eq!(kinds, ["opened", "repeated", "resolved"]);
 
     // It cannot edit, so it gets the end as another request.
     let hook = calls(&running.webhook, 2).await;
@@ -236,74 +237,110 @@ async fn a_destination_that_fails_does_not_stop_the_others() {
 
     // The answer reaches the wiremock before the failure is written down.
     for _ in 0..100 {
-        if running.page().await.contains("the webhook answered 500") {
+        let overview = running.read("overview").await;
+        let error = overview["destinations"][0]["error"].as_str();
+        if error.is_some_and(|error| error.contains("the webhook answered 500")) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("the page does not show the failure");
+    panic!("the failure is not shown");
 }
 
 #[tokio::test]
-async fn the_page_needs_the_password_and_escapes_what_it_shows() {
+async fn the_pages_and_what_they_read_need_the_password() {
     let running = start("page", 200).await;
     let http = reqwest::Client::new();
-    for request in [
-        http.get(running.url("/")),
-        http.get(running.url("/alerts/1")),
-        http.get(running.url("/"))
-            .basic_auth("admin", Some("wrong")),
-        http.get(running.url("/"))
-            .basic_auth("other", Some("web-password")),
+    for path in [
+        "/",
+        "/alerts/1",
+        "/trends",
+        "/connections",
+        "/api/v1/overview",
+        "/api/v1/incidents?open=true",
+        "/api/v1/incidents/1",
+        "/api/v1/history?days=7",
     ] {
-        assert_eq!(request.send().await.unwrap().status(), 401);
+        for credentials in [
+            None,
+            Some(("admin", "wrong")),
+            Some(("other", "web-password")),
+            Some(("admin", EVENTS_TOKEN)),
+        ] {
+            let mut request = http.get(running.url(path));
+            if let Some((name, password)) = credentials {
+                request = request.basic_auth(name, Some(password));
+            }
+            assert_eq!(request.send().await.unwrap().status(), 401, "{path}");
+        }
     }
     for path in ["/healthz", "/healthz/deliveries"] {
         let answer = http.get(running.url(path)).send().await.unwrap();
         assert_eq!(answer.status(), 200, "{path}");
     }
 
-    running.client().send(&failure()).await.unwrap();
-    let page = running.page().await;
-    assert!(page.contains("Backup failed") && page.contains("1 open"));
-    assert!(!page.contains("<disk full>"));
-    let page = running.page_at("/alerts/1").await;
-    assert!(page.contains("Backup failed") && !page.contains("<disk full>"));
-    for nothing in ["/alerts/2", "/alerts/x"] {
-        let request = http.get(running.url(nothing));
+    let get = async |path: &str| {
+        let request = http.get(running.url(path));
         let request = request.basic_auth("admin", Some("web-password"));
-        assert_eq!(request.send().await.unwrap().status(), 404);
+        request.send().await.unwrap()
+    };
+    // Whether the pages are in this build or not.
+    let page = get("/").await;
+    assert!([200, 503].contains(&page.status().as_u16()));
+    let policy = page.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("script-src 'self'") && !policy.contains("unsafe"));
+    for (path, status) in [
+        ("/api/v1/incidents/2", 404),
+        ("/api/v1/nothing", 404),
+        ("/nothing", 404),
+        ("/assets/../index.html", 404),
+        ("/assets/%2e%2e%2f%2e%2e%2fpackage.json", 404),
+        ("/api/v1/incidents/x", 400),
+        ("/api/v1/incidents?open=true&severity=huge", 400),
+    ] {
+        assert_eq!(get(path).await.status(), status, "{path}");
     }
 }
 
 #[tokio::test]
-async fn the_page_filters_by_everything_at_once() {
+async fn what_the_pages_read_is_filtered_by_everything_at_once() {
     let running = start("filters", 200).await;
     running.client().send(&failure()).await.unwrap();
-    let shows = async |path: &str| running.page_at(path).await.contains("Backup failed");
+    let count = async |path: &str| running.read(path).await.as_array().unwrap().len();
     for path in [
-        "/?nature=task",
-        "/?severity=critical",
-        "/?source=script",
-        "/?status=open",
-        "/?status=open&nature=task&severity=critical&source=script",
-        // As if they were not there.
-        "/?nature=&severity=huge&source=nobody&status=x",
+        "",
+        "&nature=task",
+        "&severity=critical",
+        "&source=script",
+        "&status=open",
+        "&status=open&nature=task&severity=critical&source=script",
     ] {
-        assert!(shows(path).await, "{path}");
+        assert_eq!(count(&format!("incidents?open=true{path}")).await, 1);
+        let history = running.read(&format!("history?days=1{path}")).await;
+        assert_eq!(history["spans"][0]["title"], "Backup failed", "{path}");
+        assert_eq!(history["truncated"], false);
     }
     for path in [
-        "/?nature=outage",
-        "/?severity=info",
-        "/?source=gatus",
-        "/?status=resolved",
-        "/?nature=task&source=gatus",
+        "&nature=outage",
+        "&severity=info",
+        "&source=gatus",
+        "&status=resolved",
+        "&nature=task&source=gatus",
     ] {
-        assert!(!shows(path).await, "{path}");
+        assert_eq!(count(&format!("incidents?open=true{path}")).await, 0);
+        let history = running.read(&format!("history?days=1{path}")).await;
+        assert_eq!(history["spans"], json!([]), "{path}");
     }
-    // Each filter keeps the others.
-    let page = running.page_at("/?nature=task").await;
-    assert!(page.contains("source=script") && page.contains("Clear filters"));
+    assert_eq!(count("incidents?open=false").await, 0);
+
+    let overview = running.read("overview").await;
+    assert_eq!(
+        overview["tallies"],
+        json!([{"status": "open", "nature": "task", "severity": "critical",
+                "source": "script", "count": 1}])
+    );
+    assert!(overview["sources"][0]["last_event_at"].is_string());
+    assert_eq!(overview["sources"][1]["last_event_at"], Value::Null);
 }
 
 #[tokio::test]
@@ -389,7 +426,7 @@ async fn the_playground_shows_a_message_and_sends_it() {
             .0,
         404
     );
-    assert!(running.page().await.contains("All quiet"));
+    assert_eq!(running.read("overview").await["tallies"], json!([]));
 }
 
 #[tokio::test]

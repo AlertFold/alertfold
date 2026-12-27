@@ -12,7 +12,7 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use tracing::{error, warn};
 
-use crate::{app::App, playground, sources, sources::SourceError, web};
+use crate::{api, app::App, playground, sources, sources::SourceError, web};
 
 const MAX_BODY: usize = 1024 * 1024;
 /// A report of Trivy has megabytes. Only for who has a token.
@@ -21,13 +21,20 @@ const MAX_EVENTS: usize = 16 * 1024 * 1024;
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(web::index))
-        .route("/alerts/{id}", get(web::alert))
+        .route("/alerts/{id}", get(web::index))
+        .route("/trends", get(web::index))
+        .route("/connections", get(web::index))
+        .route("/api/v1/overview", get(api::overview))
+        .route("/api/v1/incidents", get(api::incidents))
+        .route("/api/v1/incidents/{id}", get(api::incident))
+        .route("/api/v1/history", get(api::history))
         .route("/playground", get(playground::index))
         .route("/playground/preview", post(playground::preview))
         .route("/playground/send", post(playground::send))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), password))
         .route("/style.css", get(web::style))
-        .route("/index.js", get(web::script))
+        .route("/assets/{*name}", get(web::asset))
+        .route("/favicon.svg", get(web::icon))
         .route("/playground.js", get(playground::script))
         .route("/editor.js", get(playground::editor))
         .route("/markup.js", get(playground::markup))
