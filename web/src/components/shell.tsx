@@ -4,8 +4,9 @@ import { cn } from 'cn'
 import { Bell, LayoutDashboard, type LucideIcon, Menu, Settings2, X } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { incidentQuery, overviewQuery } from '@/lib/api'
+import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
+import { failing as notWorking } from '@/lib/health'
 import { kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
 import { Mark } from './severity'
@@ -20,6 +21,7 @@ export function Shell() {
   const { open, worst } = summary(data?.tallies ?? [], {})
   const failing = data?.destinations.filter((destination) => destination.error) ?? []
   const modules = modulesOf(data)
+  const { data: engines } = useQuery({ ...healthQuery, enabled: modules.length > 0 })
   const { id } = useParams({ strict: false })
   const { data: alert } = useQuery({ ...incidentQuery(id ?? ''), enabled: id !== undefined })
   // An alert is in the area of its source, if it has one.
@@ -69,7 +71,13 @@ export function Shell() {
           {modules.length > 0 && <Group>Sources</Group>}
           {modules.map(({ kind, title, icon, to }) => (
             <Item key={kind} to={to} icon={icon} active={inside(area, to)}>
-              {title}
+              <span className="flex-1">{title}</span>
+              {notWorking(engines).length > 0 && (
+                <span title="It does not work well">
+                  <Mark severity="warning" />
+                  <span className="sr-only">It does not work well</span>
+                </span>
+              )}
             </Item>
           ))}
           <Group>Setup</Group>

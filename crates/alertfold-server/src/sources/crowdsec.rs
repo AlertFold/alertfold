@@ -270,7 +270,7 @@ impl Attack {
 }
 
 /// "crowdsecurity/ssh-bf" is "ssh-bf". The ones of `cscli` are a sentence.
-fn rule(scenario: &str) -> &str {
+pub fn rule(scenario: &str) -> &str {
     match scenario.split_once('/') {
         Some((_, name)) if !name.is_empty() && !scenario.contains(' ') => name,
         _ => scenario,
@@ -302,17 +302,17 @@ mod tests {
     fn alert() -> Value {
         json!({
             "uuid": "0b5c", "scenario": "crowdsecurity/ssh-bf", "scenario_hash": "",
-            "scenario_version": "", "message": "Ip 192.0.2.7 performed ...",
+            "scenario_version": "", "message": "Ip 198.51.100.23 performed ...",
             "events_count": 6, "capacity": 5, "leakspeed": "10s", "simulated": false,
             "start_at": "2026-01-01T00:00:00Z", "stop_at": "2026-01-01T00:00:09Z",
             "labels": null, "remediation": true,
-            "source": {"scope": "Ip", "value": "192.0.2.7", "ip": "192.0.2.7",
+            "source": {"scope": "Ip", "value": "198.51.100.23", "ip": "198.51.100.23",
                        "cn": "FR", "as_name": "Example SAS", "as_number": "64500"},
-            "decisions": [{"type": "ban", "value": "192.0.2.7", "scope": "Ip",
+            "decisions": [{"type": "ban", "value": "198.51.100.23", "scope": "Ip",
                            "duration": "4h", "origin": "crowdsec",
                            "scenario": "crowdsecurity/ssh-bf"}],
             "events": [{"timestamp": "", "meta": [{"key": "service", "value": "ssh"}]}],
-            "meta": [{"key": "server", "value": "[\"web-1\",\"web-2\"]"}],
+            "meta": [{"key": "server", "value": "[\"app-1\",\"app-2\"]"}],
         })
     }
 
@@ -335,10 +335,10 @@ mod tests {
     #[test]
     fn reads_a_ban() {
         let details = told(alert());
-        assert_eq!(details.title, "192.0.2.7 was banned: ssh-bf");
+        assert_eq!(details.title, "198.51.100.23 was banned: ssh-bf");
         assert_eq!(
             details.summary,
-            "Events: 6\nDuration: 4h\nFrom: FR, Example SAS\nserver: web-1, web-2"
+            "Events: 6\nDuration: 4h\nFrom: FR, Example SAS\nserver: app-1, app-2"
         );
         assert_eq!(
             (details.nature, details.severity),
@@ -353,16 +353,16 @@ mod tests {
                 ("country", "FR"),
                 ("duration", "4h"),
                 ("events", "6"),
-                ("ip", "192.0.2.7"),
+                ("ip", "198.51.100.23"),
                 ("network", "Example SAS"),
                 ("outcome", "blocked"),
                 ("scenario", "crowdsecurity/ssh-bf"),
-                ("server", "web-1, web-2"),
+                ("server", "app-1, app-2"),
             ]
         );
         assert_eq!(
             details.links[0].url,
-            "https://app.crowdsec.net/cti/192.0.2.7"
+            "https://app.crowdsec.net/cti/198.51.100.23"
         );
     }
 
@@ -372,31 +372,31 @@ mod tests {
         for (changes, title, severity) in [
             (
                 json!({"simulated": true}),
-                "192.0.2.7 would have been banned: ssh-bf",
+                "198.51.100.23 would have been banned: ssh-bf",
                 Severity::Info,
             ),
             (
                 json!({"decisions": null}),
-                "192.0.2.7 was not blocked: ssh-bf",
+                "198.51.100.23 was not blocked: ssh-bf",
                 Severity::Warning,
             ),
             (
                 json!({"decisions": null, "simulated": true}),
-                "192.0.2.7 was not blocked: ssh-bf",
+                "198.51.100.23 was not blocked: ssh-bf",
                 Severity::Warning,
             ),
             (
-                json!({"decisions": [decision("captcha", "192.0.2.7")]}),
-                "192.0.2.7 was given captcha: ssh-bf",
+                json!({"decisions": [decision("captcha", "198.51.100.23")]}),
+                "198.51.100.23 was given captcha: ssh-bf",
                 Severity::Info,
             ),
             (
-                json!({"decisions": [decision("ban", "192.0.2.0/24")]}),
-                "192.0.2.0/24 was banned: ssh-bf",
+                json!({"decisions": [decision("ban", "198.51.100.0/24")]}),
+                "198.51.100.0/24 was banned: ssh-bf",
                 Severity::Info,
             ),
             (
-                json!({"decisions": [decision("ban", "192.0.2.1"), decision("ban", "192.0.2.2")],
+                json!({"decisions": [decision("ban", "198.51.100.23"), decision("ban", "198.51.100.40")],
                        "scenario": "import a/b.txt: 2 IPs", "source": {"scope": "", "value": ""}}),
                 "2 addresses were banned: import a/b.txt: 2 IPs",
                 Severity::Info,
@@ -424,7 +424,7 @@ mod tests {
         let second = with(json!({"uuid": null, "start_at": "2026-01-02T00:00:00Z"}));
         assert_eq!(
             first.key,
-            "crowdsecurity/ssh-bf/192.0.2.7/2026-01-01T00:00:00Z"
+            "crowdsecurity/ssh-bf/198.51.100.23/2026-01-01T00:00:00Z"
         );
         assert_ne!(first.key, second.key);
     }
@@ -453,14 +453,22 @@ mod tests {
     /// Those kept before the labels were there have to say the same.
     #[test]
     fn an_attack_is_read_from_its_incident_with_or_without_labels() {
-        let decision = json!([{"type": "ban", "value": "192.0.2.0/24", "duration": "3h59m49s"}]);
+        let decision = json!([{"type": "ban", "value": "198.51.100.0/24", "duration": "3h59m49s"}]);
         for (changes, address, outcome) in [
-            (json!({}), "192.0.2.7", Outcome::Blocked),
-            (json!({"simulated": true}), "192.0.2.7", Outcome::Simulated),
-            (json!({"decisions": null}), "192.0.2.7", Outcome::Allowed),
+            (json!({}), "198.51.100.23", Outcome::Blocked),
+            (
+                json!({"simulated": true}),
+                "198.51.100.23",
+                Outcome::Simulated,
+            ),
+            (
+                json!({"decisions": null}),
+                "198.51.100.23",
+                Outcome::Allowed,
+            ),
             (
                 json!({"decisions": decision}),
-                "192.0.2.0/24",
+                "198.51.100.0/24",
                 Outcome::Blocked,
             ),
         ] {
@@ -474,7 +482,7 @@ mod tests {
             assert_eq!((attack.outcome, attack.events), (outcome, Some(6)));
             assert_eq!(attack.country.as_deref(), Some("FR"));
             assert_eq!(attack.network.as_deref(), Some("Example SAS"));
-            assert_eq!(attack.target.as_deref(), Some("ssh on web-1, web-2"));
+            assert_eq!(attack.target.as_deref(), Some("ssh on app-1, app-2"));
             assert_eq!(attack.duration.is_some(), outcome != Outcome::Allowed);
         }
     }
