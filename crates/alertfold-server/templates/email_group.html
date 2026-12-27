@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>{{ title }}</title>
+</head>
+<body style="margin:0;padding:16px;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
+<div style="max-width:560px;margin:0 auto;padding:4px 0 4px 16px;border-left:4px solid {{ color }}">
+<h1 style="margin:0 0 12px;font-size:20px;line-height:1.3">{{ title }}</h1>
+{% for (incident, state, url) in incidents %}<p style="margin:0 0 12px;overflow-wrap:anywhere"><strong>{% if let Some(url) = url %}<a href="{{ url }}" style="color:#0969da">{{ incident.title }}</a>{% else %}{{ incident.title }}{% endif %}</strong><br>
+<span style="font-size:14px;opacity:.75">{{ state }} · {% if let Some(service) = incident.service %}{{ service }} · {% endif %}{{ incident.source }}</span></p>
+{% endfor %}{% if more > 0 %}<p style="margin:0">and {{ more }} more</p>
+{% endif %}</div>
+</body>
+</html>

@@ -26,7 +26,7 @@ use super::{CHAT, Telegram, api::Refusal, buttons};
 use crate::{
     channels::ChannelError,
     config::ConfigError,
-    store::{Action, Routed, Store, StoreError},
+    store::{Action, Routed, Store, StoreError, Target},
 };
 
 const POLL: Duration = Duration::from_secs(50);
@@ -330,11 +330,11 @@ impl Listener {
             None => None,
         };
         let mut answer = json!({"callback_query_id": callback.id});
-        if let (Some(message), Some((incident, action))) = (&callback.message, buttons::read(data))
+        if let (Some(message), Some((target, action))) = (&callback.message, buttons::read(data))
             && linked.is_some()
         {
             let who = callback.from.name();
-            let done = self.act(message.chat.id, incident, action, &who).await?;
+            let done = self.act(message.chat.id, target, action, &who).await?;
             answer["text"] = if done {
                 buttons::answer(action)
             } else {
@@ -352,11 +352,11 @@ impl Listener {
     }
 
     /// Several destinations can have the same chat, if it is in the
-    /// configuration. False if none of them has that incident open.
+    /// configuration. False if none of them has it open.
     async fn act(
         &self,
         chat: i64,
-        incident: i64,
+        target: Target,
         action: Action,
         who: &str,
     ) -> Result<bool, ChannelError> {
@@ -368,8 +368,8 @@ impl Listener {
                 continue;
             }
             let now = Timestamp::now();
-            if store.act(destination, incident, action, who, now).await? {
-                info!(destination, incident, ?action, who, "a button was pressed");
+            if store.act(destination, target, action, who, now).await? {
+                info!(destination, ?target, ?action, who, "a button was pressed");
                 self.bells.iter().for_each(|bell| bell.notify_one());
                 return Ok(true);
             }
@@ -568,7 +568,7 @@ mod tests {
     use crate::{
         channels::http_client,
         settings::{Secret, TelegramConfig},
-        store::Pending,
+        store::{Next, Pending},
     };
 
     /// A Telegram that accepts everything but the methods in `refuses`, and a
@@ -660,10 +660,11 @@ mod tests {
             let Telegram {
                 store, destination, ..
             } = &*self.telegram;
-            store
-                .next_pending(destination, Timestamp::now())
-                .await
-                .unwrap()
+            let next = store.next_pending(destination, Arc::default(), Timestamp::now());
+            match next.await.unwrap()? {
+                Next::One(pending) => Some(*pending),
+                Next::Group(group) => panic!("{group:?}"),
+            }
         }
     }
 
@@ -766,7 +767,7 @@ mod tests {
         let id = listener.first.pending().await.unwrap().incident.id;
         let store = &listener.first.telegram.store;
         store
-            .failed("me", id, "not linked".into(), Timestamp::MAX)
+            .failed("me", vec![id], "not linked".into(), Timestamp::MAX)
             .await
             .unwrap();
         assert!(listener.first.pending().await.is_none());

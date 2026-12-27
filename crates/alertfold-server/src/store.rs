@@ -11,11 +11,15 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
 use serde::de::DeserializeOwned;
 
-use crate::incident::{Incident, Silence, Status};
+use crate::{
+    grouping::Grouping,
+    incident::{Incident, Silence, Status},
+};
 
 const SCHEMA: &str = include_str!("schema.sql");
 const SILENCES: &str = include_str!("silences.sql");
-const SCHEMA_VERSION: i64 = 3;
+const SHARED: &str = include_str!("shared.sql");
+const SCHEMA_VERSION: i64 = 4;
 
 /// After this many failures, about a day, a delivery waits for the next change
 /// of its incident.
@@ -51,10 +55,45 @@ pub struct Routed {
 pub struct Pending {
     pub incident: Incident,
     pub revision: i64,
+    /// The one the destination knows.
+    pub told_revision: i64,
     pub attempts: i64,
     /// What the destination was last told, if anything.
     pub told: Option<(Status, Severity)>,
     pub refs: Vec<String>,
+}
+
+impl Pending {
+    /// Whether the destination does not know all of it, and it is not given up.
+    pub fn waits(&self) -> bool {
+        self.told_revision < self.revision && self.attempts < MAX_ATTEMPTS
+    }
+}
+
+/// A message about several incidents that is not up to date.
+#[derive(Debug, Clone)]
+pub struct PendingGroup {
+    pub id: i64,
+    pub nature: Nature,
+    pub refs: Vec<String>,
+    /// Silences that ended since it was last told.
+    pub again: i64,
+    /// All it tells, the open ones and the most severe first.
+    pub members: Vec<Pending>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Next {
+    One(Box<Pending>),
+    Group(PendingGroup),
+}
+
+/// What a button is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Incident(i64),
+    /// All the open ones that the message has told.
+    Group(i64),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -111,11 +150,13 @@ impl Store {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(SCHEMA)?;
                 transaction.execute_batch(SILENCES)?;
+                transaction.execute_batch(SHARED)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }
             1 => upgrade_1(&mut connection)?,
             2 => upgrade_2(&mut connection)?,
+            3 => upgrade_3(&mut connection)?,
             SCHEMA_VERSION => {}
             newer => return Err(StoreError::Newer(newer)),
         }
@@ -207,65 +248,34 @@ impl Store {
         .await
     }
 
-    /// What somebody does about an open incident, from a destination that has it.
-    /// False if there is no such incident.
+    /// What somebody does about open incidents, from a destination that has them.
+    /// False if there are none.
     pub async fn act(
         &self,
         destination: &str,
-        id: i64,
+        target: Target,
         action: Action,
         who: &str,
         now: Timestamp,
     ) -> Result<bool> {
         let (destination, who) = (destination.to_owned(), who.to_owned());
         self.run(move |t| {
-            let source: Option<String> = t
-                .query_row(
-                    "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND EXISTS (
-                         SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2)",
-                    params![id, destination],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(source) = source else {
-                return Ok(false);
+            let ids = match target {
+                Target::Incident(id) => vec![id],
+                // Not the ones that nobody has seen yet.
+                Target::Group(id) => t
+                    .prepare(
+                        "SELECT incident_id FROM deliveries
+                         WHERE shared_id = ?1 AND status IS NOT NULL",
+                    )?
+                    .query_map(params![id], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<i64>, _>>()?,
             };
-            match action {
-                Action::Acknowledge | Action::Release => {
-                    let who = (action == Action::Acknowledge).then_some(who);
-                    t.execute(
-                        "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
-                        params![id, who],
-                    )?;
-                }
-                Action::Silence(seconds) => {
-                    let until = seconds
-                        .and_then(|s| now.checked_add(SignedDuration::from_secs(s)).ok())
-                        .map(Timestamp::as_millisecond);
-                    t.execute(
-                        "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
-                         SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
-                        params![id, until, who],
-                    )?;
-                }
-                Action::Unsilence => {
-                    t.execute(
-                        "DELETE FROM silences WHERE (source, key) IN (
-                             SELECT source, key FROM incidents WHERE id = ?1)",
-                        params![id],
-                    )?;
-                }
+            let mut done = false;
+            for id in ids {
+                done |= act(t, &destination, id, action, &who, now)?;
             }
-            t.execute(
-                "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
-                params![id],
-            )?;
-            let at = Place {
-                source: &source,
-                now: now.as_millisecond(),
-            };
-            at.revive(t, id)?;
-            Ok(true)
+            Ok(done)
         })
         .await
     }
@@ -285,8 +295,15 @@ impl Store {
                     params![id],
                 )?;
                 t.execute(
-                    "UPDATE deliveries SET status = NULL, severity = NULL, attempts = 0,
-                            next_attempt_at = ?2
+                    "UPDATE shared_messages SET again = again + 1, not_before = 0
+                     WHERE id IN (SELECT shared_id FROM deliveries
+                                  WHERE incident_id = ?1 AND status IS NOT NULL)",
+                    params![id],
+                )?;
+                t.execute(
+                    "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
+                            status = iif(shared_id IS NULL, NULL, status),
+                            severity = iif(shared_id IS NULL, NULL, severity)
                      WHERE incident_id = ?1",
                     params![id, now],
                 )?;
@@ -297,34 +314,37 @@ impl Store {
     }
 
     /// The next thing to tell a destination, the most severe first.
-    pub async fn next_pending(&self, destination: &str, now: Timestamp) -> Result<Option<Pending>> {
+    pub async fn next_pending(
+        &self,
+        destination: &str,
+        grouping: Arc<Grouping>,
+        now: Timestamp,
+    ) -> Result<Option<Next>> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            let pending = t
+            // At once, or what comes in between would not share.
+            share(t, &destination, &grouping, now)?;
+            let next = t
                 .query_row(
-                    "SELECT i.*, d.attempts, d.status AS told_status, d.severity AS told_severity,
-                            d.refs
+                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
+                            d.refs, d.shared_id
                      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                         LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND d.revision < i.revision
                        AND d.attempts < ?2 AND d.next_attempt_at <= ?3
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
+                       AND (s.id IS NULL OR s.not_before <= ?3)
                      ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
                     params![destination, MAX_ATTEMPTS, now.as_millisecond()],
-                    |row| {
-                        let status = optional(row, "told_status", status)?;
-                        let severity = optional(row, "told_severity", parse)?;
-                        Ok(Pending {
-                            incident: incident(row)?,
-                            revision: row.get("revision")?,
-                            attempts: row.get("attempts")?,
-                            told: status.zip(severity),
-                            refs: json(row, "refs")?,
-                        })
-                    },
+                    |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
                 )
                 .optional()?;
-            Ok(pending)
+            match next {
+                None => Ok(None),
+                Some((one, None)) => Ok(Some(Next::One(Box::new(one)))),
+                Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id)?))),
+            }
         })
         .await
     }
@@ -334,8 +354,9 @@ impl Store {
         let destination = destination.to_owned();
         self.run(move |t| {
             let next: Option<i64> = t.query_row(
-                "SELECT min(d.next_attempt_at)
+                "SELECT min(max(d.next_attempt_at, ifnull(s.not_before, 0)))
                  FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                     LEFT JOIN shared_messages s ON s.id = d.shared_id
                  WHERE d.destination = ?1 AND d.revision < i.revision
                    AND d.attempts < ?2
                    AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
@@ -354,21 +375,34 @@ impl Store {
         pending: &Pending,
         refs: Vec<String>,
     ) -> Result<()> {
+        let (destination, pending) = (destination.to_owned(), pending.clone());
+        self.run(move |t| told(t, &destination, &pending, &refs))
+            .await
+    }
+
+    /// The destination knows all that this message tells. The next change waits
+    /// until `not_before`.
+    pub async fn group_delivered(
+        &self,
+        destination: &str,
+        group: PendingGroup,
+        refs: Vec<String>,
+        not_before: Timestamp,
+    ) -> Result<()> {
         let destination = destination.to_owned();
-        let (id, revision) = (pending.incident.id, pending.revision);
-        let (status, severity) = (pending.incident.status, pending.incident.severity);
         self.run(move |t| {
+            for member in &group.members {
+                told(t, &destination, member, &[])?;
+            }
             t.execute(
-                "UPDATE deliveries SET revision = ?3, status = ?4, severity = ?5, refs = ?6,
-                        attempts = 0, last_error = NULL
-                 WHERE incident_id = ?1 AND destination = ?2",
+                "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
+                        not_before = ?4
+                 WHERE id = ?1",
                 params![
-                    id,
-                    destination,
-                    revision,
-                    status.as_str(),
-                    severity.as_str(),
-                    to_json(&refs)?
+                    group.id,
+                    to_json(&refs)?,
+                    group.again,
+                    not_before.as_millisecond()
                 ],
             )?;
             Ok(())
@@ -379,18 +413,20 @@ impl Store {
     pub async fn failed(
         &self,
         destination: &str,
-        incident: i64,
+        incidents: Vec<i64>,
         error: String,
         next: Timestamp,
     ) -> Result<()> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            t.execute(
-                "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
-                        next_attempt_at = ?4
-                 WHERE incident_id = ?1 AND destination = ?2",
-                params![incident, destination, error, next.as_millisecond()],
-            )?;
+            for incident in incidents {
+                t.execute(
+                    "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
+                            next_attempt_at = ?4
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    params![incident, destination, error, next.as_millisecond()],
+                )?;
+            }
             Ok(())
         })
         .await
@@ -530,10 +566,17 @@ impl Store {
     /// Deletes what ended before `before`. An open incident is never deleted.
     pub async fn prune(&self, before: Timestamp) -> Result<usize> {
         self.run(move |t| {
-            Ok(t.execute(
+            let before = before.as_millisecond();
+            let deleted = t.execute(
                 "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1",
-                params![before.as_millisecond()],
-            )?)
+                params![before],
+            )?;
+            t.execute(
+                "DELETE FROM shared_messages WHERE joined_at < ?1 AND NOT EXISTS (
+                     SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
+                params![before],
+            )?;
+            Ok(deleted)
         })
         .await
     }
@@ -591,12 +634,23 @@ fn copy(connection: &Connection, version: i64) -> Result<()> {
     Ok(())
 }
 
+/// Adds the messages about several incidents.
+fn upgrade_3(connection: &mut Connection) -> Result<()> {
+    copy(connection, 3)?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(SHARED)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
+}
+
 /// Adds what people do about an incident.
 fn upgrade_2(connection: &mut Connection) -> Result<()> {
     copy(connection, 2)?;
     let transaction = connection.transaction()?;
     transaction.execute_batch("ALTER TABLE incidents ADD acknowledged_by TEXT;")?;
     transaction.execute_batch(SILENCES)?;
+    transaction.execute_batch(SHARED)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())
@@ -616,6 +670,7 @@ fn upgrade_1(connection: &mut Connection) -> Result<()> {
     )?;
     transaction.execute_batch(SCHEMA)?;
     transaction.execute_batch(SILENCES)?;
+    transaction.execute_batch(SHARED)?;
     for (table, columns) in [
         (
             "incidents",
@@ -641,6 +696,71 @@ fn upgrade_1(connection: &mut Connection) -> Result<()> {
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())
+}
+
+/// What somebody does about one incident. False if the destination does not have it
+/// open.
+fn act(
+    t: &Transaction<'_>,
+    destination: &str,
+    id: i64,
+    action: Action,
+    who: &str,
+    now: Timestamp,
+) -> Result<bool> {
+    let source: Option<String> = t
+        .query_row(
+            "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND EXISTS (
+                 SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2)",
+            params![id, destination],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(source) = source else {
+        return Ok(false);
+    };
+    match action {
+        Action::Acknowledge | Action::Release => {
+            let who = (action == Action::Acknowledge).then_some(who);
+            t.execute(
+                "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
+                params![id, who],
+            )?;
+        }
+        Action::Silence(seconds) => {
+            let until = seconds
+                .and_then(|s| now.checked_add(SignedDuration::from_secs(s)).ok())
+                .map(Timestamp::as_millisecond);
+            t.execute(
+                "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
+                 SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
+                params![id, until, who],
+            )?;
+        }
+        Action::Unsilence => {
+            t.execute(
+                "DELETE FROM silences WHERE (source, key) IN (
+                     SELECT source, key FROM incidents WHERE id = ?1)",
+                params![id],
+            )?;
+        }
+    }
+    t.execute(
+        "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
+        params![id],
+    )?;
+    // Whoever pressed a button is looking at the message.
+    t.execute(
+        "UPDATE shared_messages SET not_before = 0
+         WHERE sent AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
+        params![id],
+    )?;
+    let at = Place {
+        source: &source,
+        now: now.as_millisecond(),
+    };
+    at.revive(t, id)?;
+    Ok(true)
 }
 
 struct Place<'a> {
@@ -738,6 +858,150 @@ impl Place<'_> {
         )?;
         Ok(())
     }
+}
+
+/// Finds a message to share for what a destination has not been told about. The
+/// rest is left alone.
+fn share(
+    t: &Transaction<'_>,
+    destination: &str,
+    grouping: &Grouping,
+    now: Timestamp,
+) -> Result<()> {
+    if grouping.is_empty() {
+        return Ok(());
+    }
+    let new = t
+        .prepare(
+            "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+             WHERE d.destination = ?1 AND d.shared_id IS NULL AND d.status IS NULL
+               AND d.refs = '[]' AND i.silenced_by IS NULL
+             ORDER BY i.id",
+        )?
+        .query_map(params![destination], incident)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let now = now.as_millisecond();
+    for incident in new {
+        let Some(rules) = grouping.get(&incident.nature) else {
+            continue;
+        };
+        if rules.alone_from.includes(incident.severity) {
+            continue;
+        }
+        let key = rules.key(&incident);
+        // One that has not been sent, as when the network is down, takes
+        // whatever comes.
+        let there_is: Option<i64> = t
+            .query_row(
+                "SELECT id FROM shared_messages s
+                 WHERE destination = ?1 AND nature = ?2 AND key = ?3
+                   AND (NOT sent OR (joined_at >= ?4 AND created_at >= ?5))
+                   AND (SELECT count(*) FROM deliveries WHERE shared_id = s.id) < ?6
+                 ORDER BY id DESC LIMIT 1",
+                params![
+                    destination,
+                    incident.nature.as_str(),
+                    key,
+                    now - i64::from(rules.window_seconds) * 1_000,
+                    now - i64::from(rules.max_minutes) * 60_000,
+                    rules.max_alerts,
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let urgent = rules.tell_from.includes(incident.severity);
+        let id = match there_is {
+            Some(id) => {
+                t.execute(
+                    "UPDATE shared_messages SET joined_at = ?2,
+                            not_before = iif(?3 AND NOT sent, ?2, not_before)
+                     WHERE id = ?1",
+                    params![id, now, urgent],
+                )?;
+                id
+            }
+            None => {
+                let wait = if urgent { 0 } else { rules.wait_seconds };
+                t.execute(
+                    "INSERT INTO shared_messages
+                         (destination, nature, key, created_at, joined_at, not_before)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                    params![
+                        destination,
+                        incident.nature.as_str(),
+                        key,
+                        now,
+                        now + i64::from(wait) * 1_000,
+                    ],
+                )?;
+                t.last_insert_rowid()
+            }
+        };
+        t.execute(
+            "UPDATE deliveries SET shared_id = ?3
+             WHERE incident_id = ?1 AND destination = ?2",
+            params![incident.id, destination, id],
+        )?;
+    }
+    Ok(())
+}
+
+/// A row of `known_incidents` with what its delivery says.
+fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
+    let status = optional(row, "told_status", status)?;
+    let severity = optional(row, "told_severity", parse)?;
+    Ok(Pending {
+        incident: incident(row)?,
+        revision: row.get("revision")?,
+        told_revision: row.get("told_revision")?,
+        attempts: row.get("attempts")?,
+        told: status.zip(severity),
+        refs: json(row, "refs")?,
+    })
+}
+
+fn group(t: &Transaction<'_>, id: i64) -> Result<PendingGroup> {
+    let members = t
+        .prepare(
+            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs
+             FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+             WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
+             ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
+                      i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id",
+        )?
+        .query_map(params![id], pending)?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(t.query_row(
+        "SELECT * FROM shared_messages WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(PendingGroup {
+                id,
+                nature: required(row, "nature", parse)?,
+                refs: json(row, "refs")?,
+                again: row.get("again")?,
+                members,
+            })
+        },
+    )?)
+}
+
+fn told(t: &Transaction<'_>, destination: &str, pending: &Pending, refs: &[String]) -> Result<()> {
+    let incident = &pending.incident;
+    t.execute(
+        "UPDATE deliveries SET revision = ?3, status = ?4, severity = ?5, refs = ?6,
+                attempts = 0, last_error = NULL
+         WHERE incident_id = ?1 AND destination = ?2",
+        params![
+            incident.id,
+            destination,
+            pending.revision,
+            incident.status.as_str(),
+            incident.severity.as_str(),
+            to_json(&refs)?
+        ],
+    )?;
+    Ok(())
 }
 
 fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
@@ -845,7 +1109,14 @@ mod tests {
     }
 
     async fn pending(store: &Store, second: i64) -> Option<Pending> {
-        store.next_pending("ops", at(second)).await.unwrap()
+        match store
+            .next_pending("ops", Arc::default(), at(second))
+            .await
+            .unwrap()?
+        {
+            Next::One(pending) => Some(*pending),
+            Next::Group(group) => panic!("{group:?}"),
+        }
     }
 
     #[tokio::test]
@@ -1014,7 +1285,10 @@ mod tests {
         let store = Store::in_memory().unwrap();
         send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
         let id = pending(&store, 0).await.unwrap().incident.id;
-        store.failed("ops", id, "no".into(), at(10)).await.unwrap();
+        store
+            .failed("ops", vec![id], "no".into(), at(10))
+            .await
+            .unwrap();
         assert!(pending(&store, 9).await.is_none());
         assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
         assert_eq!(pending(&store, 10).await.unwrap().attempts, 1);
@@ -1028,14 +1302,17 @@ mod tests {
         );
 
         for _ in 1..MAX_ATTEMPTS {
-            store.failed("ops", id, "no".into(), at(10)).await.unwrap();
+            store
+                .failed("ops", vec![id], "no".into(), at(10))
+                .await
+                .unwrap();
         }
         assert!(pending(&store, 1_000).await.is_none());
         send(&store, Event::resolved("db"), 1_000).await;
         assert!(pending(&store, 1_000).await.is_some());
 
         store
-            .failed("ops", id, "no".into(), at(5_000))
+            .failed("ops", vec![id], "no".into(), at(5_000))
             .await
             .unwrap();
         store.retry_now("ops").await.unwrap();
@@ -1107,7 +1384,7 @@ mod tests {
 
     async fn act(store: &Store, id: i64, action: Action, second: i64) -> bool {
         store
-            .act("ops", id, action, "Ana", at(second))
+            .act("ops", Target::Incident(id), action, "Ana", at(second))
             .await
             .unwrap()
     }
@@ -1126,7 +1403,13 @@ mod tests {
         let store = Store::in_memory().unwrap();
         send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
         told(&store, 0).await.unwrap();
-        let other = store.act("other", 1, Action::Acknowledge, "Eve", at(1));
+        let other = store.act(
+            "other",
+            Target::Incident(1),
+            Action::Acknowledge,
+            "Eve",
+            at(1),
+        );
         assert!(!other.await.unwrap());
         assert!(!act(&store, 2, Action::Acknowledge, 1).await);
 
@@ -1203,7 +1486,8 @@ mod tests {
         store
             .run(|t| {
                 t.execute_batch(
-                    "DROP VIEW known_incidents; DROP TABLE silences;
+                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                     DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
                      ALTER TABLE incidents DROP acknowledged_by; PRAGMA user_version = 2;",
                 )?;
                 Ok(())
@@ -1229,7 +1513,10 @@ mod tests {
         send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
         for _ in 0..MANY_ATTEMPTS {
             assert!(!store.stuck("ops").await.unwrap());
-            store.failed("ops", 1, "no".into(), at(0)).await.unwrap();
+            store
+                .failed("ops", vec![1], "no".into(), at(0))
+                .await
+                .unwrap();
         }
         assert!(store.stuck("ops").await.unwrap());
         assert!(!store.stuck("other").await.unwrap());
@@ -1254,7 +1541,8 @@ mod tests {
         store
             .run(|t| {
                 t.execute_batch(
-                    "DROP VIEW known_incidents; DROP TABLE silences;
+                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                     DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
                      ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;",
                 )?;
                 Ok(())
@@ -1279,5 +1567,213 @@ mod tests {
         for end in ["db", "db.v1", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));
         }
+    }
+
+    #[tokio::test]
+    async fn the_database_from_before_the_groups_is_upgraded() {
+        let name = format!("alertfold-{}-groups.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let store = Store::open(&path).unwrap();
+        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
+        told(&store, 0).await.unwrap();
+        store
+            .run(|t| {
+                t.execute_batch(
+                    "DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
+                     DROP TABLE shared_messages; PRAGMA user_version = 3;",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert!(path.with_extension("db.v3").exists());
+        // What has a message keeps it, and only what is new shares one.
+        send(&store, Event::Firing(details("web", Severity::Warning)), 1).await;
+        send(&store, Event::resolved("db"), 1).await;
+        share(&store, "", 1).await;
+        assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
+        assert_eq!(keys(&store, 1).await, ["web is down"]);
+        drop(store);
+        for end in ["db", "db.v3", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(end));
+        }
+    }
+
+    async fn share(store: &Store, config: &str, second: i64) {
+        let config: crate::grouping::GroupingConfig = toml::from_str(config).unwrap();
+        let grouping = Arc::new(config.rules(true));
+        let shared = store.run(move |t| super::share(t, "ops", &grouping, at(second)));
+        shared.await.unwrap();
+    }
+
+    async fn next_group(store: &Store, second: i64) -> Option<PendingGroup> {
+        match store
+            .next_pending("ops", Arc::default(), at(second))
+            .await
+            .unwrap()?
+        {
+            Next::Group(group) => Some(group),
+            Next::One(one) => panic!("{one:?}"),
+        }
+    }
+
+    /// Tells the next group, and says what is in it.
+    async fn keys(store: &Store, second: i64) -> Vec<String> {
+        let Some(group) = next_group(store, second).await else {
+            return Vec::new();
+        };
+        let titles = group.members.iter().map(|m| m.incident.title.clone());
+        let titles = titles.collect();
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(second))
+            .await
+            .unwrap();
+        titles
+    }
+
+    /// Two alerts with these seconds between them: how many messages they get.
+    async fn messages(config: &str, seconds: i64, change: impl Fn(&mut Details)) -> usize {
+        let store = Store::in_memory().unwrap();
+        let mut second = details("b", Severity::Warning);
+        change(&mut second);
+        let mut ids = std::collections::BTreeSet::new();
+        let first = details("a", Severity::Warning).service("shop");
+        for (at, details) in [(0, first), (seconds, second)] {
+            send(&store, Event::Firing(details), at).await;
+            share(&store, config, at).await;
+            match store
+                .next_pending("ops", Arc::default(), super::tests::at(at))
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                Next::Group(group) => {
+                    ids.insert(group.id);
+                    store
+                        .group_delivered("ops", group, vec![], super::tests::at(at))
+                        .await
+                        .unwrap();
+                }
+                Next::One(one) => {
+                    ids.insert(-one.incident.id);
+                    store.delivered("ops", &one, vec![]).await.unwrap();
+                }
+            }
+        }
+        ids.len()
+    }
+
+    #[tokio::test]
+    async fn who_shares_a_message_can_be_chosen() {
+        let same = |_: &mut Details| {};
+        assert_eq!(messages("", 60, same).await, 1);
+        assert_eq!(messages("", 121, same).await, 2);
+        assert_eq!(messages("window_seconds = 300", 121, same).await, 1);
+        let short = "window_seconds = 300\nmax_minutes = 1";
+        assert_eq!(messages(short, 121, same).await, 2);
+        assert_eq!(messages("enabled = false", 0, same).await, 2);
+        assert_eq!(messages("natures.outage.enabled = false", 0, same).await, 2);
+        assert_eq!(messages("natures.task.enabled = false", 0, same).await, 1);
+
+        assert_eq!(messages("", 0, |d| d.nature = Nature::Task).await, 2);
+        let critical = |d: &mut Details| d.severity = Severity::Critical;
+        assert_eq!(messages("", 0, critical).await, 1);
+        assert_eq!(messages("alone_from = \"critical\"", 0, critical).await, 2);
+        assert_eq!(messages("by = [\"severity\"]", 0, critical).await, 2);
+        assert_eq!(messages("by = [\"source\"]", 0, same).await, 1);
+        assert_eq!(messages("by = [\"service\"]", 0, same).await, 2);
+        let shop = |d: &mut Details| d.service = Some("shop".into());
+        assert_eq!(messages("by = [\"service\"]", 0, shop).await, 1);
+        let team = |d: &mut Details| {
+            d.labels.insert("team".into(), "web".into());
+        };
+        assert_eq!(messages("by = [\"labels.team\"]", 0, same).await, 1);
+        assert_eq!(messages("by = [\"labels.team\"]", 0, team).await, 2);
+    }
+
+    #[tokio::test]
+    async fn a_message_does_not_take_more_than_it_may() {
+        let store = Store::in_memory().unwrap();
+        for key in ["a", "b", "c"] {
+            send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+        }
+        share(&store, "max_alerts = 2", 0).await;
+        assert_eq!(keys(&store, 0).await, ["a is down", "b is down"]);
+        assert_eq!(keys(&store, 0).await, ["c is down"]);
+        assert!(keys(&store, 0).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_first_one_can_wait_but_not_if_it_is_urgent() {
+        let store = Store::in_memory().unwrap();
+        let wait = "wait_seconds = 30";
+        send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+        share(&store, wait, 0).await;
+        assert!(next_group(&store, 29).await.is_none());
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(30)));
+        assert!(next_group(&store, 30).await.is_some());
+
+        send(&store, Event::Firing(details("b", Severity::Critical)), 5).await;
+        share(&store, wait, 5).await;
+        assert_eq!(keys(&store, 5).await, ["b is down", "a is down"]);
+    }
+
+    #[tokio::test]
+    async fn what_could_not_be_sent_goes_together() {
+        let store = Store::in_memory().unwrap();
+        for (key, second) in [("a", 0), ("b", 1_000), ("c", 5_000)] {
+            let event = Event::Firing(details(key, Severity::Warning));
+            send(&store, event, second).await;
+            share(&store, "", second).await;
+        }
+        assert_eq!(keys(&store, 5_000).await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_button_of_a_group_is_for_the_ones_it_shows() {
+        let store = Store::in_memory().unwrap();
+        for key in ["a", "b", "c"] {
+            send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+        }
+        share(&store, "", 0).await;
+        keys(&store, 0).await;
+        send(&store, Event::resolved("a"), 1).await;
+        send(&store, Event::Firing(details("late", Severity::Warning)), 1).await;
+        share(&store, "", 1).await;
+
+        let ack = |destination, id| {
+            let target = Target::Group(id);
+            store.act(destination, target, Action::Acknowledge, "Ana", at(1))
+        };
+        assert!(!ack("other", 1).await.unwrap());
+        assert!(!ack("ops", 2).await.unwrap());
+        assert!(ack("ops", 1).await.unwrap());
+        for incident in all(&store).await {
+            let expected = ["b is down", "c is down"].contains(&incident.title.as_str());
+            assert_eq!(incident.acknowledged_by.is_some(), expected, "{incident:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_is_deleted_after_its_incidents() {
+        let store = Store::in_memory().unwrap();
+        send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let count = async || {
+            store
+                .run(|t| Ok(t.query_row("SELECT count(*) FROM shared_messages", [], |r| r.get(0))?))
+                .await
+                .unwrap()
+        };
+        store.prune(at(10)).await.unwrap();
+        let left: i64 = count().await;
+        assert_eq!(left, 1);
+        send(&store, Event::resolved("a"), 1).await;
+        store.prune(at(10)).await.unwrap();
+        let left: i64 = count().await;
+        assert_eq!(left, 0);
     }
 }

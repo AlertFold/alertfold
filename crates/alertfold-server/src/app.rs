@@ -85,12 +85,16 @@ impl App {
                 }
                 Built::Other(channel) => channel,
             };
+            let grouping = destination.grouping.as_ref();
+            let grouping = grouping.map(|g| g.rules(channel.can_edit()));
+            let grouping = Arc::new(grouping.unwrap_or_default());
             let (store, destination) = (store.clone(), destination.name.clone());
             workers.push(Worker {
                 store,
                 destination,
                 channel,
                 page: settings.page.clone(),
+                grouping,
                 bell,
             });
         }

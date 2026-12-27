@@ -40,6 +40,11 @@ impl Drop for TempFile {
 
 /// `test` keeps the files of tests that run at once apart.
 async fn start(test: &str, webhook_status: u16) -> Running {
+    start_with(test, webhook_status, "").await
+}
+
+/// With more settings for the Telegram destination.
+async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
     let telegram = MockServer::start().await;
     Mock::given(path_regex("createForumTopic$"))
         .respond_with(
@@ -48,7 +53,7 @@ async fn start(test: &str, webhook_status: u16) -> Running {
         )
         .mount(&telegram)
         .await;
-    Mock::given(path_regex("(sendMessage|editMessageText)$"))
+    Mock::given(path_regex("(sendMessage|editMessageText|deleteMessage)$"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(json!({"ok": true, "result": {"message_id": 42}})),
@@ -92,6 +97,7 @@ async fn start(test: &str, webhook_status: u16) -> Running {
         [[destinations]]
         name = "ops"
         telegram = {{ token = {{ file = '{bot}' }}, chat_id = -5, api_url = "{api}" }}
+        {more}
         "#,
         events = file(0),
         gatus = file(1),
@@ -518,4 +524,63 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
         (welcome.0.as_str(), &welcome.1["chat_id"]),
         ("sendMessage", &json!(5))
     );
+}
+
+#[tokio::test]
+async fn a_storm_is_one_message() {
+    let grouping = "[destinations.grouping]\nupdate_seconds = 1\nnatures.task.enabled = false";
+    let running = start_with("storm", 200, grouping).await;
+    let firing = |key: String, nature, severity| {
+        Event::Firing(Details::new(
+            &key,
+            nature,
+            severity,
+            format!("{key} is down"),
+        ))
+    };
+    let mut events = Vec::new();
+    for i in 0..20 {
+        events.push(firing(
+            format!("web-{i}"),
+            Nature::Outage,
+            Severity::Warning,
+        ));
+    }
+    events.push(firing("alone".into(), Nature::Task, Severity::Warning));
+    for event in &events {
+        running.client().send(event).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    running
+        .client()
+        .send(&firing("db".into(), Nature::Outage, Severity::Critical))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+    let requests = running.telegram.received_requests().await.unwrap();
+    let said: Vec<(String, String)> = requests
+        .iter()
+        .map(|r| {
+            let body: Value = r.body_json().unwrap();
+            let text = body["text"].as_str().unwrap_or_default();
+            let call = r.url.path().rsplit('/').next().unwrap();
+            (
+                call.to_owned(),
+                text.lines().next().unwrap_or_default().to_owned(),
+            )
+        })
+        .filter(|(call, _)| call != "createForumTopic")
+        .collect();
+    let sent = said
+        .iter()
+        .filter(|(call, _)| call == "sendMessage")
+        .count();
+    // The first, the one that does not share, and the urgent one.
+    assert_eq!(sent, 3, "{said:?}");
+    assert_eq!(said.last().unwrap().0, "deleteMessage");
+    let last = &said[said.len() - 2].1;
+    assert_eq!(last, "🔴 <b>Outages: 21 open</b>");
+    // Whoever is not a person gets them all.
+    calls(&running.webhook, 22).await;
 }

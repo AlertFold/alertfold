@@ -65,6 +65,7 @@ mod tests {
             telegram: None,
             webhook: None,
             email: None,
+            grouping: None,
         };
         Settings {
             page: None,
