@@ -54,6 +54,7 @@ pub enum SourceKind {
     Trivy,
     Crowdsec,
     Fail2ban,
+    Beszel,
 }
 
 #[derive(Debug, Deserialize)]

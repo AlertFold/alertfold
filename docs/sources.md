@@ -242,6 +242,34 @@ Each ban is a notice with severity `info`, and nobody is told when it ends.
 of the log that caused it: leave it out if they should not reach your
 destinations. Only `jail`, `ip` and `time` are needed.
 
+## Beszel (`kind = "beszel"`)
+
+In Beszel, in Settings → Notifications, add this as a webhook and press the
+button to test it:
+
+```
+generic://alerts.example.com/api/v1/events?template=json&@Authorization=Bearer the-token
+```
+
+Without TLS, add `&disabletls=yes`. If Alertfold has a private address, only an
+administrator of Beszel can send there.
+
+| Beszel says | Nature | Severity |
+|---|---|---|
+| A system is down | `outage` | `critical` |
+| CPU, memory, disk, battery and the like, containers, services and network | `degradation` | `warning` |
+| A certificate expires soon, or has expired | `task` | `warning`, `critical` |
+| A disk (SMART) or a storage pool is failing | `degradation` | `warning`, `critical` |
+
+Beszel does not tell when a disk or a storage pool is well again, so those are
+notices. The others end when Beszel says so, and it does not always: not during
+its quiet hours, nor if the system or the alert is paused or deleted. Use the
+silences of Alertfold instead of the quiet hours of Beszel, or the alert stays
+open.
+
+Beszel only sends text, so this reads the titles of its version 0.21. One that it
+does not know arrives as a notice.
+
 # Receiving Alertfold's webhook
 
 A `webhook` destination gets the incident as JSON when it starts, when its
