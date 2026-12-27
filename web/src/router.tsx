@@ -7,6 +7,7 @@ import { AlertPage } from './routes/alert'
 import { Alerts } from './routes/alerts'
 import { Destinations, Sources } from './routes/config'
 import { CROWDSEC_RANGES, CrowdsecAddresses, CrowdsecAttacks, CrowdsecOverview } from './routes/crowdsec'
+import { CrowdsecHealth } from './routes/crowdsec-health'
 import { Dashboard, DASHBOARD_RANGES } from './routes/dashboard'
 import { Trends, TRENDS_RANGES } from './routes/trends'
 
@@ -57,15 +58,17 @@ const alert = createRoute({ getParentRoute: () => root, path: '/alerts/$id', com
 const crowdsec = createRoute({
   getParentRoute: () => root,
   path: '/crowdsec',
-  validateSearch: (search: Search): AttackFilter & { days?: number } => ({
+  validateSearch: (search: Search): AttackFilter & { days?: number; blocked?: true } => ({
     ...days(search.days, CROWDSEC_RANGES),
     ...readAttackFilter(search),
+    ...(search.blocked ? { blocked: true } : {}),
   }),
 })
 const crowdsecPages = [
   createRoute({ getParentRoute: () => crowdsec, path: '/', component: CrowdsecOverview }),
   createRoute({ getParentRoute: () => crowdsec, path: '/attacks', component: CrowdsecAttacks }),
   createRoute({ getParentRoute: () => crowdsec, path: '/addresses', component: CrowdsecAddresses }),
+  createRoute({ getParentRoute: () => crowdsec, path: '/health', component: CrowdsecHealth }),
 ] as const
 
 const destinations = createRoute({ getParentRoute: () => root, path: '/config', component: Destinations })

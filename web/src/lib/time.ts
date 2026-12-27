@@ -14,6 +14,8 @@ export function duration(ms: number) {
 
 export const ago = (at: string, now = Date.now()) => `${duration(now - Date.parse(at))} ago`
 
+export const left = (until: string, now = Date.now()) => duration(Date.parse(until) - now)
+
 const EXACT = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const SHORT = new Intl.DateTimeFormat(undefined, {
   month: 'short',

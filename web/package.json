@@ -7,6 +7,7 @@
     "dev": "vite",
     "check": "tsc -b",
     "lint": "oxlint",
+    "map": "bun scripts/map.ts",
     "test": "bun test tests",
     "build": "tsc -b && vite build"
   },
@@ -25,14 +26,20 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/bun": "^1.5.0",
+    "@types/d3-geo": "^3.1.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/topojson-client": "^3.1.5",
     "@vitejs/plugin-react": "^6.3.1",
+    "d3-geo": "^3.1.2",
+    "i18n-iso-countries": "^7.14.0",
     "oxlint": "^1.98.0",
     "tailwindcss": "^4.3.5",
+    "topojson-client": "^3.1.0",
     "typescript": "~7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.5",
+    "world-atlas": "^2.0.2"
   },
   "license": "AGPL-3.0-only"
 }
