@@ -40,9 +40,14 @@ fn fixtures() -> PathBuf {
 async fn start(kind: &str) -> (String, watch::Sender<bool>) {
     let token = std::env::temp_dir().join(format!("alertfold-{}-{kind}", std::process::id()));
     fs::write(&token, TOKEN).unwrap();
+    let more = if kind == "jobs" {
+        "jobs = [{ name = \"backup-db-1\", max_silence = \"26h\", severity = \"critical\" }]"
+    } else {
+        ""
+    };
     let config = Config::parse(&format!(
         "[web]\nno_password = true\n[[sources]]\nname = \"{kind}\"\nkind = \"{kind}\"\n\
-         token = {{ file = '{}' }}",
+         token = {{ file = '{}' }}\n{more}",
         token.display()
     ))
     .unwrap()

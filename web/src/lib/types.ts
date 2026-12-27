@@ -71,7 +71,7 @@ export type Tally = { status: Status, nature: Nature, severity: Severity, source
 
 export type Links = { you: string, group: string, };
 
-export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "github";
+export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "jobs" | "github";
 
 export type SourceState = { name: string, last_event_at: string | null, 
 /**

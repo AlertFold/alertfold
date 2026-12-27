@@ -265,6 +265,41 @@ mod tests {
             ),
             (
                 &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     \n"
+                ),
+                "needs at least one",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"1h\" }}]\n"
+                ),
+                "only for kind = \"jobs\"",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"1h\" }}]\nstale_after_hours = 9\n"
+                ),
+                "would close",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"1 h\" }}]\n"
+                ),
+                "is not a time",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"0h\" }}]\n"
+                ),
+                "is not a time",
+            ),
+            (
+                &format!(
                     "{open}{}",
                     "[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = { env = \"X\" }\n"
                         .repeat(2)

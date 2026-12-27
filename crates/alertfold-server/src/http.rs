@@ -12,7 +12,10 @@ use axum::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use tracing::{error, warn};
 
-use crate::{actions, api, app::App, modules, playground, sources, sources::SourceError, web};
+use crate::{
+    actions, api, app::App, modules, playground, settings::SourceKind, sources,
+    sources::SourceError, web,
+};
 
 const MAX_BODY: usize = 1024 * 1024;
 /// A report of Trivy has megabytes. Only for who has a token.
@@ -87,7 +90,12 @@ async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
             return (status, error.to_string()).into_response();
         }
     };
-    match app.ingest(source, events).await {
+    let kept = if source.kind == SourceKind::Jobs {
+        app.jobs.report(&app, source, events).await
+    } else {
+        app.ingest(source, events).await
+    };
+    match kept {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(error) => {
             error!(source = source.name, %error, "cannot keep an event");

@@ -29,6 +29,7 @@ use crate::{
         webhook::Webhook,
     },
     config::{Access, Config, ConfigError},
+    jobs::{self, Jobs},
     modules::crowdsec::health::Engine,
     routing,
     settings::{Destination, Settings, Source, SourceKind},
@@ -51,6 +52,7 @@ pub struct App {
     pub channels: Vec<Arc<dyn Channel>>,
     /// Each CrowdSec that says how it is doing.
     pub engines: Vec<Arc<Engine>>,
+    pub jobs: Jobs,
     /// When the playground last sent something.
     pub last_test: Mutex<Option<Instant>>,
     /// By the name in the address, for the bots that have a webhook.
@@ -135,21 +137,24 @@ impl App {
         }
         tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
         tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
-        Ok((
-            Arc::new(Self {
-                access,
-                settings,
-                store,
-                tokens,
-                password,
-                bells,
-                channels,
-                engines,
-                last_test: Mutex::default(),
-                inboxes,
-            }),
-            tasks,
-        ))
+        let app = Arc::new(Self {
+            access,
+            settings,
+            store,
+            tokens,
+            password,
+            bells,
+            channels,
+            engines,
+            jobs: Jobs::default(),
+            last_test: Mutex::default(),
+            inboxes,
+        });
+        let sources = &app.settings.sources;
+        if sources.iter().any(|source| source.kind == SourceKind::Jobs) {
+            tasks.spawn(jobs::run(Arc::clone(&app), stop.clone()));
+        }
+        Ok((app, tasks))
     }
 
     /// The source a token belongs to.

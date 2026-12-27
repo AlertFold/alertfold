@@ -30,6 +30,55 @@ One event, or a list of them, which is taken whole or not at all.
 `resolved` only needs the `key`. A `notice` is told once per key: give each
 occurrence its own, such as `deploy/1.4.2`.
 
+## Jobs that have to report (`kind = "jobs"`)
+
+A backup that stops running says nothing. Here each job reports when it ends, and
+Alertfold tells you if one fails, or if it says nothing for too long.
+
+```toml
+[[sources]]
+name = "cron"
+kind = "jobs"
+token = { env = "ALERTFOLD_CRON_TOKEN" }
+
+[[sources.jobs]]
+name = "backup-db-1"
+max_silence = "26h"
+severity = "critical" # by default, "warning"
+```
+
+`max_silence` is the longest time without a report, in minutes (`"90m"`), hours or
+days (`"8d"`). Make it longer than the time between two of them: one that runs
+every night may take longer some day, and one day a year has 25 hours.
+
+At the end of the job:
+
+```sh
+/usr/local/bin/backup
+curl -sS --fail --retry 5 --retry-connrefused --max-time 10 -o /dev/null \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "job=backup-db-1" --data-urlencode "status=$?" \
+  https://alerts.example.com/api/v1/events
+```
+
+| Field | |
+|---|---|
+| `job` | Its name in the configuration |
+| `status` | `ok`, `failed`, or its exit status, where 0 is `ok` |
+| `summary` | Optional, for one that fails: the last lines of its log, for example |
+
+- With `set -e` a script stops at the first error, before it reports. It is still
+  missed, but later: report from whatever starts the script instead.
+- A job that fails, or that is missed, has one alert, which ends when it reports
+  `ok`. Failing is also a report.
+- One that has never reported is missed too, counting from when Alertfold first
+  had it in its configuration.
+- Alertfold looks every 30 seconds, and not in its first five minutes. If it was
+  down when a job reported, and trying again was not enough, the job is missed until
+  the next time.
+- Alertfold cannot tell you that it is down itself: watch its `/healthz` with
+  something else.
+
 ## Alertmanager (`kind = "alertmanager"`)
 
 ```yaml

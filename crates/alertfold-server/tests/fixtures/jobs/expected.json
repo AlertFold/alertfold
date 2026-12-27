@@ -1,0 +1,34 @@
+{
+  "1-backup-failed.form": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "backup-db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "jobs",
+      "status": "open",
+      "summary": "Exit status: 2\npg_dump: error: connection to server at \"db-1\" (10.20.0.31), port 5432 failed",
+      "title": "backup-db-1 failed"
+    }
+  ],
+  "2-backup-done.form": [
+    {
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {},
+      "links": [],
+      "nature": "task",
+      "service": "backup-db-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "jobs",
+      "status": "resolved",
+      "summary": "Exit status: 2\npg_dump: error: connection to server at \"db-1\" (10.20.0.31), port 5432 failed",
+      "title": "backup-db-1 failed"
+    }
+  ]
+}

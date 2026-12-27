@@ -60,6 +60,7 @@ mod tests {
             allowed_destinations,
             stale_after_hours: None,
             metrics_url: None,
+            jobs: Vec::new(),
         };
         let destination = |name: &str| Destination {
             name: name.to_owned(),
