@@ -169,13 +169,13 @@ a test to the destination you choose:
 
 - **Visual** shows the format as it is and each variable as a piece to move or
   delete. **Code** is the same template as text. The few that Visual cannot show,
-  such as those that open a tag in one condition and close it in another, are only
-  for Code.
+  such as those that open one tag or another depending on a condition, are only for
+  Code.
 - **Values** come from an example or a real alert. Change any of them to see what
   happens with a long title, without a service or after three days. The real alert
   stays as it is.
 
-It saves nothing: it gives you what to copy to the configuration.
+It saves nothing: the **Configuration** tab has what to copy.
 
 Set `url` in `[web]` to the address where you open the page, and each message
 will link to the page of its alert, `/alerts/2`, which is there until the alert is

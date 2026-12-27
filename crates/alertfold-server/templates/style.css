@@ -111,11 +111,11 @@ input:not([type=checkbox]) {
 input:disabled { opacity: .5; }
 .title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.2rem; margin: 1.5rem 0 .6rem; }
 .title h2 { margin: 0; }
-.modes { display: flex; }
-.modes button { padding: .25rem .7rem; font-size: .85rem; }
-.modes button:first-child { border-radius: 8px 0 0 8px; }
-.modes button:last-child { margin-left: -1px; border-radius: 0 8px 8px 0; }
-:is(.modes, .tools) button[aria-pressed=true] { border-color: var(--text); background: var(--text); color: var(--back); opacity: 1; }
+.tabs { display: flex; gap: 1rem; align-self: end; }
+.tabs button { padding: .3rem .1rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--soft); font-size: .9rem; }
+.tabs button:hover:enabled { color: var(--text); }
+.tabs button[aria-selected=true] { border-color: var(--text); color: var(--text); font-weight: 600; }
+.tools button[aria-pressed=true] { border-color: var(--text); background: var(--text); color: var(--back); opacity: 1; }
 .tools { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .5rem; }
 .tools :is(button, select) { width: auto; min-width: 2.2rem; padding: .25rem .55rem; font-size: .85rem; }
 .tools select { max-width: 6.5rem; }
@@ -145,7 +145,10 @@ input:disabled { opacity: .5; }
 .values textarea { font: inherit; }
 .values output { padding-top: .35rem; overflow-wrap: anywhere; }
 .values output.none { color: var(--soft); }
-#values h3 { margin: 1.25rem 0 0; color: var(--soft); font-size: .85rem; font-weight: 400; }
+#values details { margin-top: .75rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+#values summary { width: fit-content; color: var(--soft); font-size: .9rem; cursor: pointer; }
+#values summary:hover { color: var(--text); }
+summary:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .made { grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); }
 .made > div { grid-template-columns: auto minmax(0, 1fr); }
 
