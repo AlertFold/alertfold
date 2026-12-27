@@ -1,5 +1,5 @@
-import { short } from './time'
-import type { Silence } from './types'
+import { duration, short } from './time'
+import type { Incident, Silence } from './types'
 
 /** "app@sha256:0123abcd…": nobody reads the other 56 digits. */
 export const shortDigests = (text: string) =>
@@ -20,3 +20,26 @@ export const many = (count: number, one: string, several = `${one}s`) =>
 /** "a", "a and b", "a, b and c". */
 export const listed = (parts: string[]) =>
   parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+
+/** Nobody is on it, and nobody said that it can wait. */
+export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =>
+  status === 'open' && !acknowledged_by && !silenced
+
+/** How it is, and for how long. */
+export function state(incident: Incident, now = Date.now()) {
+  const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
+  if (incident.status === 'notice') return 'Notice'
+  if (!incident.resolved_at) return `Open for ${duration(now - first)}`
+  const end = Date.parse(incident.resolved_at)
+  if (end > last) return `Closed: no news of it for ${duration(end - last)}`
+  return `Resolved after ${duration(end - first)}`
+}
+
+/** Its lines, with a comma between those that do not end in one or in a stop. */
+export const oneLine = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(', ')
+    .replace(/([.,:;!?]), /g, '$1 ')

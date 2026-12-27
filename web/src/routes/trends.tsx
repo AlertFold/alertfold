@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { Panel } from '@/components/area'
+import { Area, Panel } from '@/components/area'
 import { Range } from '@/components/range'
 import { FILL, Legend } from '@/components/severity'
 import { TimeBars } from '@/components/time-bars'
@@ -13,7 +13,6 @@ import { byNature, loudest, perDay } from '@/lib/spans'
 import { many } from '@/lib/text'
 import { date, days as lastDays, duration } from '@/lib/time'
 import type { History } from '@/lib/types'
-import { DashboardArea } from './dashboard'
 
 export const TRENDS_RANGES = [
   { days: 7, label: '7 days' },
@@ -36,9 +35,9 @@ export function Trends() {
     />
   )
   return (
-    <DashboardArea page="trends" actions={range}>
+    <Area title="Trends" actions={range}>
       {history ? <Found days={days} history={history} /> : !isError && <Skeleton className="h-96" />}
-    </DashboardArea>
+    </Area>
   )
 }
 
@@ -57,7 +56,7 @@ function Found({ days, history }: { days: number; history: History }) {
     label: (starts.length - 1 - index) % step === 0 ? date(start) : undefined,
   }))
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-14">
       <div>
         <p className="headline">
           {many(began.length, 'alert')} in {days} days
@@ -87,10 +86,9 @@ function Found({ days, history }: { days: number; history: History }) {
         />
       </Panel>
       {began.length > 0 && (
-        <div className="grid items-start gap-6 lg:grid-cols-2">
+        <div className="grid items-start gap-x-16 gap-y-14 lg:grid-cols-2">
           <Panel title="Time to resolve">
-            <div className="px-2 pb-2">
-              <Table>
+            <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="font-normal">Category</TableHead>
@@ -117,14 +115,13 @@ function Found({ days, history }: { days: number; history: History }) {
                     </TableRow>
                   ))}
                 </TableBody>
-              </Table>
-            </div>
+            </Table>
           </Panel>
           <Panel title="What alerts the most">
-            <ol className="grid grid-cols-[minmax(0,1fr)] gap-2 px-4 pb-4">
+            <ol className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
               {loud.map((row) => (
                 <li key={row.source + row.name}>
-                  <div className="flex justify-between gap-4 text-sm">
+                  <div className="flex justify-between narrow gap-4">
                     <span className="truncate">
                       {row.name}{' '}
                       {row.name !== row.source && (

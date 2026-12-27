@@ -70,11 +70,11 @@ fn file(path: &str, asked: &HeaderMap, cache: &'static str) -> Response {
 /// Of the playground, with the font of the other pages if they are in this build.
 pub async fn style() -> impl IntoResponse {
     let mut css = include_str!("../templates/style.css").to_owned();
-    let font = Files::iter().find(|name| name.contains("-latin-wght-") && name.ends_with(".woff2"));
+    let font = Files::iter().find(|name| name.contains("-latin-wdth-") && name.ends_with(".woff2"));
     if let Some(name) = font {
         css.push_str(&format!(
-            "@font-face {{ font-family: \"Schibsted Grotesk Variable\"; font-weight: 400 900; \
-             font-display: swap; src: url(/{name}) format(\"woff2\"); }}\n"
+            "@font-face {{ font-family: \"Special Gothic Variable\"; font-weight: 400 700; \
+             font-stretch: 75% 125%; font-display: swap; src: url(/{name}) format(\"woff2\"); }}\n"
         ));
     }
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css)

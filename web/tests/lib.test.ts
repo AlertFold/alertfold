@@ -6,7 +6,8 @@ import { readFilter, summary } from '../src/lib/filter'
 import { counted, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, moments, perDay, problems, recap } from '../src/lib/spans'
 import { DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
-import type { Span, Tally } from '../src/lib/types'
+import { needsSomebody, oneLine, state } from '../src/lib/text'
+import type { Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
 import world from '../src/lib/world.json'
 
@@ -232,4 +233,42 @@ test('the map has every country once, and the small ones as points', () => {
   expect(Object.keys(world.dots)).toContain('SG')
   expect(shapes.filter((code) => code in world.dots)).toEqual([])
   expect(Object.values(world.shapes).every((d) => d.startsWith('M'))).toBe(true)
+})
+
+describe('an alert', () => {
+  const alert = (more: Partial<Incident> = {}): Incident => ({
+    id: 1,
+    source: 'gatus',
+    status: 'open',
+    nature: 'outage',
+    severity: 'critical',
+    title: 'Down',
+    summary: '',
+    service: null,
+    labels: {},
+    links: [],
+    count: 1,
+    first_seen: at(0),
+    last_seen: at(2),
+    resolved_at: null,
+    acknowledged_by: null,
+    silenced: null,
+    ...more,
+  })
+  test('needs somebody until one is on it, it is silenced or it ends', () => {
+    expect(needsSomebody(alert())).toBe(true)
+    expect(needsSomebody(alert({ acknowledged_by: 'Mira' }))).toBe(false)
+    expect(needsSomebody(alert({ silenced: { by: 'Teo', until: null } }))).toBe(false)
+    expect(needsSomebody(alert({ status: 'resolved', resolved_at: at(2) }))).toBe(false)
+    expect(needsSomebody(alert({ status: 'notice' }))).toBe(false)
+  })
+  test('says how it is', () => {
+    expect(state(alert(), T0 + 3 * HOUR)).toBe('Open for 3h 0m')
+    expect(state(alert({ status: 'resolved', resolved_at: at(2) }))).toBe('Resolved after 2h 0m')
+    expect(state(alert({ status: 'resolved', resolved_at: at(5) }))).toBe('Closed: no news of it for 3h 0m')
+    expect(state(alert({ status: 'notice' }))).toBe('Notice')
+  })
+  test('has its summary in one line', () => {
+    expect(oneLine('It is down.\n\nSince 14:02\nIn app-2')).toBe('It is down. Since 14:02, In app-2')
+  })
 })

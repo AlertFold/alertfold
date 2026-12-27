@@ -17,9 +17,9 @@ const root = createRootRoute({ component: Shell, notFoundComponent: Nothing })
 
 function Nothing() {
   return (
-    <Area title="There is no such page" tabs={null}>
+    <Area title="There is no such page">
       <Link to="/" className="underline underline-offset-4">
-        Go to the dashboard
+        See what is open now
       </Link>
     </Area>
   )
@@ -53,7 +53,16 @@ const alerts = createRoute({
   validateSearch: (search: Search): Filter => readFilter(search),
   component: Alerts,
 })
-const alert = createRoute({ getParentRoute: () => root, path: '/alerts/$id', component: AlertPage })
+const alert = createRoute({
+  getParentRoute: () => root,
+  path: '/alerts/$id',
+  // Of the list that it was opened from.
+  validateSearch: (search: Search): Filter => {
+    const { status: _, ...filter } = readFilter(search)
+    return filter
+  },
+  component: AlertPage,
+})
 
 const crowdsec = createRoute({
   getParentRoute: () => root,

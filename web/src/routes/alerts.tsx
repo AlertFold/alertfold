@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
+import { cn } from 'cn'
 import { type ReactNode, useState } from 'react'
 import { AlertTable } from '@/components/alert-table'
-import { Area, tab } from '@/components/area'
+import { Area, Empty, tab } from '@/components/area'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { incidentsQuery, overviewQuery } from '@/lib/api'
@@ -38,7 +39,7 @@ export function AlertsArea({ status, filter = {}, children }: {
         >
           {STATUSES[value]}
           {overview && (
-            <span className="ml-1.5 text-sm font-normal text-muted-foreground tabular-nums">
+            <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
               {summary(counted(overview, filter), { ...filter, status: value }).count}
             </span>
           )}
@@ -73,7 +74,10 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
         const value = event.target.value || undefined
         navigate({ search: (before) => ({ ...before, [name]: value }) })
       }}
-      className="h-9 max-w-full rounded-md border bg-card px-2.5"
+      className={cn(
+        'narrow h-9 max-w-full cursor-pointer rounded-sm border px-2',
+        filter[name] ? 'border-foreground bg-foreground text-background' : 'bg-card hover:border-foreground',
+      )}
     >
       <option value="">{all}</option>
       {choices.map(([value, title]) => {
@@ -118,14 +122,12 @@ function List({ status, filter }: { status: Status; filter: Filter }) {
   return (
     <section aria-busy={isPlaceholderData} className={isPlaceholderData ? 'opacity-60' : undefined}>
       {incidents.length === 0 ? (
-        <p className="rounded-lg border bg-card px-4 py-10 text-center text-muted-foreground">
+        <Empty>
           {EMPTY[status]}
           {Object.keys(filter).length > 0 && ' with these filters'}.
-        </p>
+        </Empty>
       ) : (
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <AlertTable incidents={incidents} label={STATUSES[status]} />
-        </div>
+        <AlertTable incidents={incidents} label={STATUSES[status]} filter={filter} />
       )}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
         {cut && (

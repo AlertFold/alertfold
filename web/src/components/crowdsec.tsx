@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Panel } from '@/components/area'
 import { Country } from '@/components/country'
@@ -48,7 +47,7 @@ export function Ranking(props: {
         shares.length > few && (
           <button
             type="button"
-            className="cursor-pointer rounded text-sm text-muted-foreground underline-offset-4 hover:underline"
+            className="cursor-pointer rounded underline underline-offset-4"
             onClick={() => setAll(!all)}
           >
             {all ? 'Show fewer' : `Show all ${shares.length}`}
@@ -56,10 +55,10 @@ export function Ranking(props: {
         )
       }
     >
-      {shares.length === 0 && <p className="px-4 pb-4 text-muted-foreground">{props.empty}</p>}
-      <div className={cn(props.beside && 'grid items-center gap-x-4 lg:grid-cols-[minmax(0,1fr)_18rem]')}>
+      {shares.length === 0 && <p className="text-muted-foreground">{props.empty}</p>}
+      <div className={cn(props.beside && 'grid items-center gap-x-12 gap-y-6 lg:grid-cols-[minmax(0,1fr)_18rem]')}>
         {props.beside}
-        <ol className={cn('self-start px-2 pb-2', all && 'max-h-96 overflow-y-auto')}>
+        <ol className={cn('-mx-2 self-start', all && 'max-h-96 overflow-y-auto')}>
           {(all ? shares : shares.slice(0, few)).map((share) => {
             const title = name === 'country' ? countryName(share.name) : share.name
             const active = selected === share.name
@@ -71,9 +70,9 @@ export function Ranking(props: {
                   aria-current={active || undefined}
                   activeProps={{ 'aria-current': active || undefined }}
                   title={active ? 'Stop filtering by this' : `Only ${title}`}
-                  className="block rounded-md px-2 py-1.5 hover:bg-muted"
+                  className="narrow block rounded-sm px-2 py-1.5 hover:bg-muted"
                 >
-                  <span className="flex justify-between gap-3 text-sm">
+                  <span className="flex justify-between gap-3">
                     <span className={cn('truncate', active && 'font-semibold')}>{name === 'country' ? <Country code={share.name} /> : title}</span>
                     <span className="tabular-nums">{totalOf(share.counts).toLocaleString()}</span>
                   </span>
@@ -123,8 +122,8 @@ export function OutcomeLegend({ counts, selected }: { counts: Counts; selected?:
   )
 }
 
-const HEAD = 'h-8 font-normal text-muted-foreground first:pl-4 last:pr-4'
-const CELL = 'first:pl-4 last:pr-4'
+const HEAD = 'h-8 font-normal text-muted-foreground first:pl-0 last:pr-0'
+const CELL = 'first:pl-0 last:pr-0'
 const RIGHT = 'text-right'
 
 function Origin({ country, network }: { country: string | null; network: string | null }) {
@@ -248,9 +247,9 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
     ['Last attack', short(data.attacks[0].at)],
   ]
   return (
-    <section className="mb-5 rounded-lg border bg-card px-4 py-3">
+    <section className="mb-8">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-        <h2 className="text-xl font-semibold wrap-anywhere">{address}</h2>
+        <h2 className="headline wrap-anywhere">{address}</h2>
         {!range && (
           <a
             href={`https://app.crowdsec.net/cti/${encodeURIComponent(address)}`}
@@ -262,7 +261,7 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
           </a>
         )}
       </div>
-      <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-2">
+      <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-2">
         {facts.map(([name, value]) => (
           <div key={name}>
             <dt className="text-sm text-muted-foreground">{name}</dt>
@@ -327,47 +326,48 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
 }
 
 /** For the dashboard: whether there is something to look at. */
-export function CrowdsecCard({ days }: { days: number }) {
+export function CrowdsecBand({ days }: { days: number }) {
   const { data } = useQuery(crowdsecQuery(days, {}))
   const { data: engines } = useQuery(healthQuery)
   const wrong = failing(engines)
-  if (!data) return <Skeleton className="h-56" />
-  const total = totalOf(data.counts)
+  if (!data) return <Skeleton className="h-32" />
   const chart = overTime(data, days)
   const most = Math.max(1, ...chart.counts.map(totalOf))
   return (
     <Panel
-      title={
-        <Link to="/crowdsec" search={{ days }} className="flex items-center gap-1 rounded hover:underline">
-          CrowdSec <ChevronRight className="size-4" aria-hidden />
+      title="CrowdSec"
+      more={
+        <Link to="/crowdsec" search={{ days: days === 1 ? undefined : days }} className="underline underline-offset-4">
+          See the attacks
         </Link>
       }
     >
-      <div className="px-4 pb-4">
-        <p>
-          {many(total, 'attack')} in {lastDays(days)}
-        </p>
-        <p className="text-muted-foreground">
-          {blockedNow(data.blocked_now)}
-        </p>
-        {wrong.length > 0 && (
-          <Link to="/crowdsec/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
-            <Mark severity="warning" />
-            {wrong[0].title}
-          </Link>
-        )}
-        {data.counts.allowed > 0 && (
-          <p className="mt-1">
-            <Link
-              to="/crowdsec/attacks"
-              search={{ days, outcome: 'allowed' }}
-              className="underline underline-offset-4"
-            >
-              {many(data.counts.allowed, 'attack was', 'attacks were')} not blocked
-            </Link>
+      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]">
+        <div>
+          <p className="text-lg">
+            {many(totalOf(data.counts), 'attack')} in {lastDays(days)}
+            {data.counts.allowed > 0 && (
+              <>
+                ,{' '}
+                <Link
+                  to="/crowdsec/attacks"
+                  search={{ days, outcome: 'allowed' }}
+                  className="underline underline-offset-4"
+                >
+                  {data.counts.allowed.toLocaleString()} not blocked
+                </Link>
+              </>
+            )}
           </p>
-        )}
-        <div className="mt-4 flex h-12 items-end gap-px border-b" aria-hidden>
+          <p className="text-muted-foreground">{blockedNow(data.blocked_now)}</p>
+          {wrong.length > 0 && (
+            <Link to="/crowdsec/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
+              <Mark severity="warning" />
+              {wrong[0].title}
+            </Link>
+          )}
+        </div>
+        <div className="flex h-20 items-end gap-0.5" aria-hidden>
           {chart.counts.map((counts, index) => (
             <span
               key={chart.slots[index].start}
@@ -380,22 +380,6 @@ export function CrowdsecCard({ days }: { days: number }) {
             </span>
           ))}
         </div>
-        <dl className="mt-3 grid gap-1 text-sm">
-          {(
-            [
-              ['Rule', data.rules[0]?.name],
-              ['Target', data.targets[0]?.name],
-              ['Country', data.countries[0] && <Country code={data.countries[0].name} />],
-            ] as const
-          )
-            .filter(([, value]) => value)
-            .map(([name, value]) => (
-              <div key={name} className="flex justify-between gap-4">
-                <dt className="shrink-0 text-muted-foreground">Top {name.toLowerCase()}</dt>
-                <dd className="truncate">{value}</dd>
-              </div>
-            ))}
-        </dl>
       </div>
     </Panel>
   )

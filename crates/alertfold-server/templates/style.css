@@ -1,80 +1,52 @@
 :root {
   color-scheme: light dark;
   /* As in web/src/index.css. */
-  --back: light-dark(#eef1f4, #12161d);
-  --card: light-dark(#ffffff, #1b1f27);
-  --line: light-dark(#d5dbe3, #2e3541);
-  --hover: light-dark(#e3e8ed, #262c37);
-  --text: light-dark(#1a2230, #e6eaf0);
-  --soft: light-dark(#566172, #9aa5b5);
-  --critical: light-dark(#b32825, #ff8a82);
-  --info: light-dark(#2f66ab, #6aa3e0);
+  --back: light-dark(#dfe6eb, #0d1445);
+  --bar: light-dark(#17268c, #080d33);
+  --card: light-dark(#ffffff, #1b2566);
+  --line: light-dark(#b9c4d9, #303c85);
+  --text: light-dark(#17268c, #e8ecff);
+  --soft: light-dark(#45508f, #a9b4ec);
+  --critical: light-dark(#b02216, #ff9484);
+  --info: light-dark(#0a6597, #7cc6f3);
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
   background: var(--back);
   color: var(--text);
-  font: 15px/1.5 "Schibsted Grotesk Variable", system-ui, sans-serif;
+  font: 15px/1.5 "Special Gothic Variable", system-ui, sans-serif;
 }
 
-/* The menus, as the other pages have them. */
-.areas { background: var(--card); border-bottom: 1px solid var(--line); }
-.name {
-  display: block;
-  padding: .9rem 1.25rem;
-  color: inherit;
-  font-size: 1.125rem;
-  font-weight: 700;
-  letter-spacing: -.025em;
-  text-decoration: none;
-}
-.areas nav { display: flex; gap: .125rem; padding: 0 .75rem .75rem; overflow-x: auto; }
-.areas nav a {
-  display: flex;
-  align-items: center;
-  gap: .625rem;
-  padding: .375rem .625rem;
-  border-radius: 6px;
-  color: var(--soft);
-  text-decoration: none;
-}
-.areas nav a:hover { background: var(--hover); color: var(--text); }
-.areas nav a[aria-current] { background: var(--text); color: var(--back); font-weight: 500; }
-.areas nav p { display: none; margin: 0; padding: 1.25rem .625rem .25rem; color: var(--soft); font-size: .875rem; }
-.areas svg { flex: none; width: 1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.area { min-width: 0; }
-.top { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.5rem; padding: 0 1rem; border-bottom: 1px solid var(--line); }
-.top h1 { margin: 0; padding: .75rem 0; font-size: 1.0625rem; font-weight: 650; }
-.top nav { display: flex; gap: .25rem; align-self: end; margin-bottom: -1px; }
-.top nav a { padding: .75rem .625rem; border-bottom: 2px solid transparent; color: var(--soft); text-decoration: none; }
-.top nav a:hover { color: var(--text); }
-.top nav a[aria-current] { border-color: var(--text); color: var(--text); font-weight: 500; }
-main { max-width: 100rem; margin: 0 auto; padding: 1.5rem 1rem; }
-#fold { display: none; }
+/* The bar and the pages of the area, as the other pages have them. */
+.areas { background: var(--bar); color: #ffffff; }
+.areas > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2rem; max-width: 90rem; margin: 0 auto; padding: 0 1rem; }
+.areas a { color: inherit; text-decoration: none; }
+.areas a:focus-visible { outline-color: currentColor; outline-offset: -3px; }
+.name { padding: .75rem 0; }
+.name svg { display: block; height: 1.5rem; fill: currentColor; }
+.areas nav { display: flex; width: calc(100% + 1.25rem); margin: 0 -.625rem; overflow-x: auto; }
+.areas nav a { flex: none; padding: .25rem .625rem .625rem; border-bottom: 3px solid transparent; color: #b4c0ff; }
+.areas nav a:hover { color: #ffffff; }
+.areas nav a[aria-current] { border-color: currentColor; color: #ffffff; font-weight: 600; }
+main { max-width: 90rem; margin: 0 auto; padding: 1.25rem 1rem 5rem; }
+h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pages { display: flex; align-items: center; gap: 1.25rem; min-height: 2rem; margin-bottom: 1.75rem; overflow-x: auto; }
+.pages a { padding: .25rem 0; border-bottom: 2px solid transparent; color: var(--soft); text-decoration: none; }
+.pages a:hover { color: var(--text); }
+.pages a[aria-current] { border-color: var(--text); color: var(--text); font-weight: 600; }
+.pages a:focus-visible { outline-offset: -2px; }
 @media (min-width: 64rem) {
-  body { display: grid; grid-template-columns: 14.5rem minmax(0, 1fr); min-height: 100dvh; }
-  .areas { position: sticky; top: 0; height: 100dvh; overflow-y: auto; border: 0; border-right: 1px solid var(--line); }
-  .areas nav { display: grid; }
-  .areas nav p { display: block; }
-  .head { display: flex; align-items: center; justify-content: space-between; height: 3.5rem; padding-right: .5rem; }
-  #fold { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--soft); }
-  #fold:hover { background: var(--hover); color: var(--text); }
-  :root:not(.folded) #fold .open, .folded #fold .close { display: none; }
-  /* Only the icons. The names are still read aloud. */
-  .folded body { grid-template-columns: 3.75rem minmax(0, 1fr); }
-  .folded .name { display: none; }
-  .folded .head { justify-content: center; padding: 0; }
-  .folded .areas nav { padding-inline: .625rem; }
-  .folded .areas nav a { position: relative; justify-content: center; height: 2.25rem; padding: 0; }
-  .folded .areas nav p { margin: .5rem .25rem; padding: 0; border-top: 1px solid var(--line); }
-  .folded .areas nav span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .top, main { padding-inline: 2rem; }
+  .areas { position: sticky; top: 0; z-index: 30; }
+  .areas > div { flex-wrap: nowrap; height: 3.5rem; }
+  .areas nav { width: auto; }
+  .areas nav a { display: flex; align-items: center; height: 3.5rem; padding-block: 3px 0; }
+  .areas > div, main { padding-inline: 2rem; }
 }
 
 a:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 
-h2 { margin: 2rem 0 .6rem; font-size: 1rem; }
+h2 { margin: 2rem 0 .6rem; font-size: 1.25rem; font-weight: 650; font-stretch: 110%; letter-spacing: -.01em; }
 ul { margin: 0; padding: 0; list-style: none; }
 .empty { margin: 0; color: var(--soft); }
 
@@ -101,7 +73,7 @@ select, textarea, button {
   max-width: 100%;
   padding: .45rem .6rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--card);
   color: var(--text);
   font: inherit;
@@ -110,7 +82,7 @@ select { width: 100%; font-size: .95rem; }
 select:disabled, button:disabled { opacity: .5; }
 button { cursor: pointer; }
 button:hover:enabled { border-color: var(--soft); }
-#send { border-color: var(--text); font-weight: 600; }
+#send { border-color: var(--text); background: var(--text); color: var(--back); font-weight: 500; }
 :is(select, textarea, button, pre, input):focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 .bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 0 2rem; }
 .bench section { min-width: 0; }
@@ -119,7 +91,7 @@ textarea { display: block; width: 100%; resize: vertical; font: .85rem/1.5 ui-mo
   margin: 0 0 .75rem;
   padding: .75rem 1rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--card);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -140,7 +112,7 @@ input:not([type=checkbox]) {
   min-width: 0;
   padding: .45rem .6rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   background: var(--card);
   color: var(--text);
   font: inherit;
@@ -166,7 +138,7 @@ input:disabled { opacity: .5; }
 .chip {
   padding: .1rem .45rem;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 3px;
   background: color-mix(in srgb, var(--info) 14%, var(--card));
   color: var(--info);
   font-family: ui-monospace, monospace;

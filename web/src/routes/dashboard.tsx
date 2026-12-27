@@ -1,21 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { cn } from 'cn'
-import type { ReactNode } from 'react'
-import { AlertTable } from '@/components/alert-table'
-import { Area, Panel, tab } from '@/components/area'
-import { CrowdsecCard } from '@/components/crowdsec'
+import { Area, Panel } from '@/components/area'
+import { CrowdsecBand } from '@/components/crowdsec'
 import { Range } from '@/components/range'
 import { Legend } from '@/components/severity'
+import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
-import { NOUNS, summary } from '@/lib/filter'
+import { NOUNS } from '@/lib/filter'
 import { modulesOf } from '@/lib/modules'
 import { recap } from '@/lib/spans'
-import { lastDays, listed, many } from '@/lib/text'
+import { lastDays, listed, many, needsSomebody } from '@/lib/text'
 import { duration } from '@/lib/time'
-import type { History, Tally } from '@/lib/types'
+import type { History, Incident } from '@/lib/types'
 
 export const DASHBOARD_RANGES = [
   { days: 1, label: '24 hours' },
@@ -24,29 +22,12 @@ export const DASHBOARD_RANGES = [
 ] as const
 const NONE = {}
 const MOST = 100
+/** The rest are in their own page. */
+const FEW = 8
+/** With more, big ones would leave no room to see the others. */
+const FEW_BIG = 3
 
 const route = getRouteApi('/')
-
-export function DashboardArea(props: { page: 'now' | 'trends'; actions: ReactNode; children: ReactNode }) {
-  return (
-    <Area
-      title="Dashboard"
-      actions={props.actions}
-      tabs={
-        <>
-          <Link to="/" {...tab(props.page === 'now')}>
-            Now
-          </Link>
-          <Link to="/trends" {...tab(props.page === 'trends')}>
-            Trends
-          </Link>
-        </>
-      }
-    >
-      {props.children}
-    </Area>
-  )
-}
 
 export function Dashboard() {
   const { days = 1 } = route.useSearch()
@@ -54,65 +35,81 @@ export function Dashboard() {
   const { data: overview } = useQuery(overviewQuery)
   const { data: history } = useQuery(historyQuery(days, NONE))
   const { data: open } = useQuery(incidentsQuery(true, NONE, MOST))
-  const modules = modulesOf(overview)
 
   return (
-    <DashboardArea
-      page="now"
-      actions={
-        <Range
-          options={DASHBOARD_RANGES}
-          value={days}
-          onChange={(days) => navigate({ search: { days: days === 1 ? undefined : days } })}
-        />
-      }
-    >
-      <div className="mb-6">
-        <p className="headline">
-          {overview ? <Headline tallies={overview.tallies} /> : <Skeleton className="h-8 w-60" />}
-        </p>
-        <p className="mt-1 min-h-6 text-muted-foreground">
+    <Area title="Now">
+      <div className="mt-4 mb-8">
+        {open ? <Headline open={open} /> : <Skeleton className="h-10 w-80" />}
+        <p className="mt-2 min-h-6 max-w-[80ch] text-muted-foreground">
           {history && <Story days={days} history={history} />}
         </p>
       </div>
-      <div className={cn('grid items-start gap-6', modules.length && 'xl:grid-cols-[minmax(0,1fr)_20rem]')}>
-        <div className="grid min-w-0 gap-6">
-          {open && open.length > 0 && (
-            <Panel
-              title="Open now"
-              more={
-                <Link to="/alerts" className="text-sm underline underline-offset-4">
-                  All alerts
-                </Link>
-              }
-            >
-              <AlertTable incidents={open} label="Open now" />
-            </Panel>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-14">
+        {open && open.length > 0 && <Open incidents={open} />}
+        <Panel
+          title={`The last ${lastDays(days)}`}
+          more={
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <Legend />
+              <Range
+                options={DASHBOARD_RANGES}
+                value={days}
+                onChange={(days) =>
+                  navigate({ search: { days: days === 1 ? undefined : days }, resetScroll: false })
+                }
+              />
+            </div>
+          }
+        >
+          {history ? <Timeline history={history} /> : <Skeleton className="h-56" />}
+          {history?.truncated && (
+            <p className="pt-3 text-sm text-muted-foreground">Too many to draw: the oldest are missing.</p>
           )}
-          <Panel title={`The last ${lastDays(days)}`} more={<Legend />}>
-            {history ? <Timeline history={history} /> : <Skeleton className="m-4 h-56" />}
-            {history?.truncated && (
-              <p className="px-4 pb-3 text-sm text-muted-foreground">
-                Too many to draw: the oldest are missing.
-              </p>
-            )}
-          </Panel>
-        </div>
-        {modules.some(({ kind }) => kind === 'crowdsec') && <CrowdsecCard days={days} />}
+        </Panel>
+        {modulesOf(overview).some(({ kind }) => kind === 'crowdsec') && <CrowdsecBand days={days} />}
       </div>
-    </DashboardArea>
+    </Area>
   )
 }
 
-function Headline({ tallies }: { tallies: Tally[] }) {
-  const { open } = summary(tallies, {})
-  const critical = summary(tallies, { severity: 'critical' }).open
-  if (open === 0) return <span className="text-good-text">All quiet</span>
-  if (critical === 0) return <>{open} open, none critical</>
+/** First those that nobody is on. They come with the worst first. */
+function Open({ incidents }: { incidents: Incident[] }) {
+  const sorted = incidents.toSorted((a, b) => Number(needsSomebody(b)) - Number(needsSomebody(a)))
+  const urgent = (incident: Incident) => needsSomebody(incident) && incident.severity === 'critical'
+  const big = sorted.filter(urgent).length <= FEW_BIG
+  const more = incidents.length - FEW
   return (
-    <>
-      {open} open, <span className="text-critical-text">{critical} critical</span>
-    </>
+    <section aria-label="Open now">
+      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
+        {sorted.slice(0, FEW).map((incident) => (
+          <li key={incident.id}>
+            <Strip incident={incident} big={big && urgent(incident)} />
+          </li>
+        ))}
+      </ul>
+      {more > 0 && (
+        <p className="mt-3">
+          <Link to="/alerts" className="font-medium underline underline-offset-4">
+            {incidents.length < MOST ? `See ${more} more` : 'See the rest'}
+          </Link>
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Headline({ open }: { open: Incident[] }) {
+  const waiting = open.filter(needsSomebody)
+  const critical = waiting.filter(({ severity }) => severity === 'critical').length
+  const count = open.length < MOST ? many(waiting.length, 'alert') : `Over ${many(waiting.length - 1, 'alert')}`
+  return (
+    <p className="headline">
+      {open.length === 0
+        ? 'All quiet'
+        : waiting.length === 0
+          ? `${many(open.length, 'alert')} open, and none needs you`
+          : `${count} ${waiting.length === 1 ? 'needs' : 'need'} somebody${critical ? `, ${critical} critical` : ''}`}
+    </p>
   )
 }
 

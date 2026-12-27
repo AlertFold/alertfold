@@ -9,9 +9,10 @@ import {
 } from '@tanstack/react-table'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { useState } from 'react'
-import { NATURES, RANK, SEVERITIES } from '@/lib/filter'
-import { shortDigests, silencedText } from '@/lib/text'
+import { useRef, useState } from 'react'
+import { type Filter, NATURES, RANK, SEVERITIES } from '@/lib/filter'
+import { useSteps } from '@/lib/steps'
+import { oneLine, shortDigests, silencedText } from '@/lib/text'
 import { ago, exact } from '@/lib/time'
 import type { Incident } from '@/lib/types'
 import { Mark } from './severity'
@@ -33,7 +34,6 @@ const columns = helper.columns([
     id: 'alert',
     header: 'Alert',
     sortDescFirst: true,
-    cell: ({ row }) => <Title incident={row.original} />,
   }),
   helper.accessor((incident) => NATURES[incident.nature], {
     id: 'nature',
@@ -55,16 +55,19 @@ const columns = helper.columns([
 ])
 
 const STYLES: Record<string, string> = {
-  alert: 'whitespace-normal pl-4',
+  alert: 'whitespace-normal pl-0',
   // By the room of the table, and not of the page.
   nature: '@max-4xl:hidden w-32 text-muted-foreground',
   source: '@max-2xl:hidden w-36 truncate text-muted-foreground',
   count: '@max-xl:hidden w-20 text-right tabular-nums text-muted-foreground',
-  when: 'w-28 text-right tabular-nums pr-4 text-muted-foreground',
+  when: 'w-28 text-right tabular-nums pr-0 text-muted-foreground',
 }
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
-export function AlertTable({ incidents, label }: { incidents: Incident[]; label: string }) {
+export function AlertTable(props: { incidents: Incident[]; label: string; filter: Filter }) {
+  const { incidents, label, filter } = props
+  const box = useRef<HTMLDivElement>(null)
+  useSteps(box)
   const [sorting, setSorting] = useState<SortingState>([])
   const table = useTable({
     features,
@@ -75,7 +78,7 @@ export function AlertTable({ incidents, label }: { incidents: Incident[]; label:
     onSortingChange: setSorting,
   })
   return (
-    <div className="@container">
+    <div ref={box} className="@container">
       <Table aria-label={label} className="table-fixed">
         <TableHeader>
           {table.getHeaderGroups().map((group) => (
@@ -110,7 +113,11 @@ export function AlertTable({ incidents, label }: { incidents: Incident[]; label:
             <TableRow key={row.id} className="relative">
               {row.getAllCells().map((cell) => (
                 <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
-                  <table.FlexRender cell={cell} />
+                  {cell.column.id === 'alert' ? (
+                    <Title incident={row.original} filter={filter} />
+                  ) : (
+                    <table.FlexRender cell={cell} />
+                  )}
                 </TableCell>
               ))}
             </TableRow>
@@ -121,7 +128,7 @@ export function AlertTable({ incidents, label }: { incidents: Incident[]; label:
   )
 }
 
-function Title({ incident }: { incident: Incident }) {
+function Title({ incident, filter }: { incident: Incident; filter: Filter }) {
   const { severity, service, title, status } = incident
   return (
     <div className="flex gap-2.5">
@@ -132,7 +139,9 @@ function Title({ incident }: { incident: Incident }) {
         <Link
           to="/alerts/$id"
           params={{ id: String(incident.id) }}
-          className="text-[0.9375rem] font-medium wrap-anywhere after:absolute after:inset-0"
+          search={filter}
+          data-step
+          className="text-base font-semibold [font-stretch:100%] wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2"
         >
           {shortDigests(title)}
         </Link>
@@ -142,7 +151,7 @@ function Title({ incident }: { incident: Incident }) {
             <span className="max-w-1/2 shrink-0 truncate font-medium">{shortDigests(service)}</span>
           )}
           {incident.summary && (
-            <span className="truncate">{incident.summary.split('\n').filter(Boolean).join(', ')}</span>
+            <span className="truncate">{oneLine(incident.summary)}</span>
           )}
         </p>
         <p className="flex flex-wrap gap-x-4 text-muted-foreground empty:hidden">

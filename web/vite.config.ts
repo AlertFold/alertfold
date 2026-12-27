@@ -8,7 +8,7 @@ import { defineConfig, type Plugin } from 'vite'
 /** In the package of the server, which has them in the binary. */
 const PAGES = '../crates/alertfold-server/pages'
 /** What is in the pages and is not a script. */
-const FILES = ['@fontsource-variable/schibsted-grotesk', 'country-flag-icons']
+const FILES = ['@fontsource-variable/special-gothic', '@fontsource/special-gothic-expanded-one', 'country-flag-icons']
 
 /** Leaves a small copy of each script and style, so that the server has nothing to compress. */
 function gzip(): Plugin {
@@ -58,5 +58,5 @@ export default defineConfig({
     // Of what is in the scripts, which has to go with them.
     license: { fileName: 'assets/licenses.md' },
   },
-  server: { proxy: { '/api': server, '/playground': server, '/style.css': server, '/menu.js': server } },
+  server: { proxy: { '/api': server, '/playground': server, '/style.css': server } },
 })

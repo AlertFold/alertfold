@@ -71,10 +71,6 @@ pub async fn script() -> impl IntoResponse {
     javascript(include_str!("../templates/playground.js"))
 }
 
-pub async fn menu() -> impl IntoResponse {
-    javascript(include_str!("../templates/menu.js"))
-}
-
 pub async fn editor() -> impl IntoResponse {
     javascript(include_str!("../templates/editor.js"))
 }

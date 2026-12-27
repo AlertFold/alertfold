@@ -13,7 +13,7 @@ const FEW = 8
 const MANY = 50
 /** On a phone, the name is over its track. */
 const ROW =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-4 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_6.5rem]'
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_5.5rem] lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)_5.5rem]'
 const TRACK = 'relative max-sm:order-last max-sm:col-span-2'
 /** The worse it is the thicker it is, as in the legend. */
 const THICK: Record<Severity, string> = { critical: 'h-5', warning: 'h-3.5', info: 'h-2' }
@@ -50,14 +50,16 @@ export function Timeline({ history }: { history: History }) {
   const { track, cursor, follow } = useCursor()
 
   if (history.spans.length === 0) {
-    return <p className="px-4 pb-4 text-muted-foreground">No alerts.</p>
+    return <p className="text-muted-foreground">No alerts.</p>
   }
   const shown = rows.slice(0, all ? MANY : FEW)
   return (
-    <div {...follow} className="pb-3">
-      <div className={cn(ROW, 'border-b')}>
+    <div {...follow}>
+      <div className={ROW}>
         <div ref={track} className="relative h-7 text-xs text-muted-foreground max-sm:col-span-2 sm:col-start-2">
-          {axis.marks.map(({ at, label }) => (
+          {/* The last one would be under it. */}
+          <span className="absolute top-1.5 right-0 font-semibold text-foreground">Now</span>
+          {axis.marks.filter(({ at }) => axis.place(at) < 92).map(({ at, label }) => (
             <span
               key={at}
               className="absolute top-1.5 -translate-x-1/2 whitespace-nowrap"
@@ -83,10 +85,10 @@ export function Timeline({ history }: { history: History }) {
           ))}
         </ul>
       ) : (
-        <p className="border-b px-4 py-3 text-muted-foreground">Nothing went wrong.</p>
+        <p className="py-3 text-muted-foreground">Nothing went wrong.</p>
       )}
       {rows.length > FEW && (
-        <p className="flex gap-4 border-b px-4 py-2 text-sm">
+        <p className="flex gap-4 py-2">
           <button
             type="button"
             aria-expanded={all}
@@ -101,9 +103,9 @@ export function Timeline({ history }: { history: History }) {
         </p>
       )}
       {notices.length > 0 && (
-        <ul aria-label="Notices" className="pt-1.5">
+        <ul aria-label="Notices" className="mt-5">
           {notices.map(({ nature, spans, found }) => (
-            <li key={nature} className={cn(ROW, 'py-0.5 text-sm')}>
+            <li key={nature} className={cn(ROW, 'narrow')}>
               <Link
                 to="/alerts"
                 search={{ nature, status: 'notice' }}
@@ -122,7 +124,7 @@ export function Timeline({ history }: { history: History }) {
         </ul>
       )}
       {never.length > 0 && (
-        <p className="px-4 pt-2 text-sm text-muted-foreground">
+        <p className="narrow pt-4 text-muted-foreground">
           No {listed(never.map((nature) => NOUNS[nature][1])).replace(/ and ([^,]*)$/, ' or $1')}.
         </p>
       )}
@@ -158,7 +160,7 @@ function Track(props: { axis: Axis; cursor?: number; className: string; children
       {props.cursor !== undefined && (
         <span
           aria-hidden
-          className="pointer-events-none absolute -inset-y-0.5 w-px bg-foreground/60 sm:-inset-y-2"
+          className="pointer-events-none absolute -inset-y-0.5 w-px bg-foreground/60 sm:inset-y-0"
           style={{ left: `${props.cursor}%` }}
         />
       )}
@@ -172,37 +174,36 @@ function ProblemRow({ problem, axis, cursor }: { problem: Problem; axis: Axis; c
   const now = spans.find((span) => span.status === 'open')
   const where = service && !title.includes(service) ? service : source
   return (
-    <li className={cn(ROW, 'border-b py-1.5 hover:bg-muted/40')}>
+    <li className={cn(ROW, 'group/row')}>
       <div className="flex min-w-0 gap-2.5">
         <span className="pt-0.5">
           <Mark severity={severity} ended={!open} />
         </span>
-        <div className="min-w-0">
+        <p className="narrow flex min-w-0 gap-2">
           <Link
             to="/alerts/$id"
             params={{ id: String((now ?? last).id) }}
-            title={title}
-            className="block truncate rounded font-medium hover:underline"
+            title={`${title} (${nature})`}
+            className={cn('truncate hover:underline', now ? 'font-semibold' : 'font-medium')}
           >
             {shortDigests(title)}
           </Link>
-          <span className="sr-only">{SEVERITIES[severity]}</span>
-          <p className="truncate text-sm text-muted-foreground">
-            <span className="capitalize">{nature}</span>, {shortDigests(where)}
-          </p>
-        </div>
+          <span className="sr-only">, {SEVERITIES[severity]}</span>
+          <span className="min-w-8 shrink-[3] truncate text-muted-foreground">{shortDigests(where)}</span>
+        </p>
       </div>
-      <Track axis={axis} cursor={cursor} className="h-6 sm:h-10">
+      <Track axis={axis} cursor={cursor} className="h-7 sm:h-9">
         {spans.map((span) => (
           <Bar key={span.id} span={span} axis={axis} />
         ))}
       </Track>
-      <div className="text-right text-sm whitespace-nowrap tabular-nums">
-        <p className={cn(now && 'font-medium')}>
-          {now ? `Open ${duration(axis.to - Date.parse(now.start))}` : duration(lasted)}
-        </p>
-        {spans.length > 1 && <p className="text-muted-foreground">{spans.length} times</p>}
-      </div>
+      <p
+        className={cn('narrow text-right whitespace-nowrap tabular-nums', now && 'font-semibold')}
+        title={now ? 'It is still open' : undefined}
+      >
+        {spans.length > 1 && <span className="font-normal text-muted-foreground">{spans.length}×&ensp;</span>}
+        {duration(now ? axis.to - Date.parse(now.start) : lasted)}
+      </p>
     </li>
   )
 }
@@ -231,7 +232,10 @@ function Bar({ span, axis }: { span: Span; axis: Axis }) {
               FILL[span.severity],
               THICK[span.severity],
               start < axis.from && 'rounded-l-none',
-              open && 'rounded-r-none',
+              // Its corner is folded when it ends.
+              open
+                ? 'rounded-r-none'
+                : 'rounded-none [clip-path:polygon(0_0,calc(100%_-_min(50%,0.5rem))_0,100%_min(50%,0.5rem),100%_100%,0_100%)]',
             )}
           />
         </Link>
@@ -265,7 +269,7 @@ function Dot({ moment, nature, axis }: { moment: Moment; nature: Nature; axis: A
           {several ? (
             <span
               className={cn(
-                'min-w-5 rounded-full border-2 bg-card px-1 text-center text-xs font-medium tabular-nums',
+                'min-w-5 rounded-full border-2 bg-background px-1 text-center text-xs font-medium tabular-nums',
                 EDGE[severity],
               )}
             >

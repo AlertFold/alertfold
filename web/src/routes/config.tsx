@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { Area, tab } from '@/components/area'
+import { Area, Empty, tab } from '@/components/area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { overviewQuery } from '@/lib/api'
@@ -24,14 +24,14 @@ const KINDS: Record<SourceKind, string> = {
   github: 'GitHub',
 }
 const LINK = 'underline underline-offset-4'
-const HEAD = 'font-normal text-muted-foreground first:pl-4 last:pr-4'
-const CELL = 'align-top first:pl-4 last:pr-4'
+const HEAD = 'font-normal text-muted-foreground first:pl-0 last:pr-0'
+const CELL = 'align-top first:pl-0 last:pr-0'
 
 function ConfigArea(props: { page: 'destinations' | 'sources'; children: (data: Overview) => ReactNode }) {
   const { data, isError } = useQuery(overviewQuery)
   return (
     <Area
-      title="Configuration"
+      title="Setup"
       tabs={
         <>
           <Link to="/config" {...tab(props.page === 'destinations')}>
@@ -58,11 +58,12 @@ export function Destinations() {
         data.destinations.length === 0 ? (
           <Empty>Add a destination to the configuration to be told of alerts.</Empty>
         ) : (
-          <ul className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <ul className="max-w-4xl divide-y">
             {data.destinations.map(({ name, waiting, error, links }) => (
-              <li key={name} className="min-w-0 rounded-lg border bg-card px-4 py-3">
+              <li key={name} className="grid gap-x-8 py-5 sm:grid-cols-[14rem_minmax(0,1fr)]">
                 <h2 className="wrap-anywhere">{name}</h2>
-                <p className="text-muted-foreground">
+                <div className="min-w-0 pt-0.5">
+                <p>
                   {waiting === 0 ? 'Up to date' : `${waiting} waiting to be sent`}
                 </p>
                 {error && <p className="mt-2 text-critical-text wrap-anywhere">{error}</p>}
@@ -78,6 +79,7 @@ export function Destinations() {
                     </a>
                   </p>
                 )}
+                </div>
               </li>
             ))}
           </ul>
@@ -94,7 +96,6 @@ export function Sources() {
         data.sources.length === 0 ? (
           <Empty>Add a source to the configuration to receive alerts.</Empty>
         ) : (
-          <div className="rounded-lg border bg-card">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -139,13 +140,8 @@ export function Sources() {
                 })}
               </TableBody>
             </Table>
-          </div>
         )
       }
     </ConfigArea>
   )
 }
-
-const Empty = ({ children }: { children: ReactNode }) => (
-  <p className="rounded-lg border bg-card px-4 py-10 text-center text-muted-foreground">{children}</p>
-)

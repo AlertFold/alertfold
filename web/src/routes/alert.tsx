@@ -2,16 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import type { ReactNode } from 'react'
-import { Actions } from '@/components/actions'
+import { AlertList } from '@/components/alert-list'
 import { Area } from '@/components/area'
-import { FILL, HEIGHT, Mark } from '@/components/severity'
+import { FILL, HEIGHT } from '@/components/severity'
+import { StripTitle } from '@/components/strip'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, incidentQuery, overviewQuery } from '@/lib/api'
-import { NATURES, SEVERITIES } from '@/lib/filter'
+import { NATURES } from '@/lib/filter'
 import { kindOf } from '@/lib/modules'
-import { silencedText } from '@/lib/text'
-import { duration, exact } from '@/lib/time'
-import type { Change, Incident, IncidentPage, SourceKind } from '@/lib/types'
+import { duration, exact, short } from '@/lib/time'
+import type { Change, IncidentPage } from '@/lib/types'
 import { AlertsArea } from './alerts'
 import { crowdsecTabs } from './crowdsec'
 
@@ -19,6 +19,7 @@ const route = getRouteApi('/alerts/$id')
 
 export function AlertPage() {
   const { id } = route.useParams()
+  const filter = route.useSearch()
   const { data, error } = useQuery(incidentQuery(id))
   const { data: overview } = useQuery(overviewQuery)
   if (error instanceof ApiError && [400, 404].includes(error.status)) {
@@ -35,104 +36,93 @@ export function AlertPage() {
   }
   // Without knowing what it is, the menu on top would change under the pointer.
   if (!data || !overview) return error ? null : <Skeleton className="m-8 h-80" />
-  const kind = kindOf(overview, data.incident)
-  const page = <Page {...data} kind={kind} />
-  return kind === 'crowdsec' ? (
-    <Area title="CrowdSec" tabs={crowdsecTabs()}>
-      {page}
-    </Area>
-  ) : (
-    <AlertsArea status={data.incident.status}>{page}</AlertsArea>
+  const { incident } = data
+  const kind = kindOf(overview, incident)
+  if (kind === 'crowdsec') {
+    return (
+      <Area title="CrowdSec" tabs={crowdsecTabs()}>
+        <Page {...data} address={incident.labels.ip} />
+      </Area>
+    )
+  }
+  return (
+    <AlertsArea status={incident.status} filter={filter}>
+      <div className="grid gap-x-10 lg:grid-cols-[19rem_minmax(0,1fr)]">
+        <AlertList status={incident.status} filter={filter} current={incident} />
+        <Page key={incident.id} {...data} />
+      </div>
+    </AlertsArea>
   )
 }
 
-function Page({ incident, changes, kind }: IncidentPage & { kind?: SourceKind | null }) {
-  const address = kind === 'crowdsec' ? incident.labels.ip : undefined
+const LINK = 'underline underline-offset-4 wrap-anywhere'
+
+/** With `address`, it is an attack from there. */
+function Page({ incident, changes, address }: IncidentPage & { address?: string }) {
+  const listed = { status: incident.status === 'open' ? undefined : incident.status }
   return (
-    <article className="grid gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
-      <div className="min-w-0">
-        <h2 className="headline max-w-[40ch] wrap-anywhere">{incident.title}</h2>
-        <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="flex items-center gap-2">
-            <Mark severity={incident.severity} ended={incident.status !== 'open'} />
-            {SEVERITIES[incident.severity]}
-          </span>
-          <span>{state(incident)}</span>
-          {incident.acknowledged_by && <span>{incident.acknowledged_by} is on it</span>}
-          {incident.silenced && <span>{silencedText(incident.silenced)}</span>}
-        </p>
-        <Actions incident={incident} />
-        {incident.summary && (
-          <p className="mt-5 max-w-[75ch] whitespace-pre-line wrap-anywhere">{incident.summary}</p>
-        )}
-        {(address || incident.links.length > 0) && (
-          <ul className="mt-4 flex flex-wrap gap-x-5">
-            {address && (
-              <li>
-                <Link
-                  to="/crowdsec/attacks"
-                  search={{ address, days: 30 }}
-                  className="underline underline-offset-4"
-                >
-                  All its attacks
-                </Link>
-              </li>
-            )}
-            {incident.links.map((link) => (
-              <li key={link.url + link.title}>
-                <a
-                  href={link.url}
-                  rel="noopener noreferrer"
-                  className="underline underline-offset-4 wrap-anywhere"
-                >
-                  {link.title}
-                </a>
-              </li>
+    <article className="min-w-0">
+      <StripTitle incident={incident} />
+      <div className="mt-8 grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div className="min-w-0">
+          {incident.summary && (
+            <p className="mb-5 max-w-[70ch] text-lg whitespace-pre-line wrap-anywhere">{incident.summary}</p>
+          )}
+          {(address || incident.links.length > 0) && (
+            <ul className="mb-10 flex flex-wrap gap-x-6 gap-y-1 font-medium">
+              {address && (
+                <li>
+                  <Link to="/crowdsec/attacks" search={{ address, days: 30 }} className={LINK}>
+                    All its attacks
+                  </Link>
+                </li>
+              )}
+              {incident.links.map((link) => (
+                <li key={link.url + link.title}>
+                  <a href={link.url} rel="noopener noreferrer" className={LINK}>
+                    {link.title}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+          <h2 className="mb-4">What happened</h2>
+          <Changes changes={changes} />
+        </div>
+        <section>
+          <h2 className="mb-3">Details</h2>
+          <dl className="narrow">
+            <Fact name="Category">
+              <Link to="/alerts" search={{ nature: incident.nature, ...listed }} className={LINK}>
+                {NATURES[incident.nature]}
+              </Link>
+            </Fact>
+            <Fact name="Source">
+              <Link to="/alerts" search={{ source: incident.source, ...listed }} className={LINK}>
+                {incident.source}
+              </Link>
+            </Fact>
+            {incident.service && <Fact name="Service">{incident.service}</Fact>}
+            <Fact name="First seen">{exact(incident.first_seen)}</Fact>
+            <Fact name="Last seen">{exact(incident.last_seen)}</Fact>
+            <Fact name="Reports">{incident.count.toLocaleString()}</Fact>
+            {Object.entries(incident.labels).map(([name, value]) => (
+              <Fact key={name} name={name}>
+                {value}
+              </Fact>
             ))}
-          </ul>
-        )}
-        <h2 className="mt-10 mb-3">What happened</h2>
-        <Changes changes={changes} />
+          </dl>
+        </section>
       </div>
-      <dl className="content-start self-start rounded-lg border bg-card px-4 py-2 text-sm">
-        <Fact name="Category">
-          <Link to="/alerts" search={{ nature: incident.nature, status: incident.status }} className="underline underline-offset-4">
-            {NATURES[incident.nature]}
-          </Link>
-        </Fact>
-        <Fact name="Source">
-          <Link to="/alerts" search={{ source: incident.source, status: incident.status }} className="underline underline-offset-4">
-            {incident.source}
-          </Link>
-        </Fact>
-        {incident.service && <Fact name="Service">{incident.service}</Fact>}
-        <Fact name="First seen">{exact(incident.first_seen)}</Fact>
-        <Fact name="Last seen">{exact(incident.last_seen)}</Fact>
-        <Fact name="Reports">{incident.count}</Fact>
-        {Object.entries(incident.labels).map(([name, value]) => (
-          <Fact key={name} name={name}>
-            {value}
-          </Fact>
-        ))}
-      </dl>
     </article>
   )
 }
 
-function state(incident: Incident) {
-  const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
-  if (incident.status === 'notice') return 'Notice'
-  if (!incident.resolved_at) return `Open for ${duration(Date.now() - first)}`
-  const end = Date.parse(incident.resolved_at)
-  if (end > last) return `Closed: no news of it for ${duration(end - last)}`
-  return `Resolved after ${duration(end - first)}`
-}
-
 function Fact({ name, children }: { name: string; children: ReactNode }) {
   return (
-    <div className="flex justify-between gap-4 border-b py-1.5 last:border-0">
-      <dt className="shrink-0 max-w-1/2 text-muted-foreground wrap-anywhere">{name}</dt>
-      <dd className="text-right wrap-anywhere">{children}</dd>
+    <div className="grid grid-cols-[7rem_minmax(0,1fr)] gap-4 py-1">
+      <dt className="text-muted-foreground wrap-anywhere">{name}</dt>
+      <dd className="wrap-anywhere">{children}</dd>
     </div>
   )
 }
@@ -163,39 +153,48 @@ function told(change: Change) {
   }
 }
 
+/** When, how long after it began, and what. */
 function Changes({ changes }: { changes: Change[] }) {
+  const known = changes[0]?.kind === 'opened'
+  const start = known ? Date.parse(changes[0].at) : undefined
   return (
     <>
-      {changes[0]?.kind !== 'opened' && (
+      {!known && (
         <p className="mb-3 text-muted-foreground">
           It began before Alertfold kept a history, so the start is missing.
         </p>
       )}
       <ol>
-        {changes.map((change, index) => (
-          <li key={index} className="group flex gap-4">
-            <span className="relative flex w-2 shrink-0 justify-center" aria-hidden>
-              <span className="absolute inset-y-0 w-px bg-border group-first:top-2 group-last:bottom-auto group-last:h-2" />
-              <span
-                className={cn(
-                  'relative mt-0.5 w-2 rounded-xs',
-                  ['resolved', 'quiet'].includes(change.kind)
-                    ? 'mt-1.5 size-2 rounded-full bg-muted-foreground'
-                    : [FILL[change.severity], HEIGHT[change.severity]],
+        {changes.map((change, index) => {
+          const after = start === undefined ? 0 : Date.parse(change.at) - start
+          return (
+            <li key={index} className="group grid grid-cols-[7.5rem_0.5rem_minmax(0,1fr)] gap-x-4 sm:grid-cols-[9rem_0.5rem_minmax(0,1fr)]">
+              <time dateTime={change.at} title={exact(change.at)} className="narrow text-right tabular-nums">
+                {short(change.at)}
+              </time>
+              <span className="relative flex justify-center" aria-hidden>
+                <span className="absolute inset-y-0 w-px bg-foreground/25 group-first:top-2 group-last:bottom-auto group-last:h-2" />
+                <span
+                  className={cn(
+                    'relative mt-0.5 w-2 rounded-xs',
+                    ['resolved', 'quiet'].includes(change.kind)
+                      ? 'mt-1.5 size-2 rounded-full bg-foreground'
+                      : [FILL[change.severity], HEIGHT[change.severity]],
+                  )}
+                />
+              </span>
+              <div className="pb-5">
+                <p className={change.kind === 'repeated' ? 'text-muted-foreground' : 'font-medium'}>{told(change)}</p>
+                {(after > 0 || change.count > 1) && (
+                  <p className="narrow text-sm text-muted-foreground">
+                    {after > 0 && `${duration(after)} after it began`}
+                    {change.count > 1 && `${after > 0 ? ', and' : ''} until ${short(change.last_at)}`}
+                  </p>
                 )}
-              />
-            </span>
-            <div className="pb-4">
-              <p className={cn(change.kind === 'repeated' && 'text-muted-foreground')}>
-                {told(change)}
-              </p>
-              <p className="text-sm text-muted-foreground">
-                {exact(change.at)}
-                {change.count > 1 && ` to ${exact(change.last_at)}`}
-              </p>
-            </div>
-          </li>
-        ))}
+              </div>
+            </li>
+          )
+        })}
       </ol>
     </>
   )

@@ -34,7 +34,7 @@ export function TimeBars<K extends string>(props: {
   const unknown = props.since ? Math.max(0, slotOf(slots, props.since)) / slots.length : 0
   const some = (index: number) => series.filter(({ key }) => counts[index][key] > 0)
   return (
-    <div className="@container px-4 pt-3 pb-3">
+    <div className="@container pt-3">
       <div className="relative ml-8 h-48">
         {[top, top / 2, 0].map((value) => (
           <div
@@ -52,7 +52,7 @@ export function TimeBars<K extends string>(props: {
             className="absolute inset-y-0 left-0 grid place-items-center overflow-hidden border-r border-dashed bg-muted/50 text-center text-sm text-muted-foreground"
             style={{ width: `${unknown * 100}%` }}
           >
-            {unknown > 0.25 && <span className="rounded bg-card px-2 py-0.5">Not known yet</span>}
+            {unknown > 0.25 && <span className="rounded bg-background px-2 py-0.5">Not known yet</span>}
           </p>
         )}
         <div className="absolute inset-0 flex">

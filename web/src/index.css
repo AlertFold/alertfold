@@ -1,42 +1,55 @@
 @import "tailwindcss";
-@import "@fontsource-variable/schibsted-grotesk";
+@import "@fontsource-variable/special-gothic/wdth.css";
+@import "@fontsource/special-gothic-expanded-one";
 
+/*
+ * Alerts are strips of paper on a cutting mat. One that needs somebody shows its
+ * colored side. When somebody is on it, its corner is folded and the color goes.
+ */
 :root {
   color-scheme: light dark;
-  --background: light-dark(#eef1f4, #12161d);
-  --card: light-dark(#ffffff, #1b1f27);
-  --foreground: light-dark(#1a2230, #e6eaf0);
-  --muted: light-dark(#e3e8ed, #262c37);
-  --muted-foreground: light-dark(#566172, #9aa5b5);
-  --border: light-dark(#d5dbe3, #2e3541);
-  --ring: light-dark(#3b78c4, #6aa3e0);
+  /* The mat, and the bar on top of it. The ink and the field are those of alertfold.com. */
+  --background: light-dark(#dfe6eb, #0d1445);
+  --bar: light-dark(#17268c, #080d33);
+  --bar-foreground: #ffffff;
+  --bar-muted: #b4c0ff;
+  /* The back of the paper. */
+  --card: light-dark(#ffffff, #1b2566);
+  --foreground: light-dark(#17268c, #e8ecff);
+  --muted: light-dark(#cfd9e3, #1a2461);
+  --muted-foreground: light-dark(#45508f, #a9b4ec);
+  --border: light-dark(#b9c4d9, #303c85);
+  --ring: light-dark(#17268c, #e8ecff);
+  --land: light-dark(#c3cfdb, #26316f);
   /* Marks. They tell each other apart without red and green too. */
-  --critical: light-dark(#c8322f, #e5534b);
-  --warning: light-dark(#e39a26, #cf9028);
-  --info: light-dark(#3b78c4, #4f8fd9);
+  --critical: light-dark(#cf3522, #de4331);
+  --warning: light-dark(#d98e08, #cc921f);
+  /* Not the blue of the ink, or it would look like the rest of the page. */
+  --info: light-dark(#0d84c4, #3f9fdc);
   /* What did not really happen. */
-  --faint: light-dark(#a9b4c3, #5d626b);
+  --faint: light-dark(#97a4bd, #65709f);
+  /* The colored side of the paper, and what is written on it. */
+  --paper-critical: light-dark(#cf3522, #ee6452);
+  --paper-warning: light-dark(#f2b02c, #e3aa3b);
+  --on-critical: light-dark(#ffffff, #230603);
+  --on-warning: #241700;
   /* The same as text. */
-  --critical-text: light-dark(#b32825, #ff8a82);
-  --good-text: light-dark(#2a6e43, #6cc98d);
+  --critical-text: light-dark(#b02216, #ff9484);
+  --good-text: light-dark(#0a6b53, #6fd9b8);
 }
 
 @theme inline {
-  --font-sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --font-sans: "Special Gothic Variable", system-ui, sans-serif;
+  --font-display: "Special Gothic Expanded One", "Arial Black", sans-serif;
   --color-background: var(--background);
+  --color-bar: var(--bar);
+  --color-bar-foreground: var(--bar-foreground);
+  --color-bar-muted: var(--bar-muted);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-primary: var(--foreground);
-  --color-primary-foreground: var(--background);
-  --color-secondary: var(--muted);
-  --color-secondary-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--muted);
-  --color-accent-foreground: var(--foreground);
-  --color-destructive: var(--critical);
   --color-border: var(--border);
-  --color-input: var(--border);
   --color-ring: var(--ring);
   --color-critical: var(--critical);
   --color-warning: var(--warning);
@@ -56,25 +69,126 @@
     font-family: var(--font-sans);
     font-size: 0.9375rem;
   }
-  h1 {
-    font-size: 1.0625rem;
-    font-weight: 650;
-  }
   h2 {
-    font-size: 1rem;
-    font-weight: 600;
+    font-size: 1.25rem;
+    font-weight: 650;
+    font-stretch: 110%;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
   }
-  :is(a, button, summary):focus-visible {
+  :is(a, button, summary, select):focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
 }
 
+/* The letters fold as the paper does: wide for what matters now, narrow for the rest. */
+@utility narrow {
+  font-stretch: 86%;
+}
+
 /* What the page says before anything else. */
 @utility headline {
-  font-size: 1.75rem;
-  font-weight: 650;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
+  font: 400 clamp(1.625rem, 1.15rem + 1.6vw, 2.375rem) / 1.08 var(--font-display);
+  letter-spacing: -0.02em;
   text-wrap: balance;
+}
+
+/* On the ink, the marks have to be lighter to be seen. */
+@utility on-bar {
+  --critical: #ff6b57;
+  --warning: #f2b02c;
+  --info: #6cc0f2;
+}
+
+/* The same on what is selected and on what floats, which are light if the page is dark. */
+@utility on-ink {
+  --critical: light-dark(#ff6b57, #cf3522);
+  --warning: light-dark(#f2b02c, #c47d00);
+  --info: light-dark(#6cc0f2, #0d84c4);
+  --faint: light-dark(#b9c4ee, #7d89ab);
+}
+
+@property --fold {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@utility strip {
+  --fold: 0px;
+  --side: var(--card);
+  --front: var(--info);
+  position: relative;
+  background: var(--side);
+  color: var(--ink, var(--foreground));
+  clip-path: polygon(0 0, calc(100% - var(--fold)) 0, 100% var(--fold), 100% 100%, 0 100%);
+  transition:
+    --fold 320ms cubic-bezier(0.3, 0, 0.1, 1),
+    background-color 320ms,
+    color 200ms;
+
+  /* The corner that is turned over. It shows the front. */
+  &::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: var(--fold);
+    height: var(--fold);
+    background: var(--front);
+    clip-path: polygon(0 0, 100% 100%, 0 100%);
+  }
+  &[data-severity="critical"] {
+    --front: var(--critical);
+  }
+  &[data-severity="warning"] {
+    --front: var(--warning);
+  }
+  &[data-side="front"] {
+    --side: color-mix(in oklab, var(--info) 20%, var(--card));
+  }
+  &[data-side="front"][data-severity="critical"] {
+    --side: var(--paper-critical);
+    --ink: var(--on-critical);
+  }
+  &[data-side="front"][data-severity="warning"] {
+    --side: var(--paper-warning);
+    --ink: var(--on-warning);
+  }
+  &[data-side="folded"] {
+    --fold: 1.75rem;
+  }
+  /* It would be cut outside of the paper. */
+  & :is(a, button):focus-visible,
+  & a:focus-visible::after {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+/* The big ones have the letters of the headlines, until they are folded. */
+@utility unfolds-big {
+  font-weight: 650;
+  line-height: 1.1;
+  [data-side="front"] & {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* The name of an alert opens out when it needs somebody. */
+@utility unfolds {
+  font-stretch: 96%;
+  transition: font-stretch 320ms cubic-bezier(0.3, 0, 0.1, 1);
+  [data-side="front"] & {
+    font-stretch: 114%;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 }
