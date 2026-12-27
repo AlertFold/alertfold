@@ -55,7 +55,7 @@ export function adviceOf({ problems }: Pick<EngineHealth, 'problems'>): Advice[]
     found.push({
       bad: false,
       title: `${many(alerts, 'alert is', 'alerts are')} only in CrowdSec`,
-      what: `It never told Alertfold about ${rules}. They may be rules that do not block. To see them here, add the notification to a profile that takes them.`,
+      what: `It never told Alertfold about ${rules}. They may be from before it was connected, or from rules that do not block. To see those here, add the notification to a profile that takes them.`,
     })
   }
   return found

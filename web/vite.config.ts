@@ -7,7 +7,8 @@ import { defineConfig, type Plugin } from 'vite'
 
 /** In the package of the server, which has them in the binary. */
 const PAGES = '../crates/alertfold-server/pages'
-const FONT = '@fontsource-variable/schibsted-grotesk'
+/** What is in the pages and is not a script. */
+const FILES = ['@fontsource-variable/schibsted-grotesk', 'country-flag-icons']
 
 /** Leaves a small copy of each script and style, so that the server has nothing to compress. */
 function gzip(): Plugin {
@@ -26,14 +27,16 @@ function gzip(): Plugin {
 }
 
 /** Vite only knows of the licenses of scripts. */
-function fontLicense(): Plugin {
+function fileLicenses(): Plugin {
   const file = (path: string) => fileURLToPath(new URL(path, import.meta.url))
   return {
-    name: 'font-license',
+    name: 'file-licenses',
     apply: 'build',
     closeBundle() {
-      const text = readFileSync(file(`./node_modules/${FONT}/LICENSE`), 'utf8')
-      appendFileSync(file(`${PAGES}/assets/licenses.md`), `\n## ${FONT}\n\n${text}`)
+      for (const name of FILES) {
+        const text = readFileSync(file(`./node_modules/${name}/LICENSE`), 'utf8')
+        appendFileSync(file(`${PAGES}/assets/licenses.md`), `\n## ${name}\n\n${text}`)
+      }
     },
   }
 }
@@ -42,7 +45,7 @@ function fontLicense(): Plugin {
 const server = process.env.ALERTFOLD_URL ?? 'http://127.0.0.1:8080'
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), gzip(), fontLicense()],
+  plugins: [react(), tailwindcss(), gzip(), fileLicenses()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   // An inlined file would need a looser content security policy.
   build: {

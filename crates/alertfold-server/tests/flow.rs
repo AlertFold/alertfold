@@ -123,6 +123,11 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         [[destinations]]
         name = "ops"
         telegram = {{ token = {{ file = '{bot}' }}, chat_id = -5, api_url = "{api}" }}
+        [[places]]
+        name = "Lisbon"
+        latitude = 38.72
+        longitude = -9.14
+        servers = ["edge-1"]
         {more}
         "#,
         events = file(0),
@@ -445,6 +450,10 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     assert_eq!(history["spans"].as_array().unwrap().len(), 1);
     let overview = running.read("overview").await;
     assert_eq!(overview["sources"][2]["kind"], "crowdsec");
+    assert_eq!(
+        overview["places"],
+        json!([{"name": "Lisbon", "latitude": 38.72, "longitude": -9.14, "servers": ["edge-1"]}])
+    );
 }
 
 #[tokio::test]

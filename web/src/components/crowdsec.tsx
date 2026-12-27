@@ -4,6 +4,7 @@ import { cn } from 'cn'
 import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Panel } from '@/components/area'
+import { Country } from '@/components/country'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -73,7 +74,7 @@ export function Ranking(props: {
                   className="block rounded-md px-2 py-1.5 hover:bg-muted"
                 >
                   <span className="flex justify-between gap-3 text-sm">
-                    <span className={cn('truncate', active && 'font-semibold')}>{title}</span>
+                    <span className={cn('truncate', active && 'font-semibold')}>{name === 'country' ? <Country code={share.name} /> : title}</span>
                     <span className="tabular-nums">{totalOf(share.counts).toLocaleString()}</span>
                   </span>
                   <span className="mt-1 flex h-1.5 gap-px">
@@ -130,7 +131,7 @@ function Origin({ country, network }: { country: string | null; network: string 
   if (!country && !network) return <span className="text-muted-foreground">Unknown</span>
   return (
     <>
-      {country && countryName(country)}
+      {country && <Country code={country} />}
       {network && (
         <span className={cn('block truncate text-muted-foreground', !country && 'text-foreground')}>
           {network}
@@ -220,13 +221,21 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
   const range = address.includes('/')
   // A range may be of several.
   const from = data.networks.length > 1 ? data.networks.map(({ name }) => name) : [one.network]
-  const facts = [
-    ...(range ? [['Addresses that attacked', data.addresses.toLocaleString()]] : []),
+  const facts: [string, ReactNode][] = [
+    ...(range
+      ? [['Addresses that attacked', data.addresses.toLocaleString()] satisfies [string, ReactNode]]
+      : []),
     [
       'From',
       range
         ? from.slice(0, 2).join(', ') + (from.length > 2 ? ` and ${from.length - 2} more` : '')
-        : [one.country && countryName(one.country), one.network].filter(Boolean).join(', '),
+        : (one.country || one.network) && (
+            <>
+              {one.country && <Country code={one.country} />}
+              {one.country && one.network && ', '}
+              {one.network}
+            </>
+          ),
     ],
     [
       'Now',
@@ -376,7 +385,7 @@ export function CrowdsecCard({ days }: { days: number }) {
             [
               ['Rule', data.rules[0]?.name],
               ['Target', data.targets[0]?.name],
-              ['Country', data.countries[0] && countryName(data.countries[0].name)],
+              ['Country', data.countries[0] && <Country code={data.countries[0].name} />],
             ] as const
           )
             .filter(([, value]) => value)
