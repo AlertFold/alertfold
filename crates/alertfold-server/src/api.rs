@@ -18,7 +18,7 @@ use crate::{
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Span, Status},
     modules,
-    settings::SourceKind,
+    settings::{Place, SourceKind},
     store::{Filter, StoreError, Tally},
 };
 
@@ -34,6 +34,8 @@ pub struct Overview {
     sources: Vec<SourceState>,
     destinations: Vec<DestinationState>,
     retention_days: u32,
+    /// Where the servers are, as in the configuration.
+    places: Vec<Place>,
 }
 
 #[derive(Serialize)]
@@ -212,6 +214,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         sources,
         destinations,
         retention_days: app.settings.retention_days,
+        places: app.settings.places.clone(),
     })
 }
 
@@ -257,6 +260,7 @@ mod tests {
             SourceKind::decl(&config),
             SourceState::decl(&config),
             DestinationState::decl(&config),
+            Place::decl(&config),
             Overview::decl(&config),
             Act::decl(&config),
         ]

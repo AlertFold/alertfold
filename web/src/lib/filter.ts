@@ -20,6 +20,15 @@ export const NATURES: Record<Nature, string> = {
   update: 'Updates',
   task: 'Tasks',
 }
+/** One of them, and several. */
+export const NOUNS: Record<Nature, [string, string]> = {
+  outage: ['outage', 'outages'],
+  degradation: ['degradation', 'degradations'],
+  security: ['security alert', 'security alerts'],
+  vulnerability: ['vulnerability alert', 'vulnerability alerts'],
+  update: ['update', 'updates'],
+  task: ['task alert', 'task alerts'],
+}
 /** The worst first. */
 export const SEVERITIES: Record<Severity, string> = {
   critical: 'Critical',

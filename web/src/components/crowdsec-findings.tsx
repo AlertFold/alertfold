@@ -43,7 +43,7 @@ function Row({ finding }: { finding: Finding }) {
       return (
         <Item
           title={`${addresses} neighbors in ${range} attack together`}
-          what={`${many(attacks, 'attack')}${network ? ` from ${network}` : ''}. A block of the range would stop the rest too.`}
+          what={`${many(attacks, 'attack')}${network ? ` from ${network.replace(/\.$/, '')}` : ''}. A block of the range would stop the rest too.`}
         >
           <Attacks search={{ address: range }} />
           <CopyCommand command={`cscli decisions add --range ${range} --duration 24h`} />

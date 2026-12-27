@@ -228,6 +228,18 @@ only listens on 127.0.0.1 unless its `config.yaml` says otherwise in
 `prometheus.listen_addr`. Nobody but Alertfold and Prometheus has to reach that
 port: it has no password.
 
+The map of where the attacks come from shows your servers too, if you say where
+they are. With `metrics_url`, one that no longer asks CrowdSec what to block is
+marked, if it has the same name there:
+
+```toml
+[[places]]
+name = "Lisbon"
+latitude = 38.72
+longitude = -9.14
+servers = ["edge-1", "db-1"]
+```
+
 On a server that anyone can reach, this is many messages a day. A route with
 `min_severity = "warning"` leaves the bans only in the page.
 
