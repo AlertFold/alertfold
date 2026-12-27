@@ -1,11 +1,11 @@
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type PointerEvent, useMemo, useRef, useState } from 'react'
 import { keys, NATURES, NOUNS, SEVERITIES } from '@/lib/filter'
-import { endOf, type Moment, moments, type Problem, problems } from '@/lib/spans'
+import { endOf, type Problem, problems, type Run, runs } from '@/lib/spans'
 import { listed, shortDigests } from '@/lib/text'
-import { duration, short, ticks } from '@/lib/time'
-import type { History, Nature, Severity, Span } from '@/lib/types'
+import { type Cells, cells, duration, short, ticks } from '@/lib/time'
+import type { History, Severity, Span } from '@/lib/types'
 import { FILL, Mark } from './severity'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 
@@ -13,19 +13,13 @@ const FEW = 8
 const MANY = 50
 /** On a phone, the name is over its track. */
 const ROW =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)_5.5rem] lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)_5.5rem]'
-const TRACK = 'relative max-sm:order-last max-sm:col-span-2'
-/** The worse it is the thicker it is, as in the legend. */
-const THICK: Record<Severity, string> = { critical: 'h-5', warning: 'h-3.5', info: 'h-2' }
-const EDGE: Record<Severity, string> = {
-  critical: 'border-critical',
-  warning: 'border-warning',
-  info: 'border-info',
-}
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_5rem] lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)_5rem]'
+/** The worse it is the taller it is, as in the legend. */
+const TALL: Record<Severity, string> = { critical: 'h-full', warning: 'h-5/8', info: 'h-3/8' }
 
 interface Axis {
-  from: number
-  to: number
+  now: number
+  cells: Cells
   place: (at: number) => number
   marks: { at: number; label: string }[]
 }
@@ -35,14 +29,15 @@ export function Timeline({ history }: { history: History }) {
   const [all, setAll] = useState(false)
   const { axis, rows, notices, never } = useMemo(() => {
     const [from, to] = [Date.parse(history.from), Date.parse(history.to)]
-    const place = (at: number) => ((Math.min(to, Math.max(from, at)) - from) / (to - from)) * 100
+    const grid = cells(from, to)
+    const place = (at: number) => ((at - grid.from) / (grid.to - grid.from)) * 100
     const told = history.spans.filter((span) => span.status === 'notice')
     return {
-      axis: { from, to, place, marks: ticks(from, to) },
+      axis: { now: to, cells: grid, place, marks: ticks(grid.from, to) },
       rows: problems(history.spans, from, to),
       notices: keys(NATURES).flatMap((nature) => {
         const spans = told.filter((span) => span.nature === nature)
-        return spans.length ? [{ nature, spans, found: moments(spans, (to - from) / 30) }] : []
+        return spans.length ? [{ nature, spans }] : []
       }),
       never: keys(NATURES).filter((nature) => !history.spans.some((span) => span.nature === nature)),
     }
@@ -59,11 +54,11 @@ export function Timeline({ history }: { history: History }) {
         <div ref={track} className="relative h-7 text-xs text-muted-foreground max-sm:col-span-2 sm:col-start-2">
           {/* The last one would be under it. */}
           <span className="absolute top-1.5 right-0 font-semibold text-foreground">Now</span>
-          {axis.marks.filter(({ at }) => axis.place(at) < 92).map(({ at, label }) => (
+          {axis.marks.filter(({ at }) => axis.place(at) < 88).map(({ at, label }) => (
             <span
               key={at}
-              className="absolute top-1.5 -translate-x-1/2 whitespace-nowrap"
-              style={{ left: `${Math.min(96, Math.max(4, axis.place(at)))}%` }}
+              className={cn('absolute top-1.5 whitespace-nowrap', axis.place(at) > 70 && 'max-sm:hidden')}
+              style={{ left: `${axis.place(at)}%` }}
             >
               {label}
             </span>
@@ -73,7 +68,7 @@ export function Timeline({ history }: { history: History }) {
               className="pointer-events-none absolute top-0.5 z-10 -translate-x-1/2 rounded bg-foreground px-1.5 py-0.5 whitespace-nowrap text-background"
               style={{ left: `${Math.min(93, Math.max(7, cursor))}%` }}
             >
-              {short(axis.from + ((axis.to - axis.from) * cursor) / 100)}
+              {short(axis.cells.from + ((axis.cells.to - axis.cells.from) * cursor) / 100)}
             </span>
           )}
         </div>
@@ -104,7 +99,7 @@ export function Timeline({ history }: { history: History }) {
       )}
       {notices.length > 0 && (
         <ul aria-label="Notices" className="mt-5">
-          {notices.map(({ nature, spans, found }) => (
+          {notices.map(({ nature, spans }) => (
             <li key={nature} className={cn(ROW, 'narrow')}>
               <Link
                 to="/alerts"
@@ -113,11 +108,7 @@ export function Timeline({ history }: { history: History }) {
               >
                 {NATURES[nature]}
               </Link>
-              <Track axis={axis} cursor={cursor} className="h-7">
-                {found.map((moment) => (
-                  <Dot key={moment.at} moment={moment} nature={nature} axis={axis} />
-                ))}
-              </Track>
+              <Track axis={axis} cursor={cursor} spans={spans} />
               <span className="text-right text-muted-foreground tabular-nums">{spans.length}</span>
             </li>
           ))}
@@ -145,28 +136,26 @@ function useCursor() {
   return { track, cursor, follow: { onPointerMove, onPointerLeave: () => setCursor(undefined) } }
 }
 
-function Track(props: { axis: Axis; cursor?: number; className: string; children: ReactNode }) {
+/** All the time in cells, and over them those when something was going on. */
+function Track({ axis, cursor, spans }: { axis: Axis; cursor?: number; spans: Span[] }) {
   return (
-    <div className={cn(TRACK, props.className)}>
-      {props.axis.marks.map(({ at }) => (
-        <span
-          key={at}
-          aria-hidden
-          className="absolute inset-y-0 w-px bg-border"
-          style={{ left: `${props.axis.place(at)}%` }}
-        />
+    <div className="relative h-8 py-1 max-sm:order-last max-sm:col-span-2 max-sm:mb-2">
+      <span aria-hidden className="cells block h-full bg-muted" style={cut(axis.cells.count)} />
+      {runs(spans, axis.cells, axis.now).map((run) => (
+        <Filled key={`${run.first}-${run.last}`} run={run} axis={axis} />
       ))}
-      {props.children}
-      {props.cursor !== undefined && (
+      {cursor !== undefined && (
         <span
           aria-hidden
-          className="pointer-events-none absolute -inset-y-0.5 w-px bg-foreground/60 sm:inset-y-0"
-          style={{ left: `${props.cursor}%` }}
+          className="pointer-events-none absolute inset-y-0 w-px bg-foreground/60"
+          style={{ left: `${cursor}%` }}
         />
       )}
     </div>
   )
 }
+
+const cut = (count: number) => ({ '--cells': count }) as CSSProperties
 
 function ProblemRow({ problem, axis, cursor }: { problem: Problem; axis: Axis; cursor?: number }) {
   const { title, service, source, nature, severity, spans, open, lasted } = problem
@@ -192,103 +181,64 @@ function ProblemRow({ problem, axis, cursor }: { problem: Problem; axis: Axis; c
           <span className="min-w-8 shrink-[3] truncate text-muted-foreground">{shortDigests(where)}</span>
         </p>
       </div>
-      <Track axis={axis} cursor={cursor} className="h-7 sm:h-9">
-        {spans.map((span) => (
-          <Bar key={span.id} span={span} axis={axis} />
-        ))}
-      </Track>
+      <Track axis={axis} cursor={cursor} spans={spans} />
       <p
         className={cn('narrow text-right whitespace-nowrap tabular-nums', now && 'font-semibold')}
         title={now ? 'It is still open' : undefined}
       >
         {spans.length > 1 && <span className="font-normal text-muted-foreground">{spans.length}×&ensp;</span>}
-        {duration(now ? axis.to - Date.parse(now.start) : lasted)}
+        {duration(now ? axis.now - Date.parse(now.start) : lasted)}
       </p>
     </li>
   )
 }
 
-/** Each time that it happened. What is under it is easier to hit than what is seen. */
-function Bar({ span, axis }: { span: Span; axis: Axis }) {
-  const start = Date.parse(span.start)
-  const end = endOf(span, axis.to)
-  const [left, right] = [axis.place(start), axis.place(end)]
-  const open = span.status === 'open'
-  const when = `${short(start)} to ${open ? 'now' : short(end)}`
-  return (
-    <Tooltip disableHoverableContent>
-      <TooltipTrigger asChild>
-        <Link
-          to="/alerts/$id"
-          params={{ id: String(span.id) }}
-          aria-label={`${when}, ${duration(end - start)}`}
-          className="group absolute inset-y-0 flex min-w-1.5 items-center rounded-xs"
-          // What just began would be past the edge.
-          style={{ left: `min(${left}%, 100% - 6px)`, width: `${right - left}%` }}
-        >
-          <span
-            className={cn(
-              'w-full rounded-xs group-hover:brightness-110',
-              FILL[span.severity],
-              THICK[span.severity],
-              start < axis.from && 'rounded-l-none',
-              // Its corner is folded when it ends.
-              open
-                ? 'rounded-r-none'
-                : 'rounded-none [clip-path:polygon(0_0,calc(100%_-_min(50%,0.5rem))_0,100%_min(50%,0.5rem),100%_100%,0_100%)]',
-            )}
-          />
-        </Link>
-      </TooltipTrigger>
-      <TooltipContent className="text-sm">
-        <p className="font-medium">
-          {SEVERITIES[span.severity]} for {duration(end - start)}
-        </p>
-        <p className="opacity-75">{when}</p>
-        {span.quiet && <p className="opacity-75">Nobody said that it ended</p>}
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-function Dot({ moment, nature, axis }: { moment: Moment; nature: Nature; axis: Axis }) {
-  const { at, severity, spans } = moment
+function Filled({ run, axis }: { run: Run; axis: Axis }) {
+  const { first, last, severity, spans } = run
+  const span = spans.at(-1)!
   const several = spans.length > 1
-  const target = several
-    ? ({ to: '/alerts', search: { nature, status: 'notice' } } as const)
-    : ({ to: '/alerts/$id', params: { id: String(spans[0].id) } } as const)
+  const target =
+    several && span.status === 'notice'
+      ? ({ to: '/alerts', search: { nature: span.nature, status: 'notice' } } as const)
+      : ({ to: '/alerts/$id', params: { id: String(span.id) } } as const)
+  const label = several ? `${spans.length} from ${short(spans[0].start)}` : `${span.title}, ${when(span, axis.now)}`
   return (
     <Tooltip disableHoverableContent>
       <TooltipTrigger asChild>
         <Link
           {...target}
-          aria-label={several ? `${spans.length} from ${short(at)}` : spans[0].title}
-          className="absolute top-1/2 grid h-6 min-w-5 -translate-1/2 place-items-center rounded-full"
-          style={{ left: `clamp(10px, ${axis.place(at)}%, 100% - 10px)` }}
+          aria-label={label}
+          className="group absolute inset-y-0 flex items-end rounded-xs py-1"
+          style={{
+            left: `${(first / axis.cells.count) * 100}%`,
+            width: `${((last - first + 1) / axis.cells.count) * 100}%`,
+          }}
         >
-          {several ? (
-            <span
-              className={cn(
-                'min-w-5 rounded-full border-2 bg-background px-1 text-center text-xs font-medium tabular-nums',
-                EDGE[severity],
-              )}
-            >
-              {spans.length}
-            </span>
-          ) : (
-            <span className={cn('size-2.5 rounded-full', FILL[severity])} />
-          )}
+          <span
+            className={cn('cells w-full group-hover:brightness-110', FILL[severity], TALL[severity])}
+            style={cut(last - first + 1)}
+          />
         </Link>
       </TooltipTrigger>
       <TooltipContent className="max-w-80 text-sm">
-        <p className="opacity-75">{short(at)}</p>
         {spans.slice(0, 5).map((span) => (
-          <p key={span.id} className="truncate">
-            {shortDigests(span.title)}
-          </p>
+          <div key={span.id} className="not-first:mt-1.5">
+            <p className="truncate font-medium">
+              {span.status === 'notice'
+                ? shortDigests(span.title)
+                : `${SEVERITIES[span.severity]} for ${duration(endOf(span, axis.now) - Date.parse(span.start))}`}
+            </p>
+            <p className="opacity-75">{when(span, axis.now)}</p>
+            {span.quiet && <p className="opacity-75">Nobody said that it ended</p>}
+          </div>
         ))}
-        {spans.length > 5 && <p>and {spans.length - 5} more</p>}
+        {spans.length > 5 && <p className="mt-1.5">and {spans.length - 5} more</p>}
       </TooltipContent>
     </Tooltip>
   )
+}
+
+function when(span: Span, now: number) {
+  if (span.status === 'notice') return short(span.start)
+  return `${short(span.start)} to ${span.status === 'open' ? 'now' : short(endOf(span, now))}`
 }

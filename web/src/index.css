@@ -118,6 +118,16 @@
   --faint: light-dark(#b9c4ee, #7d89ab);
 }
 
+/* As many cells as `--cells` says, with a gap after each one. */
+@utility cells {
+  --gap: 1px;
+  mask: linear-gradient(to right, #000 calc(100% - var(--gap)), transparent 0) 0 0 /
+    calc(100% / var(--cells)) 100%;
+  @variant sm {
+    --gap: 2px;
+  }
+}
+
 @property --fold {
   syntax: "<length>";
   inherits: true;

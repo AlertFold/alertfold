@@ -4,8 +4,8 @@ import { countryName, readAttackFilter } from '../src/lib/crowdsec'
 import { pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
 import { counted, modulesOf } from '../src/lib/modules'
-import { byNature, lasting, loudest, median, moments, perDay, problems, recap } from '../src/lib/spans'
-import { DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
+import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
+import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import { needsSomebody, oneLine, state } from '../src/lib/text'
 import type { Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
@@ -85,11 +85,36 @@ describe('the timeline', () => {
     expect(lasting([span(4, 5), span(1, 3), span(2, 4.5), span(23, null)], to)).toBe(5 * HOUR)
     expect(lasting([span(-3, 2)], to, from)).toBe(2 * HOUR)
   })
-  test('notices that are close are together', () => {
-    const found = moments([span(9, null), span(1, null), span(1.5, null, { severity: 'critical' })], HOUR)
-    expect(found.map((moment) => [moment.spans.length, moment.severity])).toEqual([
-      [2, 'critical'],
-      [1, 'warning'],
+  test('the cells begin at round hours and have all the time', () => {
+    for (const [length, size] of [[1, 0.5], [7, 3], [30, 12]]) {
+      const now = to + 0.3 * HOUR
+      const found = cells(now - length * DAY, now)
+      expect(found.size).toBe(size * HOUR)
+      expect(found.from).toBeLessThanOrEqual(now - length * DAY)
+      expect(found.to).toBeGreaterThan(now)
+      expect(found.count).toBe((length * 24) / size + 1)
+      const start = new Date(found.from)
+      expect((start.getHours() + start.getMinutes() / 60) % size).toBe(0)
+    }
+  })
+  test('what took the same cells is together, and the worst is over the others', () => {
+    const grid = { from, to, size: HOUR, count: 24 }
+    const found = runs(
+      [
+        span(5.1, 5.2, { severity: 'critical' }),
+        span(5.6, 5.7),
+        span(-3, 2),
+        span(22.5, null),
+        span(9, null, { status: 'notice', severity: 'info' }),
+      ],
+      grid,
+      to,
+    )
+    expect(found.map((run) => [run.first, run.last, run.severity, run.spans.length])).toEqual([
+      [9, 9, 'info', 1],
+      [0, 1, 'warning', 1],
+      [22, 23, 'warning', 1],
+      [5, 5, 'critical', 2],
     ])
   })
   test('the recap is about what changed', () => {

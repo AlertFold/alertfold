@@ -1,4 +1,5 @@
 import { keys, NATURES, RANK, SEVERITIES } from './filter'
+import type { Cells } from './time'
 import type { Nature, Severity, Span } from './types'
 
 const startOf = (span: Span) => Date.parse(span.start)
@@ -70,25 +71,33 @@ export function problems(spans: Span[], from: number, to: number): Problem[] {
     )
 }
 
-/** Notices that are too close to be drawn apart. */
-export interface Moment {
-  at: number
+/** The cells that something took. What took the same ones is together. */
+export interface Run {
+  first: number
+  last: number
   severity: Severity
+  /** The oldest first. */
   spans: Span[]
 }
 
-export function moments(spans: Span[], near: number): Moment[] {
-  const found: Moment[] = []
+/** The worst last, to be drawn over the others. */
+export function runs(spans: Span[], cells: Cells, now: number): Run[] {
+  const found = new Map<string, Run>()
+  const cell = (at: number) =>
+    Math.min(cells.count - 1, Math.max(0, Math.floor((at - cells.from) / cells.size)))
   for (const span of spans.toSorted((a, b) => startOf(a) - startOf(b))) {
-    const last = found.at(-1)
-    if (last && startOf(span) - last.at < near) {
-      last.spans.push(span)
-      if (RANK[span.severity] > RANK[last.severity]) last.severity = span.severity
+    const first = cell(startOf(span))
+    // What ends when a cell begins is not in it.
+    const last = Math.max(first, cell(endOf(span, now) - 1))
+    const same = found.get(`${first}-${last}`)
+    if (same) {
+      same.spans.push(span)
+      if (RANK[span.severity] > RANK[same.severity]) same.severity = span.severity
     } else {
-      found.push({ at: startOf(span), severity: span.severity, spans: [span] })
+      found.set(`${first}-${last}`, { first, last, severity: span.severity, spans: [span] })
     }
   }
-  return found
+  return [...found.values()].sort((a, b) => RANK[a.severity] - RANK[b.severity])
 }
 
 export interface Recap {

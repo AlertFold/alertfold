@@ -79,6 +79,24 @@ export function slots(count: number, to: number): Slot[] {
 export const slotOf = (slots: Pick<Slot, 'start'>[], at: number) =>
   slots.findLastIndex((slot) => slot.start <= at)
 
+/** Equal parts of time, from round hours or half hours of the clock. */
+export interface Cells {
+  from: number
+  to: number
+  size: number
+  count: number
+}
+
+/** About fifty that touch the time between these, whatever its length. */
+export function cells(from: number, to: number): Cells {
+  const days = (to - from) / DAY
+  const size = days <= 2 ? HOUR / 2 : days <= 8 ? 3 * HOUR : 12 * HOUR
+  const zone = new Date(to).getTimezoneOffset() * MINUTE
+  const start = Math.floor((from - zone) / size) * size + zone
+  const count = Math.floor((to - start) / size) + 1
+  return { from: start, to: start + count * size, size, count }
+}
+
 /** Where to put the marks of a time axis, at round hours or days. */
 export function ticks(from: number, to: number) {
   const length = to - from
