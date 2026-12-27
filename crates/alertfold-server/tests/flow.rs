@@ -2,9 +2,15 @@
 
 #![allow(clippy::unwrap_used, reason = "the helpers are test code too")]
 
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use alertfold::{app::App, channels::telegram::onboarding, config::Config, http, store::Store};
+use alertfold::{
+    app::App,
+    channels::telegram::onboarding,
+    config::Config,
+    http,
+    store::{Sqlite, Store},
+};
 use alertfold_sdk::{Client, Details, Event, Nature, Severity};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
@@ -114,7 +120,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
     let (app, mut tasks) = App::start(
         config.access,
         config.settings,
-        Store::in_memory().unwrap(),
+        Arc::new(Sqlite::in_memory().unwrap()),
         &stopped,
     )
     .unwrap();
@@ -520,7 +526,7 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
     .read_secrets()
     .unwrap();
     let (_stop, stopped) = watch::channel(false);
-    let store = Store::in_memory().unwrap();
+    let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
     let (app, _tasks) =
         App::start(config.access, config.settings, store.clone(), &stopped).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -532,7 +538,7 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
     assert_eq!(started[1].1["url"], "https://alerts.example/telegram/ops");
     let secret = started[1].1["secret_token"].as_str().unwrap();
     let links = loop {
-        if let Some(links) = onboarding::links(&store, "ops").await.unwrap() {
+        if let Some(links) = onboarding::links(&*store, "ops").await.unwrap() {
             break links;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

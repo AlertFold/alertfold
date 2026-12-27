@@ -541,13 +541,13 @@ impl Links {
 }
 
 /// The links of a destination that is waiting for a chat.
-pub async fn links(store: &Store, destination: &str) -> Result<Option<Links>, StoreError> {
+pub async fn links(store: &dyn Store, destination: &str) -> Result<Option<Links>, StoreError> {
     let you = store.channel_state(destination, LINK).await?;
     Ok(you.map(Links::new))
 }
 
 /// Forgets the chat, so another one can be linked.
-pub async fn unlink(store: &Store, destination: &str) -> Result<(), StoreError> {
+pub async fn unlink(store: &dyn Store, destination: &str) -> Result<(), StoreError> {
     for key in [CHAT, CODE, LINK] {
         store.set_channel_state(destination, key, None).await?;
     }
@@ -570,7 +570,7 @@ mod tests {
     use crate::{
         channels::http_client,
         settings::{Secret, TelegramConfig},
-        store::{Next, Pending},
+        store::{Next, Pending, Sqlite},
     };
 
     /// A Telegram that accepts everything but the methods in `refuses`, and a
@@ -603,7 +603,7 @@ mod tests {
             .mount(&server)
             .await;
         let config = TelegramConfig::for_tests(&format!("api_url = \"{}\"", server.uri()));
-        let store = Store::in_memory().unwrap();
+        let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
         let destinations: Vec<_> = names
             .iter()
             .map(|name| {
@@ -624,7 +624,7 @@ mod tests {
         (server, listener)
     }
 
-    fn build(config: &TelegramConfig, token: &str, store: &Store, name: &str) -> Telegram {
+    fn build(config: &TelegramConfig, token: &str, store: &Arc<dyn Store>, name: &str) -> Telegram {
         Telegram::new(
             http_client().unwrap(),
             config,
@@ -683,7 +683,7 @@ mod tests {
         let (server, listener) = telegram(&[]).await;
         let code = listener.first.code().await;
         let Telegram { store, .. } = &*listener.first.telegram;
-        let shown = links(store, "me").await.unwrap().unwrap();
+        let shown = links(&**store, "me").await.unwrap().unwrap();
         assert_eq!(shown.you, format!("https://t.me/the_bot?start={code}"));
         assert_eq!(
             shown.group,
@@ -694,7 +694,7 @@ mod tests {
             .write(5, "private", &format!("/start {code}"))
             .await;
         assert_eq!(listener.first.telegram.chat().await.unwrap(), Some(5));
-        assert!(links(store, "me").await.unwrap().is_none());
+        assert!(links(&**store, "me").await.unwrap().is_none());
         let calls = calls(&server).await;
         assert_eq!(calls[0].0, "setMySettings");
         assert_eq!(calls[0].1["has_topics_enabled"], true);
@@ -897,7 +897,7 @@ mod tests {
 
     #[test]
     fn there_is_a_listener_per_bot() {
-        let store = Store::in_memory().unwrap();
+        let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
         let config = TelegramConfig::for_tests;
         let add = |config: &TelegramConfig, token: &str, name: &str| {
             (Arc::new(build(config, token, &store, name)), Arc::default())
@@ -923,7 +923,7 @@ mod tests {
             .write(5, "private", &format!("/start {code}"))
             .await;
         let Telegram { store, .. } = &*listener.first.telegram;
-        unlink(store, "me").await.unwrap();
+        unlink(&**store, "me").await.unwrap();
         assert_eq!(listener.first.telegram.chat().await.unwrap(), None);
         assert_ne!(listener.first.code().await, code);
     }
