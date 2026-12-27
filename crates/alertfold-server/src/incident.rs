@@ -88,7 +88,7 @@ impl Group {
     /// Those that came back, worse or not, which another message tells.
     fn returned(&self, worse: bool) -> usize {
         let returned =
-            |incident: &&Incident| incident.returned_as.is_some() && incident.escalated() == worse;
+            |incident: &&Incident| incident.back().is_some() && incident.escalated() == worse;
         self.incidents.iter().filter(returned).count()
     }
 
@@ -248,7 +248,7 @@ impl Incident {
     pub fn icon(&self) -> &'static str {
         match (self.status, self.severity) {
             (Status::Resolved, _) if self.escalated() => "⏫",
-            (Status::Resolved, _) if self.returned_as.is_some() => "🔁",
+            (Status::Resolved, _) if self.back().is_some() => "🔁",
             (Status::Resolved, _) if self.quiet().is_some() => "⚪",
             (Status::Resolved, _) => "✅",
             (_, Severity::Critical) => "🔴",
@@ -271,13 +271,18 @@ impl Incident {
     /// said that it ended.
     pub fn quiet(&self) -> Option<String> {
         self.resolved_at
-            .filter(|end| *end > self.last_seen && self.returned_as.is_none())
+            .filter(|end| *end > self.last_seen && self.back().is_none())
             .map(|end| duration(end.as_second() - self.last_seen.as_second()))
+    }
+
+    /// How severe it came back, if it did. One that did not end cannot be back.
+    fn back(&self) -> Option<Severity> {
+        self.returned_as.filter(|_| self.status == Status::Resolved)
     }
 
     /// Whether it came back worse than it was.
     fn escalated(&self) -> bool {
-        self.returned_as.is_some_and(|now| now > self.severity)
+        self.back().is_some_and(|now| now > self.severity)
     }
 
     /// "Escalated: it came back as critical" or "Continued: it came back as warning",
@@ -288,7 +293,7 @@ impl Incident {
         } else {
             "Continued"
         };
-        self.returned_as
+        self.back()
             .map(|severity| format!("{how}: it came back as {severity}"))
     }
 
@@ -300,7 +305,7 @@ impl Incident {
 
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
-        if self.quiet().is_some() || self.returned_as.is_some() {
+        if self.quiet().is_some() || self.back().is_some() {
             return None;
         }
         self.resolved_at

@@ -32,7 +32,7 @@ export function state(incident: Incident, now = Date.now()) {
   const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
   if (incident.status === 'notice') return 'Notice'
   if (!incident.resolved_at) return `Open for ${duration(now - first)}`
-  if (incident.returned_as) {
+  if (incident.status === 'resolved' && incident.returned_as) {
     const worse = WORST.indexOf(incident.returned_as) < WORST.indexOf(incident.severity)
     return `${worse ? 'Escalated' : 'Continued'}: it came back as ${incident.returned_as}`
   }

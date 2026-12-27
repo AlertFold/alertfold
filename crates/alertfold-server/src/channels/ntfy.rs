@@ -528,5 +528,8 @@ mod tests {
             assert_eq!(incident.icon(), icon);
             assert_eq!(message(&incident).text.lines().next(), Some(first));
         }
+        // It did not end.
+        incident.status = Status::Open;
+        assert_eq!(incident.continuation(), None);
     }
 }

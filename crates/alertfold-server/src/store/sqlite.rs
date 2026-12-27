@@ -185,7 +185,7 @@ impl Store for Sqlite {
                 .prepare("SELECT id FROM known_incidents WHERE silenced_until <= ?1")?
                 .query_map(params![now], |row| row.get(0))?
                 .collect::<std::result::Result<Vec<i64>, _>>()?;
-            for id in open {
+            for &id in &open {
                 record(t, id, ChangeKind::SilenceEnded, now, None)?;
                 t.execute(
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
@@ -205,7 +205,11 @@ impl Store for Sqlite {
                     params![id, now],
                 )?;
             }
-            Ok(t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?)
+            let ended = t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?;
+            for id in open {
+                is_back(t, id)?;
+            }
+            Ok(ended)
         })
         .await
     }
@@ -237,7 +241,9 @@ impl Store for Sqlite {
                              AND (o.revision < k.revision OR o.late_at <= ?2)
                              AND o.next_attempt_at > ?2
                              AND (o.status IS NOT NULL OR k.silenced_by IS NULL))
-                     ORDER BY i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
+                     -- What is new goes before how the last time went on.
+                     ORDER BY d.continued AND d.status IS 'resolved',
+                              i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
                     params![destination, now.as_millisecond()],
                     |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
@@ -676,6 +682,7 @@ fn act(
                      SELECT source, key FROM incidents WHERE id = ?1)",
                 params![id],
             )?;
+            is_back(t, id)?;
         }
     }
     t.execute(
@@ -762,12 +769,9 @@ impl Place<'_> {
             |row| row.get(0),
         )?;
         if let Some((_, _, last)) = run {
-            // The message of the last time says it, or once the silence ends.
             t.execute(
-                "UPDATE incidents SET returned_as = ?2, revision = revision + (
-                     SELECT silenced_by IS NULL FROM known_incidents WHERE id = ?3)
-                 WHERE id = ?1",
-                params![last, details.severity.as_str(), id],
+                "UPDATE incidents SET returned_as = ?2 WHERE id = ?1",
+                params![last, details.severity.as_str()],
             )?;
         }
         let kind = match before {
@@ -776,12 +780,16 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
+        let mut added = 0;
         for destination in destinations {
-            t.execute(
+            added += t.execute(
                 "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
                 params![id, destination, self.now],
             )?;
+        }
+        if added > 0 || kind == ChangeKind::Severity {
+            is_back(t, id)?;
         }
         self.revive(t, id)
     }
@@ -852,6 +860,44 @@ impl Place<'_> {
     }
 }
 
+/// The message about the last time has to say how this one came back, in each destination
+/// that is about to be told of it: not while it is silenced, nor where it does not go.
+fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
+    let last = t
+        .prepare(
+            "SELECT DISTINCT p.id
+             FROM known_incidents i JOIN deliveries o ON o.incident_id = i.id
+                 JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
+                 JOIN deliveries d ON d.incident_id = p.id AND d.destination = o.destination
+             WHERE i.id = ?1 AND i.status = 'open' AND i.silenced_by IS NULL
+               AND o.status IS NULL
+               AND p.status = 'resolved' AND p.first_seen >= i.recurring_since
+               AND NOT EXISTS (
+                   SELECT 1 FROM incidents n JOIN deliveries e ON e.incident_id = n.id
+                   WHERE n.source = i.source AND n.key = i.key AND n.id > p.id AND n.id < i.id
+                     AND n.status = 'resolved' AND e.destination = o.destination)",
+        )?
+        .query_map(params![id], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<i64>, _>>()?;
+    for last in last {
+        t.execute(
+            "UPDATE incidents SET revision = revision + 1,
+                    returned_as = (SELECT severity FROM incidents WHERE id = ?2)
+             WHERE id = ?1",
+            params![last, id],
+        )?;
+        // The others know all there is to know.
+        t.execute(
+            "UPDATE deliveries SET revision = revision + 1
+             WHERE incident_id = ?1 AND status IS NOT NULL
+               AND revision = (SELECT revision - 1 FROM incidents WHERE id = ?1)
+               AND destination NOT IN (SELECT destination FROM deliveries WHERE incident_id = ?2)",
+            params![last, id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Writes down what happened to an incident, once it is as it says.
 fn record(
     t: &Transaction<'_>,
@@ -860,17 +906,6 @@ fn record(
     now: i64,
     author: Option<&str>,
 ) -> Result<()> {
-    if matches!(kind, ChangeKind::Unsilenced | ChangeKind::SilenceEnded) {
-        // Now it is told that it is back, which the message of the last time did not say.
-        t.execute(
-            "UPDATE incidents SET revision = revision + 1
-             WHERE returned_as IS NOT NULL AND id = (
-                 SELECT max(p.id) FROM incidents i JOIN incidents p
-                     ON p.source = i.source AND p.key = i.key AND p.id < i.id
-                 WHERE i.id = ?1)",
-            params![id],
-        )?;
-    }
     if kind == ChangeKind::Repeated {
         let joined = t.execute(
             "UPDATE changes SET count = count + 1, last_at = ?2

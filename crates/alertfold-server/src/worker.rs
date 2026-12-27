@@ -149,7 +149,7 @@ impl Worker {
                         Err(error) => return Err(error),
                     }
                 }
-                if !refs.is_empty() {
+                if !refs.is_empty() || nothing_new(pending) {
                     return Ok(refs);
                 }
             }
@@ -203,7 +203,7 @@ impl Worker {
                         Err(error) => return Err(error),
                     }
                 }
-                if !refs.is_empty() {
+                if !refs.is_empty() || pending.members.iter().all(nothing_new) {
                     return Ok(refs);
                 }
             }
@@ -361,11 +361,17 @@ fn plan(pending: &Pending, can_edit: bool) -> Plan {
         // Editing makes no sound, and this has to be noticed.
         Some((_, before)) if now.0 == Status::Open && now.1 > before && !silenced => Plan::Send,
         Some(_) if can_edit => Plan::Edit,
-        // The message about how it came back says it.
-        Some(_) if pending.incident.returned_as.is_some() => Plan::Nothing,
         Some(before) if before != now => Plan::Send,
         Some(_) => Plan::Nothing,
     }
+}
+
+/// If its message was deleted, it does not need another one: its end was told, or the
+/// message about how it came back tells it.
+fn nothing_new(pending: &Pending) -> bool {
+    let told = pending.told.map(|(status, _)| status);
+    pending.incident.status == Status::Resolved
+        && (told == Some(Status::Resolved) || pending.incident.returned_as.is_some())
 }
 
 /// 5 s, 10 s, 20 s... up to a quarter of an hour.
@@ -1014,6 +1020,18 @@ mod tests {
             store.ingest("test", events, self.now()).await.unwrap();
         }
 
+        /// The destination does not hear of these.
+        async fn elsewhere(&self, minute: i64, events: Vec<Event>) {
+            self.wait_until(minute * 60);
+            let events = events.into_iter().map(|event| Routed {
+                event,
+                destinations: Vec::new(),
+            });
+            let events = events.collect();
+            let store = &self.worker.store;
+            store.ingest("test", events, self.now()).await.unwrap();
+        }
+
         async fn work(&self) -> Vec<String> {
             while self.worker.step().await.unwrap().is_none() {}
             std::mem::take(&mut *self.fake.log.lock().unwrap())
@@ -1059,8 +1077,8 @@ mod tests {
         for minute in [30, 40, 50] {
             // Always the same message, however old it is.
             let log = story.opens(minute).await;
-            assert_eq!(log, ["edit m2 open warning"]);
-            assert_eq!(story.ends(minute + 5).await, ["edit m2 resolved warning"]);
+            assert_eq!(log, ["edit m1 open warning"]);
+            assert_eq!(story.ends(minute + 5).await, ["edit m1 resolved warning"]);
         }
         // Long after, it is another one.
         assert_eq!(story.opens(86).await, ["send open warning"]);
@@ -1310,7 +1328,7 @@ mod tests {
         let story = unstable(true, "").await;
         story.wait_until(59 * 60);
         story.act(crate::store::Action::Acknowledge).await;
-        assert_eq!(story.work().await, ["edit m2 open warning"]);
+        assert_eq!(story.work().await, ["edit m1 open warning"]);
         assert!(story.at(60, vec![]).await.is_empty());
     }
 
@@ -1475,7 +1493,7 @@ mod tests {
             story.ends(15).await;
             assert_eq!(
                 story.opens(20).await,
-                ["edit m1 continued critical", "send open warning"],
+                ["send open warning", "edit m1 continued critical"],
                 "{more}"
             );
             // And long after, it is not the same.
@@ -1507,19 +1525,99 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn who_is_not_told_how_it_came_back_only_knows_that_it_ended() {
+    async fn who_is_not_told_that_it_is_back_only_knows_that_it_ended() {
+        for more in ["", "enabled = false"] {
+            let story = Story::new(true, more);
+            story.opens(0).await;
+            story.ends(5).await;
+            story.elsewhere(10, a(Severity::Info)).await;
+            assert!(story.work().await.is_empty(), "{more}");
+            // Now it does go there, and it is worse.
+            assert_eq!(
+                story.at(12, a(Severity::Critical)).await,
+                ["send open critical", "edit m1 escalated warning"],
+                "{more}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_message_is_not_sent_again_to_say_that_it_is_back() {
+        for more in ["", "enabled = false"] {
+            let story = Story::new(true, more);
+            story.opens(0).await;
+            story.ends(5).await;
+            story.arrive(10, a(Severity::Warning)).await;
+            assert!(story.worker.step().await.unwrap().is_none());
+            story.fake.errors.lock().unwrap().push(ChannelError::Gone);
+            assert_eq!(story.work().await, ["send open warning"], "{more}");
+            assert!(story.at(11, vec![]).await.is_empty(), "{more}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_group_each_end_is_told_even_if_it_is_back() {
+        for fails in [false, true] {
+            let story = Story::new(false, "enabled = false");
+            story.opens(0).await;
+            if fails {
+                let broken = ChannelError::Failed("broken".into());
+                story.fake.errors.lock().unwrap().push(broken);
+                assert!(story.ends(5).await.is_empty());
+            } else {
+                story.arrive(5, vec![Event::resolved("a")]).await;
+            }
+            assert_eq!(
+                story.opens(6).await,
+                ["send resolved warning", "send open warning"],
+                "{fails}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_notice_in_between_does_not_matter() {
         let story = Story::new(true, "");
         story.opens(0).await;
         story.ends(5).await;
-        // For nobody, as when its severity goes nowhere.
-        story.wait_until(600);
-        let events = vec![Routed {
-            event: other("a", Severity::Info),
-            destinations: Vec::new(),
-        }];
-        let store = &story.worker.store;
-        store.ingest("test", events, story.now()).await.unwrap();
-        assert_eq!(story.work().await, ["edit m1 resolved warning"]);
+        let notice = Details::new("a", Nature::Task, Severity::Info, "t");
+        story.at(7, vec![Event::Notice(notice)]).await;
+        story.arrive(10, a(Severity::Warning)).await;
+        story.act(crate::store::Action::Silence(Some(600))).await;
+        story.work().await;
+        story.wait_until(20 * 60);
+        story.worker.store.wake(story.now()).await.unwrap();
+        let log = story.work().await;
+        assert!(log.contains(&"edit m1 continued warning".into()), "{log:?}");
+    }
+
+    /// It ended, and somebody silences it as soon as it is back.
+    async fn back_in_a_silence() -> Story {
+        let story = Story::new(true, "");
+        story.opens(0).await;
+        story.act(crate::store::Action::Silence(Some(3_600))).await;
+        story.ends(5).await;
+        assert!(story.opens(10).await.is_empty());
+        story
+    }
+
+    #[tokio::test]
+    async fn one_that_breaks_out_of_a_silence_escalated() {
+        let story = back_in_a_silence().await;
+        assert_eq!(
+            story.at(12, a(Severity::Critical)).await,
+            ["send open critical", "edit m1 escalated warning"]
+        );
+    }
+
+    #[tokio::test]
+    async fn what_came_and_went_in_a_silence_does_not_hide_how_it_came_back() {
+        let story = back_in_a_silence().await;
+        assert!(story.ends(15).await.is_empty());
+        assert_eq!(
+            story.at(20, a(Severity::Critical)).await,
+            ["send open critical", "edit m1 escalated warning"]
+        );
     }
 
     async fn three_times(can_edit: bool) -> Story {
