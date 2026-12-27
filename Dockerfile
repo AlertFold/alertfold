@@ -24,6 +24,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,id=al
     xx-cargo build --release --locked -p alertfold \
     && cp "target/$(xx-cargo --print-target-triple)/release/alertfold" /alertfold \
     && xx-verify /alertfold && mkdir /data \
+    && scripts/licenses.sh "$(xx-cargo --print-target-triple)" > /LICENSES && test -s /LICENSES \
     && cp "/usr/lib/$(xx-info triple)/libgcc_s.so.1" /
 
 # Only the C library, certificates and time zones. With musl it would be 5 MB less to
@@ -31,6 +32,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,id=al
 FROM gcr.io/distroless/base-nossl-debian13:nonroot
 COPY --from=build /libgcc_s.so.1 /usr/lib/
 COPY --from=build /alertfold /usr/local/bin/alertfold
+# The license of Alertfold, and those of the libraries in it.
+COPY LICENSE /usr/share/licenses/alertfold/LICENSE
+COPY --from=build /LICENSES /usr/share/licenses/alertfold/LIBRARIES
 COPY --from=build --chown=nonroot:nonroot /data /data
 WORKDIR /data
 VOLUME /data

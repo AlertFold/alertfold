@@ -55,7 +55,7 @@ Edit it to match your setup. In a container, set `listen = "0.0.0.0:8080"` and
 ```sh
 docker run -p 127.0.0.1:8080:8080 --env-file .env \
   -v ./alertfold.toml:/etc/alertfold/alertfold.toml:ro -v alertfold:/data \
-  ghcr.io/alertfold/alertfold:0.0.1
+  ghcr.io/alertfold/alertfold:0.0.2
 ```
 
 Alertfold serves plain HTTP. Put it behind a reverse proxy with TLS before exposing it, and
