@@ -15,6 +15,28 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 
 ## Custom events (`kind = "events"`)
 
+Scripts and other tools can send alerts through the HTTP API, using a source of kind
+`events`:
+
+```sh
+curl https://alerts.example.com/api/v1/events \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"status": "firing", "key": "backup/db-1", "nature": "task",
+       "severity": "critical", "title": "Backup failed"}'
+```
+
+To resolve the alert, send the same key again:
+
+```sh
+curl https://alerts.example.com/api/v1/events \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"status": "resolved", "key": "backup/db-1"}'
+```
+
+For Rust programs, use the [`alertfold-sdk`](../crates/alertfold-sdk) crate.
+
+### Event format
+
 The request body is a JSON event or an array of events. If any event in an array is
 invalid, the whole request is rejected.
 
