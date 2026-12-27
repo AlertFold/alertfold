@@ -57,6 +57,7 @@ macro_rules! store_suite {
             one_that_waits_is_told_at_once_when_it_becomes_urgent,
             what_could_not_be_sent_goes_together,
             a_group_that_failed_is_tried_again_as_a_whole,
+            repeats_after_a_long_outage_allow_at_most_one_early_retry,
             a_change_after_a_long_outage_hurries_the_whole_group,
             a_button_of_a_group_is_for_the_ones_it_shows,
         }
@@ -1004,6 +1005,44 @@ pub async fn a_group_that_failed_is_tried_again_as_a_whole<S: Store>(new: impl A
     send(&store, Event::resolved("b"), 11).await;
     assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
     assert_eq!(keys(&store, 11).await, ["a is down", "b is down"]);
+}
+
+pub async fn repeats_after_a_long_outage_allow_at_most_one_early_retry<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let keys = ["db-1", "app-1", "app-2"];
+    let warning = |key| Event::Firing(details(key, Severity::Warning));
+    for key in keys {
+        send(&store, warning(key), 0).await;
+    }
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+    let fail = async |retry| {
+        store
+            .failed("ops", ids.clone(), "offline".into(), at(retry))
+            .await
+            .unwrap();
+    };
+    let delay = 15 * 60;
+    for attempt in 1..=RESET_AFTER {
+        fail(attempt * delay).await;
+    }
+
+    // Let the worker try between reports. Each failure should start a fresh wait.
+    let now = (RESET_AFTER - 1) * delay + 1;
+    let mut retries = 0;
+    for key in keys {
+        send(&store, warning(key), now).await;
+        if next_group(&store, now).await.is_some() {
+            retries += 1;
+            fail(now + delay).await;
+        }
+    }
+    assert!(retries <= 1, "{retries} retries in one second");
+    // It is still down, and the check of the deliveries has to say so.
+    assert!(store.stuck("ops").await.unwrap());
 }
 
 pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
