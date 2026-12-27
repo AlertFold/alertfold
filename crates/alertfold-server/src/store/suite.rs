@@ -45,6 +45,7 @@ macro_rules! store_suite {
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
             a_silence_does_not_hide_what_gets_worse,
             what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
+            cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
             the_history_says_what_happened,
@@ -616,6 +617,38 @@ pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: 
         .await
         .unwrap();
     assert!(pending(&store, 1).await.is_none());
+}
+
+pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+    share(&store, "", 0).await;
+
+    // The destination comes back after more than a day.
+    let day = 24 * 60 * 60;
+    let now = day + 3600;
+    let group = next_group(&store, now).await.unwrap();
+    let id = group.members[0].incident.id;
+    assert!(act(&store, id, Action::Silence(None), now + 1).await);
+    send(&store, Event::resolved("db-1"), now + 2).await;
+
+    // Cleanup runs before the worker saves the ID of the accepted message.
+    assert_eq!(store.prune(at(now + 3 - day)).await.unwrap(), 0);
+    store
+        .group_delivered("ops", group, vec!["m1".into()], at(now + 4))
+        .await
+        .unwrap();
+    // A new alert does not join a message that only waits for its end.
+    send(
+        &store,
+        Event::Firing(details("app-1", Severity::Warning)),
+        now + 4,
+    )
+    .await;
+    let end = next_group(&store, now + 4).await.unwrap();
+    assert_eq!(end.refs, ["m1"]);
+    assert_eq!(end.members.len(), 1);
+    assert_eq!(end.members[0].incident.status, Status::Resolved);
 }
 
 pub async fn a_group_silenced_on_its_way_is_told_the_end<S: Store>(new: impl AsyncFn() -> S) {
