@@ -504,6 +504,15 @@ curl https://alerts.example.com/api/v1/events \
 
 For Rust programs, use the [`alertfold-sdk`](crates/alertfold-sdk) crate.
 
+## AI agents
+
+[llms.txt](llms.txt) is a short guide for AI assistants and coding agents that configure
+Alertfold, send alerts to it or work on its code. Give them this address:
+
+```
+https://raw.githubusercontent.com/AlertFold/alertfold/main/llms.txt
+```
+
 ## Security
 
 ### Securing the web interface
