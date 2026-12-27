@@ -3,6 +3,7 @@
 mod alertmanager;
 mod crowdsec;
 mod diun;
+mod fail2ban;
 mod gatus;
 mod trivy;
 
@@ -34,6 +35,7 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
         SourceKind::Diun => diun::parse(body, source.nature)?,
         SourceKind::Trivy => trivy::parse(body, source.nature)?,
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
+        SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
     };
     for event in &events {
         event
