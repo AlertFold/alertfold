@@ -23,7 +23,7 @@ vulnerabilities, updates and tasks. In Telegram, each one is a topic.
 | | Now | Planned |
 |---|---|---|
 | **Sources** | Alertmanager, Gatus, Diun, Trivy, CrowdSec, fail2ban, Beszel, Healthchecks, GitHub, anything that can `POST` JSON | |
-| **Destinations** | Telegram, ntfy, email, webhook | Slack, Discord |
+| **Destinations** | Telegram, Discord, ntfy, email, webhook | Slack |
 | **Web** | What is going on, the history of each alert, trends, an area for CrowdSec and its health, a playground for messages, acknowledge and silence | |
 
 ## Try it
@@ -91,6 +91,28 @@ reads it.
 Alertfold asks Telegram for what people write to the bot, so it can run where
 nobody can reach it. If it has a public address, `webhook_url` has Telegram send
 it there instead. See [Hardening](#hardening).
+
+### Discord
+
+In the settings of a channel, in Integrations → Webhooks, create one and copy its
+address. Whoever has it can write in the channel, so it is a secret:
+
+```toml
+[[destinations]]
+name = "discord"
+[destinations.discord]
+webhook_url = { env = "ALERTFOLD_DISCORD_WEBHOOK" }
+sound_from = "critical"               # the rest arrives without a sound
+threads.security = 1234567890123456789   # a thread for some natures
+```
+
+- **Sorted by category:** in a forum, each one has a post, and Alertfold creates them.
+  In a text channel a webhook cannot create threads: create them, and write their
+  numbers in `threads`. With the developer mode of Discord on, "Copy Thread ID" is in
+  the menu of a thread.
+- There are no buttons, because only a bot can have them. The link to the page of the
+  alert, where it can be silenced, is in each message if `[web]` has its `url`.
+- No alert can mention anybody, whatever it says.
 
 ### ntfy
 

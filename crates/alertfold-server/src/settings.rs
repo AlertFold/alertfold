@@ -85,6 +85,7 @@ pub struct Destination<S = Secret> {
     pub webhook: Option<WebhookConfig<S>>,
     pub email: Option<EmailConfig<S>>,
     pub ntfy: Option<NtfyConfig<S>>,
+    pub discord: Option<DiscordConfig<S>>,
     /// Without it, each alert has a message of its own.
     pub grouping: Option<GroupingConfig>,
 }
@@ -149,6 +150,19 @@ pub struct NtfyConfig<S = Secret> {
     /// for each change.
     #[serde(default = "yes")]
     pub updates: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscordConfig<S = Secret> {
+    /// Whoever has it can write in the channel.
+    pub webhook_url: S,
+    /// Threads that already exist, by nature. In a forum they are created.
+    #[serde(default)]
+    pub threads: BTreeMap<Nature, u64>,
+    /// Anything less severe arrives without a sound.
+    #[serde(default = "default_sound_from")]
+    pub sound_from: Severity,
 }
 
 /// Exactly one of `smtp` or `resend` has to be set.
@@ -450,11 +464,12 @@ impl<S> Settings<S> {
                 destination.webhook.is_some(),
                 destination.email.is_some(),
                 destination.ntfy.is_some(),
+                destination.discord.is_some(),
             ];
             if channels.into_iter().filter(|there| *there).count() != 1 {
                 return Err(format!(
-                    "destination {:?} needs exactly one of `telegram`, `ntfy`, `email` or \
-                     `webhook`",
+                    "destination {:?} needs exactly one of `telegram`, `discord`, `ntfy`, \
+                     `email` or `webhook`",
                     destination.name
                 ));
             }
@@ -563,10 +578,19 @@ impl<S> Settings<S> {
                 }),
                 None => None,
             };
+            let discord = match destination.discord {
+                Some(discord) => Some(DiscordConfig {
+                    webhook_url: read(discord.webhook_url)?,
+                    threads: discord.threads,
+                    sound_from: discord.sound_from,
+                }),
+                None => None,
+            };
             destinations.push(Destination {
                 name: destination.name,
                 email,
                 ntfy,
+                discord,
                 telegram,
                 webhook,
                 grouping: destination.grouping,
