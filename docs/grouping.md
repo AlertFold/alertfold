@@ -53,6 +53,8 @@ window_seconds = 43200
 
 - The message is also sent again when an alert becomes more severe or its silence
   expires.
+- If every alert in the group is resolved, the next one that joins is a new problem. The
+  message is sent again, whatever its severity and `tell_from`.
 - Buttons apply to every open alert in the group.
 - Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to

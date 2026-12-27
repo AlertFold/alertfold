@@ -249,8 +249,12 @@ fn news(group: &PendingGroup, rules: &Rules) -> Option<Severity> {
     if first || group.again > 0 {
         return open.map(severity).max();
     }
+    // Nothing that the message told is still going on, so what comes now is not one
+    // more of the same.
+    let mut told = group.members.iter().filter(|member| member.told.is_some());
+    let over = told.all(|member| member.incident.status == Status::Resolved);
     open.filter(|member| match member.told {
-        None => rules.tell_from.includes(member.incident.severity),
+        None => over || rules.tell_from.includes(member.incident.severity),
         Some((_, before)) => member.incident.severity > before,
     })
     .map(severity)
@@ -713,5 +717,50 @@ mod tests {
         while worker.step().await.unwrap().is_none() {}
         assert_eq!(fake.log.lock().unwrap()[1..], ["edit m1 2 open"]);
         assert_eq!(worker.store.health("ops").await.unwrap().waiting, 0);
+    }
+
+    #[tokio::test]
+    async fn a_new_problem_after_all_resolved_is_noticed() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = grouping(&fake, "");
+        report(&worker, other("a", Severity::Warning)).await;
+        report(&worker, Event::resolved("a")).await;
+        report(&worker, other("b", Severity::Warning)).await;
+        report(&worker, other("c", Severity::Warning)).await;
+        assert_eq!(
+            *fake.log.lock().unwrap(),
+            [
+                "send open warning",
+                "edit m1 resolved warning",
+                "send 1 open, 1 resolved, news warning",
+                "delete m1",
+                "edit m3 2 open, 1 resolved",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_problem_is_noticed_if_the_last_one_ends_at_once() {
+        let fake = Fake {
+            can_edit: true,
+            ..Fake::default()
+        };
+        let worker = grouping(&fake, "");
+        report(&worker, other("a", Severity::Warning)).await;
+        let events = [Event::resolved("a"), other("b", Severity::Warning)];
+        let events = events.map(|event| Routed {
+            event,
+            destinations: vec!["ops".into()],
+        });
+        let sent = worker.store.ingest("test", events.into(), Timestamp::now());
+        sent.await.unwrap();
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(
+            fake.log.lock().unwrap()[1..],
+            ["send 1 open, 1 resolved, news warning", "delete m1"]
+        );
     }
 }
