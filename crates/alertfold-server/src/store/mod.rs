@@ -31,6 +31,10 @@ pub enum StoreError {
     Database(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("the database is from a newer Alertfold (schema {0})")]
     Newer(i64),
+    #[error(
+        "the database is from before the first release (schema {0}): move it away to start with a new one"
+    )]
+    Older(i64),
     #[error("a database task did not finish")]
     Task,
 }

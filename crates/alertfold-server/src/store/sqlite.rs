@@ -22,9 +22,7 @@ use crate::{
 };
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SILENCES: &str = include_str!("silences.sql");
-const SHARED: &str = include_str!("shared.sql");
-const HISTORY: &str = include_str!("history.sql");
+/// The first that was released.
 const SCHEMA_VERSION: i64 = 5;
 
 pub struct Sqlite {
@@ -55,17 +53,11 @@ impl Sqlite {
             0 => {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(SCHEMA)?;
-                transaction.execute_batch(SILENCES)?;
-                transaction.execute_batch(SHARED)?;
-                transaction.execute_batch(HISTORY)?;
                 transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 transaction.commit()?;
             }
-            1 => upgrade_1(&mut connection)?,
-            2 => upgrade_2(&mut connection)?,
-            3 => upgrade_3(&mut connection)?,
-            4 => upgrade_4(&mut connection)?,
             SCHEMA_VERSION => {}
+            ..SCHEMA_VERSION => return Err(StoreError::Older(version)),
             newer => return Err(StoreError::Newer(newer)),
         }
         Ok(Self {
@@ -613,95 +605,6 @@ impl Store for Sqlite {
     }
 }
 
-/// Leaves a copy of the database next to it: an older Alertfold does not open
-/// one that was upgraded.
-fn copy(connection: &Connection, version: i64) -> Result<()> {
-    if let Some(path) = connection.path().filter(|path| !path.is_empty()) {
-        let copy = format!("{path}.v{version}");
-        if !Path::new(&copy).exists() {
-            connection.execute("VACUUM INTO ?1", [copy])?;
-        }
-    }
-    Ok(())
-}
-
-/// Adds the history. What happened before is not known.
-fn upgrade_4(connection: &mut Connection) -> Result<()> {
-    copy(connection, 4)?;
-    let transaction = connection.transaction()?;
-    transaction.execute_batch(HISTORY)?;
-    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-/// Adds the messages about several incidents.
-fn upgrade_3(connection: &mut Connection) -> Result<()> {
-    copy(connection, 3)?;
-    let transaction = connection.transaction()?;
-    transaction.execute_batch(SHARED)?;
-    transaction.execute_batch(HISTORY)?;
-    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-/// Adds what people do about an incident.
-fn upgrade_2(connection: &mut Connection) -> Result<()> {
-    copy(connection, 2)?;
-    let transaction = connection.transaction()?;
-    transaction.execute_batch("ALTER TABLE incidents ADD acknowledged_by TEXT;")?;
-    transaction.execute_batch(SILENCES)?;
-    transaction.execute_batch(SHARED)?;
-    transaction.execute_batch(HISTORY)?;
-    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-/// Rebuilds the tables of a database from before the first release, after
-/// leaving a copy of it next to it.
-fn upgrade_1(connection: &mut Connection) -> Result<()> {
-    copy(connection, 1)?;
-    let transaction = connection.transaction()?;
-    transaction.execute_batch(
-        "DROP INDEX incidents_live; DROP INDEX incidents_recent;
-         ALTER TABLE incidents RENAME TO old_incidents;
-         ALTER TABLE deliveries RENAME TO old_deliveries;
-         ALTER TABLE channel_state RENAME TO old_channel_state;
-         ALTER TABLE source_activity RENAME TO old_source_activity;",
-    )?;
-    transaction.execute_batch(SCHEMA)?;
-    transaction.execute_batch(SILENCES)?;
-    transaction.execute_batch(SHARED)?;
-    transaction.execute_batch(HISTORY)?;
-    for (table, columns) in [
-        (
-            "incidents",
-            "id, source, key, status, nature, severity, title, summary, service, labels, links,
-             count, revision, first_seen, last_seen, resolved_at",
-        ),
-        (
-            "deliveries",
-            "incident_id, destination, revision, status, severity, refs, attempts,
-             next_attempt_at, last_error",
-        ),
-        ("channel_state", "destination, key, value"),
-        ("source_activity", "source, last_event_at"),
-    ] {
-        transaction.execute_batch(&format!(
-            "INSERT INTO {table} ({columns}) SELECT {columns} FROM old_{table};"
-        ))?;
-    }
-    transaction.execute_batch(
-        "DROP TABLE old_deliveries; DROP TABLE old_incidents;
-         DROP TABLE old_channel_state; DROP TABLE old_source_activity;",
-    )?;
-    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    transaction.commit()?;
-    Ok(())
-}
-
 /// What somebody does about one incident. False if the destination does not have it
 /// open.
 fn act(
@@ -1148,7 +1051,7 @@ fn corrupt(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> rusqli
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::suite::{act, at, details, keys, pending, send, share, told};
+    use crate::store::suite::{at, details, send, share};
 
     async fn new() -> Sqlite {
         Sqlite::in_memory().unwrap()
@@ -1156,144 +1059,29 @@ mod tests {
 
     crate::store_suite!(new);
 
-    #[tokio::test]
-    async fn the_database_from_before_the_buttons_is_upgraded() {
-        let name = format!("alertfold-{}-buttons.db", std::process::id());
+    #[test]
+    fn a_database_of_another_version_is_left_alone() {
+        let name = format!("alertfold-{}-version.db", std::process::id());
         let path = std::env::temp_dir().join(name);
-        let store = Sqlite::open(&path).unwrap();
-        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
-        told(&store, 0).await.unwrap();
-        store
-            .run(|t| {
-                t.execute_batch(
-                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
-                     DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
-                     ALTER TABLE incidents DROP acknowledged_by; PRAGMA user_version = 2;",
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(store);
-
-        let store = Sqlite::open(&path).unwrap();
-        assert!(path.with_extension("db.v2").exists());
-        assert!(pending(&store, 1).await.is_none());
-        assert!(act(&store, 1, Action::Acknowledge, 1).await);
-        assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
-        drop(store);
-        for end in ["db", "db.v2", "db-wal", "db-shm"] {
-            let _ = std::fs::remove_file(path.with_extension(end));
-        }
-    }
-
-    #[tokio::test]
-    async fn the_database_from_before_the_history_is_upgraded() {
-        let name = format!("alertfold-{}-history.db", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let store = Sqlite::open(&path).unwrap();
-        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
-        store
-            .run(|t| {
-                t.execute_batch("DROP TABLE changes; PRAGMA user_version = 4;")?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(store);
-
-        let store = Sqlite::open(&path).unwrap();
-        assert!(path.with_extension("db.v4").exists());
-        assert!(store.changes(1).await.unwrap().is_empty());
-        send(&store, Event::resolved("db"), 1).await;
-        let changes = store.changes(1).await.unwrap();
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].kind, ChangeKind::Resolved);
-        drop(store);
-        for end in ["db", "db.v4", "db-wal", "db-shm"] {
-            let _ = std::fs::remove_file(path.with_extension(end));
-        }
-    }
-
-    #[tokio::test]
-    async fn an_old_database_keeps_everything() {
-        let name = format!("alertfold-{}-upgrade.db", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let copy = path.with_extension("db.v1");
-        let store = Sqlite::open(&path).unwrap();
-        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
-        let first = pending(&store, 0).await.unwrap();
-        let refs = vec!["m1".into()];
-        store.delivered("ops", &first, refs).await.unwrap();
-        store
-            .set_channel_state("ops", "chat", Some("7".into()))
-            .await
-            .unwrap();
-        store
-            .run(|t| {
-                t.execute_batch(
-                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
-                     DROP TABLE shared_messages; DROP VIEW known_incidents; DROP TABLE silences;
-                     ALTER TABLE incidents ADD unused TEXT; PRAGMA user_version = 1;",
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(store);
-
-        let store = Sqlite::open(&path).unwrap();
-        assert!(copy.exists());
-        let chat = store.channel_state("ops", "chat").await.unwrap();
-        assert_eq!(chat.as_deref(), Some("7"));
-        assert_eq!(store.last_event("test").await.unwrap(), Some(at(0)));
-        assert!(pending(&store, 1).await.is_none());
-        // It is still the same incident, with its message.
-        send(&store, Event::resolved("db"), 1).await;
-        let end = pending(&store, 1).await.unwrap();
-        assert_eq!((end.incident.id, end.refs), (1, vec!["m1".to_owned()]));
-
-        drop(store);
         drop(Sqlite::open(&path).unwrap());
-        for end in ["db", "db.v1", "db-wal", "db-shm"] {
-            let _ = std::fs::remove_file(path.with_extension(end));
+        let version = |set: Option<i64>| -> i64 {
+            let connection = Connection::open(&path).unwrap();
+            if let Some(version) = set {
+                let set = connection.pragma_update(None, "user_version", version);
+                set.unwrap();
+            }
+            let read = connection.query_row("PRAGMA user_version", [], |row| row.get(0));
+            read.unwrap()
+        };
+        assert_eq!(version(None), SCHEMA_VERSION);
+        drop(Sqlite::open(&path).unwrap());
+        for (other, why) in [(4, "before the first release"), (6, "newer")] {
+            version(Some(other));
+            let error = Sqlite::open(&path).err().unwrap().to_string();
+            assert!(error.contains(why), "{error}");
+            assert_eq!(version(None), other);
         }
-    }
-
-    #[tokio::test]
-    async fn the_database_from_before_the_groups_is_upgraded() {
-        let name = format!("alertfold-{}-groups.db", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let store = Sqlite::open(&path).unwrap();
-        send(&store, Event::Firing(details("db", Severity::Warning)), 0).await;
-        told(&store, 0).await.unwrap();
-        store
-            .run(|t| {
-                t.execute_batch(
-                    "DROP TABLE changes; DROP INDEX deliveries_shared; ALTER TABLE deliveries DROP shared_id;
-                     DROP TABLE shared_messages; PRAGMA user_version = 3;",
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        drop(store);
-
-        let store = Sqlite::open(&path).unwrap();
-        assert!(path.with_extension("db.v3").exists());
-        // What has a message keeps it, and only what is new shares one.
-        send(
-            &store,
-            Event::Firing(details("app-1", Severity::Warning)),
-            1,
-        )
-        .await;
-        send(&store, Event::resolved("db"), 1).await;
-        share(&store, "", 1).await;
-        assert_eq!(told(&store, 1).await.unwrap().refs, ["m1"]);
-        assert_eq!(keys(&store, 1).await, ["app-1 is down"]);
-        drop(store);
-        for end in ["db", "db.v3", "db-wal", "db-shm"] {
+        for end in ["db", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));
         }
     }
