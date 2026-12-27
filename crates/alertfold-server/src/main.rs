@@ -106,7 +106,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         );
     }
     let (stop, stopped) = watch::channel(false);
-    let (app, mut tasks) = App::start(config.access, config.settings, store, &stopped)?;
+    let (app, mut tasks) = App::start(config.access, config.settings, store, &stopped).await?;
     info!("listening on {}", listener.local_addr()?);
 
     axum::serve(listener, http::router(app))

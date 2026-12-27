@@ -150,6 +150,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         Arc::new(Sqlite::in_memory().unwrap()),
         &stopped,
     )
+    .await
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -710,8 +711,9 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
     .unwrap();
     let (_stop, stopped) = watch::channel(false);
     let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
-    let (app, _tasks) =
-        App::start(config.access, config.settings, store.clone(), &stopped).unwrap();
+    let (app, _tasks) = App::start(config.access, config.settings, store.clone(), &stopped)
+        .await
+        .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
@@ -809,4 +811,36 @@ async fn a_storm_is_one_message() {
     assert_eq!(last, "🔴 <b>Outages: 21 open</b>");
     // Whoever is not a person gets them all.
     calls(&running.webhook, 22).await;
+}
+
+#[tokio::test]
+async fn only_a_valid_start_forgets_a_removed_destination() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    store
+        .set_channel_state("ops", "chat", Some("old".into()))
+        .await
+        .unwrap();
+    let config = || {
+        Config::parse("[web]\nno_password = true")
+            .unwrap()
+            .read_secrets()
+            .unwrap()
+    };
+    let mut invalid = config();
+    invalid.settings.retention_days = 0;
+    let (_stop, stopped) = watch::channel(false);
+    assert!(
+        App::start(invalid.access, invalid.settings, store.clone(), &stopped)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.channel_state("ops", "chat").await.unwrap().as_deref(),
+        Some("old")
+    );
+    let valid = config();
+    let (_app, _tasks) = App::start(valid.access, valid.settings, store.clone(), &stopped)
+        .await
+        .unwrap();
+    assert!(store.channel_state("ops", "chat").await.unwrap().is_none());
 }

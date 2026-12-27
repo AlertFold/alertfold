@@ -175,7 +175,7 @@ mod tests {
     };
 
     /// With these jobs, and what stops it.
-    fn start(store: &Arc<dyn Store>, jobs: &[&str]) -> (Arc<App>, watch::Sender<bool>) {
+    async fn start(store: &Arc<dyn Store>, jobs: &[&str]) -> (Arc<App>, watch::Sender<bool>) {
         let jobs: String = jobs
             .iter()
             .map(|name| format!("[[sources.jobs]]\nname = \"{name}\"\nmax_silence = \"26h\"\n"))
@@ -187,7 +187,7 @@ mod tests {
         ));
         let config = config.unwrap().read_secrets().unwrap();
         let (stop, stopped) = watch::channel(false);
-        let app = App::start(config.access, config.settings, store.clone(), &stopped);
+        let app = App::start(config.access, config.settings, store.clone(), &stopped).await;
         (app.unwrap().0, stop)
     }
 
@@ -216,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_is_missed_once_until_it_reports() {
-        let (app, _stop) = start(&store(), &["backup-db-1"]);
+        let (app, _stop) = start(&store(), &["backup-db-1"]).await;
         report(&app, Event::resolved("backup-db-1")).await;
         check(&app, 25).await;
         assert!(all(&app).await.is_empty());
@@ -242,12 +242,12 @@ mod tests {
     #[tokio::test]
     async fn one_that_never_reports_is_missed_too() {
         let store = store();
-        let (app, _stop) = start(&store, &["backup-db-1"]);
+        let (app, _stop) = start(&store, &["backup-db-1"]).await;
         check(&app, 0).await;
         check(&app, 25).await;
         assert!(all(&app).await.is_empty());
         // Starting again does not give it more time.
-        let (app, _stop) = start(&store, &["backup-db-1"]);
+        let (app, _stop) = start(&store, &["backup-db-1"]).await;
         check(&app, 27).await;
         assert!(all(&app).await[0].summary.starts_with("It has never"));
         let source = &app.settings.sources[0];
@@ -256,7 +256,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_that_fails_and_then_stops_is_the_same_alert() {
-        let (app, _stop) = start(&store(), &["backup-db-1", "report"]);
+        let (app, _stop) = start(&store(), &["backup-db-1", "report"]).await;
         let source = &app.settings.sources[0];
         let failed = crate::sources::parse(source, None, b"job=backup-db-1&status=1");
         report(&app, failed.unwrap().remove(0)).await;
@@ -271,11 +271,11 @@ mod tests {
     #[tokio::test]
     async fn the_alert_of_a_job_that_is_gone_is_closed() {
         let store = store();
-        let (app, _stop) = start(&store, &["backup-db-1", "report"]);
+        let (app, _stop) = start(&store, &["backup-db-1", "report"]).await;
         for hours in [0, 27] {
             check(&app, hours).await;
         }
-        let (app, _stop) = start(&store, &["report"]);
+        let (app, _stop) = start(&store, &["report"]).await;
         forget(&app).await.unwrap();
         let open = app.store.incidents(true, Filter::default(), 10).await;
         let open = open.unwrap();

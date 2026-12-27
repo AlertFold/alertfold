@@ -94,6 +94,25 @@ impl Sqlite {
 
 #[async_trait]
 impl Store for Sqlite {
+    async fn retain_destinations(&self, names: Vec<String>) -> Result<u64> {
+        let names = to_json(&names)?;
+        self.run(move |t| {
+            let removed = t.execute(
+                "DELETE FROM deliveries WHERE destination NOT IN (SELECT value FROM json_each(?1))",
+                params![names],
+            )?;
+            t.execute(
+                "DELETE FROM shared_messages WHERE destination NOT IN (SELECT value FROM json_each(?1))",
+                params![names],
+            )?;
+            t.execute(
+                "DELETE FROM channel_state WHERE destination NOT IN (SELECT value FROM json_each(?1))",
+                params![names],
+            )?;
+            Ok(removed as u64)
+        }).await
+    }
+
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
         let source = source.to_owned();
         self.run(move |t| {
