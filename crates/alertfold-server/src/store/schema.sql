@@ -1,3 +1,6 @@
+-- The first schema that was released, 5. It never changes: what comes after goes in
+-- `migrations.rs`.
+
 CREATE TABLE incidents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source TEXT NOT NULL,

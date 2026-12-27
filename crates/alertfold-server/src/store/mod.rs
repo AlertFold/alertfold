@@ -1,11 +1,12 @@
 //! Everything that is kept. [`Store`] is what the rest of Alertfold asks for, and
 //! [`sqlite`] is the only module that knows about SQL.
 
+mod migrations;
 pub mod sqlite;
 #[cfg(any(test, feature = "testing"))]
 pub mod suite;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use alertfold_sdk::{Event, Nature, Severity};
 use async_trait::async_trait;
@@ -35,6 +36,14 @@ pub enum StoreError {
         "the database is from before the first release (schema {0}): move it away to start with a new one"
     )]
     Older(i64),
+    #[error("cannot update the database to schema {0}, so it stays as it was: {1}")]
+    Migration(i64, #[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("cannot copy the database to {} before updating it: {error}", to.display())]
+    Copy {
+        to: PathBuf,
+        #[source]
+        error: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("a database task did not finish")]
     Task,
 }
