@@ -1,6 +1,7 @@
 //! One module per tool, each turning that tool's payload into events.
 
 mod alertmanager;
+mod beszel;
 mod crowdsec;
 mod diun;
 mod fail2ban;
@@ -36,6 +37,7 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
         SourceKind::Trivy => trivy::parse(body, source.nature)?,
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
+        SourceKind::Beszel => beszel::parse(body, source.nature)?,
     };
     for event in &events {
         event
