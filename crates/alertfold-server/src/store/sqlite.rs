@@ -306,6 +306,14 @@ impl Store for Sqlite {
     ) -> Result<()> {
         let destination = destination.to_owned();
         self.run(move |t| {
+            // Cleanup may have deleted it while the message was on its way. It comes
+            // back only for its end: with these times, nothing else joins it.
+            t.execute(
+                "INSERT INTO shared_messages
+                     (id, destination, nature, key, created_at, joined_at, not_before, again)
+                 VALUES (?1, ?2, ?3, '', 0, 0, 0, ?4) ON CONFLICT DO NOTHING",
+                params![group.id, destination, group.nature.as_str(), group.again],
+            )?;
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }

@@ -637,8 +637,16 @@ pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl A
         .group_delivered("ops", group, vec!["m1".into()], at(now + 4))
         .await
         .unwrap();
+    // A new alert does not join a message that only waits for its end.
+    send(
+        &store,
+        Event::Firing(details("app-1", Severity::Warning)),
+        now + 4,
+    )
+    .await;
     let end = next_group(&store, now + 4).await.unwrap();
     assert_eq!(end.refs, ["m1"]);
+    assert_eq!(end.members.len(), 1);
     assert_eq!(end.members[0].incident.status, Status::Resolved);
 }
 
