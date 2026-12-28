@@ -1100,6 +1100,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_warning_that_becomes_critical_is_tried_again() {
+        let fake = Fake::default();
+        let worker = grouping(&fake, "");
+        let broken = ChannelError::Failed("offline".into());
+        fake.errors.lock().unwrap().push(broken);
+        report(&worker, other("a", Severity::Warning)).await;
+        assert!(fake.log.lock().unwrap().is_empty());
+        report(&worker, other("a", Severity::Critical)).await;
+        assert_eq!(*fake.log.lock().unwrap(), ["send open critical"]);
+    }
+
+    #[tokio::test]
     async fn many_critical_alerts_try_a_failed_group_once() {
         let fake = Fake::default();
         let worker = grouping(&fake, "");

@@ -77,7 +77,7 @@ preset = "loud"          # still grouped by server
 | `window_seconds` | `120` | Maximum time since the last alert for a new one to join the group |
 | `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
 | `max_alerts` | `50` | Maximum number of alerts in a group |
-| `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Alerts at or above `tell_from` are sent immediately |
+| `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Open alerts at or above `tell_from` are sent immediately |
 | `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email, for Gotify and for ntfy with `updates = false`. Button presses are applied immediately |
 | `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
@@ -138,8 +138,9 @@ alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own 
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
   receive fewer.
 - Alerts that couldn't be delivered, for example during a network outage, are grouped
-  when delivery resumes. If an alert at or above `tell_from` joins them, Alertfold tries
-  again at once. If that fails too, later alerts wait for the next retry.
+  when delivery resumes. If an alert at or above `tell_from` joins them, or one of
+  them becomes more severe and is now at or above it, Alertfold tries again at once. If
+  that fails too, later alerts wait for the next retry.
 - Webhook destinations don't support grouping and receive each alert separately.
 
 ## Alerts that keep coming back
