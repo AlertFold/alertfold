@@ -69,7 +69,7 @@ impl Alert {
         // What was attacked: the website, or else the kind of service.
         let service = site.clone().or_else(|| self.seen("service"));
         let source = self.source.unwrap_or_default();
-        let value = source.value.unwrap_or_default();
+        let value = source.value.unwrap_or_default().trim().to_owned();
         let decisions = self.decisions.unwrap_or_default();
         // A list that is imported is one alert with all its addresses.
         let targets: BTreeSet<_> = decisions.iter().map(|d| d.value.as_str()).collect();
@@ -117,7 +117,16 @@ impl Alert {
         if !from.is_empty() {
             lines.push(format!("From: {}", from.join(", ")));
         }
-        let context = context(self.meta.unwrap_or_default());
+        let meta = self.meta.unwrap_or_default();
+        // As `docs/sources.md` says to call it.
+        let servers = meta
+            .iter()
+            .filter(|meta| meta.key.as_deref() == Some("server"));
+        let servers: Vec<_> = servers
+            .filter_map(|meta| meta.value.as_deref())
+            .flat_map(texts)
+            .collect();
+        let context = context(meta);
         lines.extend(
             context
                 .iter()
@@ -134,15 +143,11 @@ impl Alert {
         let address = source
             .scope
             .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
-            && value.trim().parse::<IpAddr>().is_ok();
+            && value.parse::<IpAddr>().is_ok();
         let mut details =
             Details::new(key, nature, severity, format!("{who} {was} {done}: {rule}"))
                 .summary(lines.join("\n"));
         for (name, value) in context {
-            // As `docs/sources.md` says to call it.
-            if name == "server" && address {
-                details = details.about(SubjectKind::Server, &value);
-            }
             details = details.label(name, value);
         }
         // The page reads these, so they are not of the context.
@@ -157,6 +162,9 @@ impl Alert {
             details = details.about(SubjectKind::Site, site);
         }
         if address {
+            for server in servers {
+                details = details.about(SubjectKind::Server, server);
+            }
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
                 .about(SubjectKind::Address, &value)
@@ -284,15 +292,14 @@ pub fn rule(scenario: &str) -> &str {
 }
 
 /// Each value is a list of texts, written as JSON inside a text.
+fn texts(value: &str) -> Vec<String> {
+    serde_json::from_str(value).unwrap_or_else(|_| vec![value.to_owned()])
+}
+
 fn context(meta: Vec<Meta>) -> BTreeMap<String, String> {
     meta.into_iter()
         .filter_map(|meta| Some((meta.key?, meta.value?)))
-        .map(
-            |(name, value)| match serde_json::from_str::<Vec<String>>(&value) {
-                Ok(values) => (name, values.join(", ")),
-                Err(_) => (name, value),
-            },
-        )
+        .map(|(name, value)| (name, texts(&value).join(", ")))
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .collect()
 }
@@ -414,6 +421,17 @@ mod tests {
                 (title, severity)
             );
         }
+    }
+
+    #[test]
+    fn it_is_about_each_server() {
+        let source = json!({"scope": "Ip", "value": " 198.51.100.23 "});
+        let details = with(json!({"source": source}));
+        let about: Vec<_> = details.about.iter().map(|one| &*one.value).collect();
+        assert_eq!(about, ["app-1", "app-2", "198.51.100.23"]);
+        assert_eq!(details.labels["server"], "app-1, app-2");
+        assert_eq!(details.labels["ip"], "198.51.100.23");
+        assert!(details.links[0].url.ends_with("/198.51.100.23"));
     }
 
     #[test]

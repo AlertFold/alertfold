@@ -29,22 +29,22 @@ struct Report {
     artifact_name: String,
     /// Not there if somebody only says that an image is gone.
     #[serde(default)]
-    artifact_type: String,
+    artifact_type: Option<String>,
     #[serde(default)]
-    metadata: Metadata,
+    metadata: Option<Metadata>,
     /// Not there when nothing was found.
     #[serde(default)]
     results: Option<Vec<Found>>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Metadata {
     #[serde(default)]
-    image_config: ImageConfig,
+    image_config: Option<ImageConfig>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 struct ImageConfig {
     #[serde(default)]
     config: Option<Built>,
@@ -114,10 +114,13 @@ impl Level {
 impl Report {
     /// The image, and where its code is, if whoever built it says so.
     fn about(&self) -> Vec<Subject> {
-        if !matches!(&*self.artifact_type, "" | "container_image") {
+        let kind = self.artifact_type.as_deref().unwrap_or_default();
+        if !matches!(kind, "" | "container_image") {
             return Vec::new();
         }
-        let built = self.metadata.image_config.config.as_ref();
+        let metadata = self.metadata.as_ref();
+        let image = metadata.and_then(|metadata| metadata.image_config.as_ref());
+        let built = image.and_then(|image| image.config.as_ref());
         let labels = built.and_then(|built| built.labels.as_ref());
         let code = labels.and_then(|labels| labels.get("org.opencontainers.image.source"));
         let image = (SubjectKind::Image, &self.artifact_name);
@@ -331,6 +334,26 @@ mod tests {
             panic!("{event:?}")
         };
         details
+    }
+
+    #[test]
+    fn what_is_null_is_as_if_it_was_not_there() {
+        for changes in [
+            json!({"ArtifactType": null, "Metadata": null}),
+            json!({"Metadata": {"ImageConfig": null}}),
+            json!({"Metadata": {"ImageConfig": {"config": null}}}),
+        ] {
+            let mut body = report("acme/shop:2.4.1", &[("CVE-1", "HIGH", "2")]);
+            for (name, value) in changes.as_object().unwrap() {
+                body[name] = value.clone();
+            }
+            let events = parse(body.to_string().as_bytes(), None).unwrap();
+            let about = events.iter().find_map(|event| match event {
+                Event::Firing(details) => Some(&details.about),
+                _ => None,
+            });
+            assert_eq!(about.unwrap()[0].kind, SubjectKind::Image, "{changes}");
+        }
     }
 
     #[test]

@@ -99,9 +99,11 @@ impl Store for Sqlite {
     }
 
     async fn rename(&self, known: Known) -> Result<()> {
-        if known.is_empty() {
+        let others = known.others();
+        if others.is_empty() {
             return Ok(());
         }
+        let others = to_json(&others)?;
         self.run(move |t| {
             let mut all = BTreeMap::<i64, Vec<Subject>>::new();
             // Only what may change, with all the rest that it is about, which counts for
@@ -111,7 +113,7 @@ impl Store for Sqlite {
                      SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
                          AND value IN (SELECT value FROM json_each(?1)))",
             )?;
-            let mut rows = rows.query(params![to_json(&known.others())?])?;
+            let mut rows = rows.query(params![others])?;
             while let Some(row) = rows.next()? {
                 let kind = required(row, "kind", parse)?;
                 let value = row.get("value")?;
@@ -1480,6 +1482,8 @@ fn told(
 }
 
 fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
+    let mut about: Vec<Subject> = json(row, "about")?;
+    about.sort();
     Ok(Incident {
         id: row.get("id")?,
         source: row.get("source")?,
@@ -1491,7 +1495,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         service: row.get("service")?,
         labels: json(row, "labels")?,
         links: json(row, "links")?,
-        about: json(row, "about")?,
+        about,
         count: row.get("count")?,
         episode: row.get("episode")?,
         recurring_since: match row.get("recurring_since")? {

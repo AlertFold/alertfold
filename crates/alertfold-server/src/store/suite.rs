@@ -1017,6 +1017,7 @@ pub async fn what_others_say_of_the_same_thing_is_found<S: Store>(new: impl Asyn
     let same = store.related(scan.id).await.unwrap().same;
     let shared: Vec<_> = same.some[0].shared.iter().map(|one| &*one.value).collect();
     assert_eq!(shared, ["nginx", "CVE-1", "CVE-2"]);
+    assert_eq!(scan.about, same.some[0].shared);
 }
 
 pub async fn what_happens_near_is_found_only_if_it_was_then<S: Store>(new: impl AsyncFn() -> S) {

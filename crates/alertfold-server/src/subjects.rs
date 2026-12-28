@@ -65,11 +65,6 @@ impl Known {
         event
     }
 
-    /// Whether there is nothing in the configuration.
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
-    }
-
     /// Each host that goes by the name of a server that is another.
     pub fn others(&self) -> Vec<&str> {
         let all = self.names.iter().chain(&self.sites);
@@ -202,7 +197,14 @@ fn repository(text: &str) -> Option<String> {
             };
             format!("{}/{path}", site.strip_suffix(port).unwrap_or(site))
         }
-        (None, Some(rest)) => rest.replacen(':', "/", 1),
+        (None, Some(rest)) => {
+            let (site, path) = rest.split_once(':').or_else(|| rest.split_once('/'))?;
+            let path = path.trim_matches('/');
+            if path.is_empty() {
+                return None;
+            }
+            format!("{site}/{path}")
+        }
         (None, None) => text.to_owned(),
     };
     let name = match name.strip_prefix("github.com/") {
@@ -350,6 +352,7 @@ mod tests {
         for text in [
             "ssh://git@github.com/acme/shop.git",
             "ssh://git@github.com:22/acme/shop.git",
+            "git@github.com:/acme/shop.git",
             "https://github.com:443/acme/shop/",
             "https://user:token@github.com/acme/shop",
             "https://github.com/acme/shop.git?ref=main",
@@ -366,6 +369,11 @@ mod tests {
                 "ssh://git@git.example.com:2222/acme/shop.git",
                 "repository git.example.com:2222/acme/shop",
             ),
+            (
+                "git@git.example.com:/acme/shop.git",
+                "repository git.example.com/acme/shop",
+            ),
+            ("git@github.com:", ""),
             ("https://github.com", ""),
             ("https://git.example.com/", ""),
         ] {
