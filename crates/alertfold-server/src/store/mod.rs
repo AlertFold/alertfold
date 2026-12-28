@@ -218,9 +218,17 @@ pub trait Store: Send + Sync {
     /// as if it was new.
     async fn wake(&self, now: Timestamp) -> Result<usize>;
 
-    /// The same with one that is open, and tells it as if it was new, unless somebody is
-    /// on it or silenced it.
-    async fn ingest_again(&self, source: &str, event: Routed, now: Timestamp) -> Result<()>;
+    /// The same with only one, that takes the place of others: who was told of them has
+    /// the same message for this one. With `again`, it is told as if it was new if it is
+    /// open, unless somebody is on it or silenced it.
+    async fn ingest_instead(
+        &self,
+        source: &str,
+        event: Routed,
+        of: Vec<i64>,
+        again: bool,
+        now: Timestamp,
+    ) -> Result<()>;
 
     /// Only these destinations hear any more of an incident. The others keep the messages
     /// that they have, as they are.

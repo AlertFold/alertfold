@@ -49,6 +49,7 @@ macro_rules! store_suite {
             what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
             what_is_told_again_on_its_way_is_a_new_message,
             who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way,
+            what_takes_the_place_of_another_has_its_message,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -792,7 +793,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
     let edit = pending(&store, 1).await.unwrap();
     assert!(edit.told.is_some());
     store
-        .ingest_again("test", again("three"), at(2))
+        .ingest_instead("test", again("three"), vec![], true, at(2))
         .await
         .unwrap();
     store
@@ -808,7 +809,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
     assert!(act(&store, new.incident.id, Action::Acknowledge, 4).await);
     told(&store, 4).await;
     store
-        .ingest_again("test", again("five"), at(5))
+        .ingest_instead("test", again("five"), vec![], true, at(5))
         .await
         .unwrap();
     assert!(told(&store, 5).await.unwrap().told.is_some());
@@ -846,6 +847,42 @@ pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<
     assert_eq!((again.told, again.incident.title.as_str()), (None, "three"));
     send(&store, event("four"), 3).await;
     assert!(told(&store, 3).await.unwrap().told.is_some());
+}
+
+pub async fn what_takes_the_place_of_another_has_its_message<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("old", Severity::Warning)), 0).await;
+    let old = pending(&store, 0).await.unwrap();
+    store
+        .delivered("ops", &old, vec!["m1".into()])
+        .await
+        .unwrap();
+    // A change of the old one is on its way.
+    let mut changed = details("old", Severity::Warning);
+    changed.title = "changed".into();
+    send(&store, Event::Firing(changed), 1).await;
+    let late = pending(&store, 1).await.unwrap();
+    let event = Routed {
+        event: Event::Firing(details("new", Severity::Warning)),
+        hosts: Default::default(),
+        destinations: vec!["ops".into()],
+    };
+    let of = vec![old.incident.id];
+    store
+        .ingest_instead("test", event, of, false, at(2))
+        .await
+        .unwrap();
+    store
+        .delivered("ops", &late, vec!["m1".into()])
+        .await
+        .unwrap();
+    let new = told(&store, 2).await.unwrap();
+    assert_ne!(new.incident.id, old.incident.id);
+    assert_eq!(new.told, Some((Status::Open, Severity::Warning)));
+    assert_eq!(new.refs, ["m1"]);
+    // Nothing else is told of the old one, not even its end.
+    send(&store, Event::resolved("old"), 3).await;
+    assert!(pending(&store, 3).await.is_none());
 }
 
 pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl AsyncFn() -> S) {

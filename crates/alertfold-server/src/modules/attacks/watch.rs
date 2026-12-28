@@ -50,7 +50,7 @@ const TOLD: &str = "told_addresses";
 const TOLD_AT: &str = "told_at";
 const SOURCES: &str = "sources";
 const OF_DAY: &str = "day";
-/// How many a day had.
+/// How many a day had, blocked or not.
 const ATTACKS: &str = "attacks";
 
 /// Whether somebody attacked, and it was not only a test nor a list that was imported.
@@ -97,6 +97,23 @@ impl Audience {
         let hits = hits.iter().map(|(_, hit)| hit);
         hits.filter(|hit| self.sources.contains(&hit.source))
             .collect()
+    }
+
+    /// Whether it hears of all that this was about, and of more: it is the same for it,
+    /// since the configuration changed.
+    fn continues(&self, app: &App, other: &Incident) -> bool {
+        let Some(sources) = other.labels.get(SOURCES) else {
+            return false;
+        };
+        let its: Vec<_> = app.settings.sources.iter().map(|one| &one.name).collect();
+        // One that is not in the configuration any more does not matter.
+        let mut left = sources
+            .split('/')
+            .filter(|one| its.iter().any(|name| name == one));
+        let first = left.next();
+        *sources != self.id()
+            && first.is_some_and(|one| self.sources.contains(one))
+            && left.all(|one| self.sources.contains(one))
     }
 
     fn names(&self) -> Vec<String> {
@@ -255,6 +272,7 @@ impl Watch {
             ..Filter::default()
         };
         let mut open = app.store.incidents(true, of_attacks, u32::MAX).await?;
+        let before = open.clone();
         let mut audiences = app.audiences(Severity::Warning);
         if audiences.is_empty() {
             // It is in the page, even if nobody else hears of it.
@@ -284,7 +302,12 @@ impl Watch {
             for (kind, hits) in kinds {
                 let open = its.iter().find(|(of, _)| of == kind);
                 let open = open.map(|(_, surge)| surge);
-                self.surge(app, audience, kind, (&hits, first), open, now)
+                let same = before.iter().filter(|surge| {
+                    surge.labels.get("attack").map(String::as_str) == Some(kind)
+                        && audience.continues(app, surge)
+                });
+                let same = same.collect();
+                self.surge(app, audience, kind, (&hits, first), (open, same), now)
                     .await?;
             }
         }
@@ -312,7 +335,8 @@ impl Watch {
         kind: &str,
         // Of this type, and when the first one was of any.
         (hits, first): (&[&Hit], Timestamp),
-        open: Option<&Incident>,
+        // The one that there is, and those of before that it takes the place of.
+        (open, same): (Option<&Incident>, Vec<&Incident>),
         now: Timestamp,
     ) -> Result<(), StoreError> {
         // What goes on is not what is usual, unless it goes on for days.
@@ -324,15 +348,21 @@ impl Watch {
             Some(usual) => LEAST.max((usual * TIMES_USUAL).ceil() as usize),
         };
         let there_are = most(hits, now, now);
+        let last_told = same.iter().find_map(|surge| told_of(surge));
+        let same: Vec<_> = same.iter().map(|surge| surge.id).collect();
         let key = format!("surge/{}/{kind}", audience.id());
         let Some(surge) = open else {
             if there_are >= least {
                 info!(kind, addresses = there_are, ?usual, "many more attacks");
                 let since = now - WINDOW;
-                let details = surge_of(kind, hits, since, there_are, (there_are, now), usual);
+                let told = last_told.unwrap_or((there_are, now));
+                let details = surge_of(kind, hits, since, there_are, told, usual);
                 let event = Event::Firing(audience.says(Details { key, ..details }));
-                let events = vec![routed(event, audience.names())];
-                app.store.ingest(SOURCE, events, now).await?;
+                let event = routed(event, audience.names());
+                let store = &app.store;
+                store
+                    .ingest_instead(SOURCE, event, same, false, now)
+                    .await?;
                 app.ring();
             }
             return Ok(());
@@ -345,9 +375,7 @@ impl Watch {
             return Ok(());
         }
         let label = |name: &str| surge.labels.get(name)?.parse::<usize>().ok();
-        let told = label(TOLD).unwrap_or(there_are);
-        let told_at = surge.labels.get(TOLD_AT).and_then(|at| at.parse().ok());
-        let told_at: Timestamp = told_at.unwrap_or(surge.first_seen);
+        let (told, told_at) = told_of(surge).unwrap_or((there_are, surge.first_seen));
         let peak = label("addresses").unwrap_or(0).max(there_are);
         // While it grows it would double again and again.
         let doubled = there_are >= told * 2 && now - told_at >= WINDOW;
@@ -369,10 +397,11 @@ impl Watch {
         let event = routed(Event::Firing(details), audience.names());
         if doubled {
             info!(kind, addresses = there_are, "twice as many attacks");
-            app.store.ingest_again(SOURCE, event, now).await?;
-        } else {
-            app.store.ingest(SOURCE, vec![event], now).await?;
         }
+        let store = &app.store;
+        store
+            .ingest_instead(SOURCE, event, same, doubled, now)
+            .await?;
         app.ring();
         Ok(())
     }
@@ -398,30 +427,61 @@ impl Watch {
         }
         let since = now - HISTORY - DAY - DAY;
         let known = app.store.since(vec![SOURCE.to_owned()], since).await?;
-        let mut events = Vec::new();
+        let mut changed = false;
         for audience in app.audiences(Severity::Info) {
             let id = audience.id();
             let mut days: BTreeMap<Date, Vec<&Hit>> = BTreeMap::new();
             for hit in audience.hits(&self.hits) {
-                if hit.outcome != Outcome::Allowed {
-                    days.entry(day_of_time(hit.at)).or_default().push(hit);
+                days.entry(day_of_time(hit.at)).or_default().push(hit);
+            }
+            let known: Vec<_> = known
+                .iter()
+                .filter(|one| one.status == Status::Notice)
+                .filter_map(|one| Some((one.labels.get(OF_DAY)?.parse::<Date>().ok()?, one)))
+                .collect();
+            // Also those of which nothing is left.
+            for (day, one) in &known {
+                if one.labels.get(SOURCES) == Some(&id) {
+                    days.entry(*day).or_default();
                 }
             }
-            for (day, hits) in days {
+            for (day, all) in days {
+                let of_day = || {
+                    known
+                        .iter()
+                        .filter(|(of, _)| *of == day)
+                        .map(|(_, one)| *one)
+                };
+                let before = of_day().find(|one| one.labels.get(SOURCES) == Some(&id));
+                let had = before.and_then(|one| one.labels.get(ATTACKS)?.parse::<usize>().ok());
+                // Some may have been cleaned up since. One that was not blocked after all
+                // is still there.
+                let kept = before.filter(|_| day < today && had.is_some_and(|had| had > all.len()));
+                let hits = all.iter().copied();
+                let hits: Vec<_> = hits.filter(|hit| hit.outcome != Outcome::Allowed).collect();
+                let nothing = hits.is_empty() && kept.is_none();
+                if nothing && before.is_none() {
+                    continue;
+                }
                 // A message that can change is there since the first attack of the day.
                 let hears = |one: &&Listens| {
                     let owed = day < current && self.told.get(&one.name).is_some_and(|&t| t <= day);
-                    one.how == Attacks::Daily && (owed || one.can_edit && day == today)
+                    let now = one.can_edit && day == today;
+                    // Only who has it needs to know that there were none after all.
+                    one.how == Attacks::Daily && (owed || now) && (one.can_edit || !nothing)
                 };
                 let to = audience.destinations.iter().filter(hears);
                 let to: Vec<_> = to.map(|one| one.name.clone()).collect();
                 if to.is_empty() {
                     continue;
                 }
-                let details = audience.says(day_of(&id, day, &hits));
-                let label = |one: &Incident, name| one.labels.get(name) == details.labels.get(name);
-                let mut before = known.iter().filter(|one| one.status == Status::Notice);
-                let before = before.find(|one| label(one, OF_DAY) && label(one, SOURCES));
+                let mut details = day_of(&id, day, &hits).label(ATTACKS, all.len().to_string());
+                if let Some(one) = kept {
+                    details.title = one.title.clone();
+                    details.summary = one.summary.clone();
+                    details = details.label(ATTACKS, had.unwrap_or_default().to_string());
+                }
+                let details = audience.says(details);
                 if day == today
                     && before.is_some_and(|one| {
                         (&one.title, &one.summary) == (&details.title, &details.summary)
@@ -430,28 +490,29 @@ impl Watch {
                 {
                     continue;
                 }
-                let mut details = details;
                 if let Some(one) = before {
                     withdraw(app, one).await?;
-                    // Some of its attacks may have been cleaned up since.
-                    let had = one.labels.get(ATTACKS).and_then(|had| had.parse().ok());
-                    if day < today && had.is_some_and(|had: usize| had > hits.len()) {
-                        details.title = one.title.clone();
-                        details.summary = one.summary.clone();
-                        details.labels = one.labels.clone();
-                    }
                 }
-                events.push(routed(Event::Notice(details), to));
+                let same = of_day().filter(|one| audience.continues(app, one));
+                let same = same.map(|one| one.id).collect();
+                let event = routed(Event::Notice(details), to);
+                let store = &app.store;
+                store
+                    .ingest_instead(SOURCE, event, same, false, now)
+                    .await?;
+                changed = true;
             }
         }
-        if !events.is_empty() {
-            app.store.ingest(SOURCE, events, now).await?;
+        if changed {
             app.ring();
         }
         // Last: if something fails, they are told the next time.
         for (name, told) in &mut self.told {
             if *told < current {
-                app.store.ingest(&mark(name), Vec::new(), now).await?;
+                // As late as what it says: it may start again before that day is over.
+                app.store
+                    .ingest(&mark(name), Vec::new(), now - LATE)
+                    .await?;
                 *told = current;
             }
         }
@@ -531,6 +592,12 @@ fn top<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
         .map(|(name, count)| format!("{name} ({count})"))
         .collect();
     (!some.is_empty()).then(|| some.join(", "))
+}
+
+/// How many addresses there were when it was last told with a sound, and when.
+fn told_of(surge: &Incident) -> Option<(usize, Timestamp)> {
+    let addresses = surge.labels.get(TOLD)?.parse().ok()?;
+    Some((addresses, surge.labels.get(TOLD_AT)?.parse().ok()?))
 }
 
 fn surge_of(
@@ -615,7 +682,6 @@ fn day_of(sources: &str, day: Date, hits: &[&Hit]) -> Details {
     )
     .summary(lines.join("\n"))
     .label(OF_DAY, day.to_string())
-    .label(ATTACKS, hits.len().to_string())
 }
 
 fn has_sources(app: &App) -> bool {
@@ -1012,6 +1078,81 @@ mod tests {
         story.watch = Watch::default();
         let title = "Attacks blocked on Jan 16: 2 from 2 addresses";
         assert_eq!(story.look(1_441).await, [vec![], vec![title.to_owned()]]);
+    }
+
+    #[tokio::test]
+    async fn who_hears_of_more_sources_goes_on_with_the_same_message() {
+        // The email always hears only of fail2ban, so there are two alerts.
+        let sources = |crowdsec: &str| {
+            let only = format!("allowed_destinations = [{crowdsec}]");
+            [only, String::new()]
+        };
+        let none = sources("");
+        let mut story = Story::with([&none[0], &none[1]], BALANCED).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        assert_eq!(story.look(0).await[0].len(), 2);
+        let (store, attacks) = (Arc::clone(&story.app.store), story.attacks);
+        let chat = sources("\"chat\"");
+        story = Story::on(store, [&chat[0], &chat[1]], BALANCED).await;
+        story.attacks = attacks;
+        story.attack(2, "198.51.100.1", "ssh-bf", true).await;
+        // Nothing new, neither of the alert nor of the day.
+        assert_eq!(story.look(2).await, [[""; 0]; 2]);
+        for n in 0..40 {
+            story.ban(17, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(17).await, [[SURGE], [SURGE]]);
+    }
+
+    #[tokio::test]
+    async fn one_that_was_not_blocked_after_all_does_not_count() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(1, "192.0.2.1", "ssh-bf", true).await;
+        story.attack(1, "192.0.2.2", "ssh-bf", true).await;
+        story.look(1).await;
+        story.attacks = 1;
+        story.attack(1_439, "192.0.2.2", "ssh-bf", false).await;
+        let title = "Attacks blocked on Jan 16: 1 from 1 address";
+        assert!(story.look(1_441).await[1].contains(&title.to_owned()));
+
+        // Nor if it was the only one: who has the message sees it, and nobody else.
+        let mut story = Story::new(BALANCED).await;
+        story.attack(1, "192.0.2.1", "ssh-bf", true).await;
+        story.look(1).await;
+        story.attacks = 0;
+        story.attack(3, "192.0.2.1", "ssh-bf", false).await;
+        story
+            .watch
+            .look(&story.app, at(3), &TimeZone::UTC)
+            .await
+            .unwrap();
+        let mut chat = Vec::new();
+        chat.extend(story.chat(3).await);
+        chat.extend(story.chat(3).await);
+        let none = "Attacks blocked on Jan 16: 0 from 0 addresses\n".to_owned();
+        assert!(chat.contains(&none), "{chat:?}");
+        let email = story.look(1_441).await[1].clone();
+        assert!(
+            !email.iter().any(|title| title.starts_with("Attacks")),
+            "{email:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_day_is_lost_if_it_starts_again_at_midnight() {
+        let mut story = Story::new(BALANCED).await;
+        story.look(0).await;
+        story
+            .attack(2 * 1_440 - 5, "192.0.2.1", "ssh-bf", true)
+            .await;
+        // It was off until the end of the next day, and that one is not over yet.
+        story.watch = Watch::default();
+        assert_eq!(story.look(2 * 1_440).await[1], [""; 0]);
+        story.watch = Watch::default();
+        let title = "Attacks blocked on Jan 17: 1 from 1 address";
+        assert_eq!(story.look(2 * 1_440 + 1).await[1], [title]);
     }
 
     #[tokio::test]
