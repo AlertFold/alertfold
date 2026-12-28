@@ -102,7 +102,7 @@ export function readCookieLocale(): string | undefined {
 
 export function readSavedLocale(): string | undefined {
   const cookie = readCookieLocale()
-  if (cookie) return cookie
+  if (matchLocale(cookie)) return cookie
   try {
     const stored = localStorage.getItem(LOCALE_STORAGE_KEY)
     if (stored) return stored
@@ -123,9 +123,14 @@ export function clearLocaleCookie(): void {
 
 /** Handle a cross-tab storage event; returns the next locale or undefined to ignore. */
 export function resolveStorageChange(
-  event: Pick<StorageEvent, 'key' | 'newValue'>,
+  event: Pick<StorageEvent, 'key' | 'newValue'> & { storageArea?: Storage | null },
   languages: readonly string[],
 ): Locale | undefined {
+  try {
+    if (event.storageArea && event.storageArea !== localStorage) return undefined
+  } catch {
+    return undefined
+  }
   if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return undefined
   if (event.key === null || event.newValue === null) {
     clearLocaleCookie()
@@ -198,22 +203,37 @@ export function formatPercent(locale: Locale, value: number): string {
   return formatter.format(value)
 }
 
-/** Load a locale before startup, falling back to bundled English if loading fails. */
+export const LOCALE_LOAD_TIMEOUT_MS = 3_000
+
+/** Load a locale before startup, falling back to bundled English if loading fails or stalls. */
 export async function loadLocaleWithFallback(
   locale: Locale,
   fallbackSources: string[],
   loader: (code: Locale) => Promise<string[]>,
+  timeoutMs = LOCALE_LOAD_TIMEOUT_MS,
 ): Promise<{ locale: Locale; sources: string[] }> {
   if (locale === DEFAULT_LOCALE) {
     return { locale: DEFAULT_LOCALE, sources: fallbackSources }
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return { locale, sources: await loader(locale) }
+    const loaded = await Promise.race([
+      loader(locale),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Timed out loading locale "${locale}" after ${timeoutMs}ms`)),
+          timeoutMs,
+        )
+      }),
+    ])
+    return { locale, sources: loaded }
   } catch (error) {
     if (import.meta.env?.DEV) {
       console.warn(`Failed to load locale "${locale}", falling back to "${DEFAULT_LOCALE}":`, error)
     }
     return { locale: DEFAULT_LOCALE, sources: fallbackSources }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 

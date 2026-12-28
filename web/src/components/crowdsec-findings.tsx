@@ -65,7 +65,7 @@ function Row({ finding }: { finding: Finding }) {
       return (
         <Item
           title={t('findings-returned-title', { count: addresses.length })}
-          what={t('findings-returned-what', { addresses: shown + rest })}
+          what={t('findings-returned-what', { count: addresses.length, addresses: shown + rest })}
         >
           {addresses.length === 1 && <Attacks search={{ address: addresses[0] }} />}
         </Item>

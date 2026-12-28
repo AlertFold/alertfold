@@ -64,8 +64,8 @@ dashboard-headline-need = { $count ->
    *[other] { $count } alerts need somebody
 }
 dashboard-headline-need-over = { $count ->
-    [one] Over { $count } alert needs somebody
-   *[other] Over { $count } alerts need somebody
+    [one] At least { $count } alert needs somebody
+   *[other] At least { $count } alerts need somebody
 }
 dashboard-headline-with-critical = { $headline }, { $critical } critical
 dashboard-story-ended = The last alert ended { $ago }.
@@ -312,7 +312,10 @@ findings-returned-title = { $count ->
     [one] { $count } address came back after the block ended
    *[other] { $count } addresses came back after the block ended
 }
-findings-returned-what = { $addresses }. A longer block would have kept them out.
+findings-returned-what = { $count ->
+    [one] { $addresses }. A longer block would have kept them out.
+   *[other] { $addresses }. A longer block would have kept them out.
+}
 findings-only-simulated-title = { $rule } is only a simulation
 findings-only-simulated-what = { $count ->
     [one] It caught { $addresses } that nothing else blocked. If it is an attacker, it can start to block.

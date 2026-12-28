@@ -67,8 +67,8 @@ dashboard-headline-need = { $count ->
    *[other] { $count } alertas necesitan atención
 }
 dashboard-headline-need-over = { $count ->
-    [one] Más de { $count } alerta necesita atención
-   *[other] Más de { $count } alertas necesitan atención
+    [one] Al menos { $count } alerta necesita atención
+   *[other] Al menos { $count } alertas necesitan atención
 }
 dashboard-headline-with-critical = { $headline }, { $critical } crítica{ $critical ->
     [one] { "" }
@@ -220,7 +220,7 @@ crowdsec-tab-addresses = Direcciones
 crowdsec-tab-health = Estado
 crowdsec-filter-outcome = Resultado
 crowdsec-filter-rule = Regla
-crowdsec-filter-target = Destino
+crowdsec-filter-target = Objetivo
 crowdsec-filter-country = País
 crowdsec-filter-network = Red
 crowdsec-filter-address = Dirección
@@ -288,12 +288,12 @@ crowdsec-only-filter = Solo { $name }
 crowdsec-col-address = Dirección
 crowdsec-col-from = Desde
 crowdsec-col-rules = Reglas
-crowdsec-col-targets = Destinos
+crowdsec-col-targets = Objetivos
 crowdsec-col-attacks = Ataques
 crowdsec-col-last = Último
 crowdsec-col-blocked-for = Bloqueada durante
 crowdsec-col-rule = Regla
-crowdsec-col-target = Destino
+crowdsec-col-target = Objetivo
 crowdsec-col-result = Resultado
 crowdsec-col-events = Eventos
 crowdsec-its-attacks = Sus ataques
@@ -321,7 +321,10 @@ findings-returned-title = { $count ->
     [one] { $count } dirección volvió cuando terminó el bloqueo
    *[other] { $count } direcciones volvieron cuando terminó el bloqueo
 }
-findings-returned-what = { $addresses }. Un bloqueo más largo las habría mantenido fuera.
+findings-returned-what = { $count ->
+    [one] { $addresses }. Un bloqueo más largo la habría mantenido fuera.
+   *[other] { $addresses }. Un bloqueo más largo las habría mantenido fuera.
+}
 findings-only-simulated-title = { $rule } solo está en simulación
 findings-only-simulated-what = { $count ->
     [one] Detectó { $addresses } que nada más bloqueó. Si es atacante, puede empezar a bloquear.

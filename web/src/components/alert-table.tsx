@@ -11,7 +11,7 @@ import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { useMemo, useRef, useState } from 'react'
 import { type Filter, natureLabel, RANK, severityLabel } from '@/lib/filter'
-import type { Locale, Translate } from '@/lib/i18n'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { useSteps } from '@/lib/steps'
 import { oneLine, shortDigests, silencedText } from '@/lib/text'
@@ -46,7 +46,11 @@ function buildColumns(t: Translate, locale: Locale) {
       cell: ({ row }) => natureLabel(row.original.nature, t),
     }),
     helper.accessor('source', { header: t('alert-col-source'), sortFn: 'text' }),
-    helper.accessor('count', { header: t('alert-col-reports'), sortDescFirst: true }),
+    helper.accessor('count', {
+      header: t('alert-col-reports'),
+      sortDescFirst: true,
+      cell: ({ row }) => formatNumber(locale, row.original.count),
+    }),
     helper.accessor((incident) => Date.parse(when(incident)), {
       id: 'when',
       header: t('alert-col-when'),

@@ -30,6 +30,15 @@ function loadLocaleSources(locale: string): string[] {
   return FILES.map((file) => readFileSync(resolve(LOCALES_DIR, locale, file), 'utf8'))
 }
 
+function declaredIds(source: string): string[] {
+  const ids: string[] = []
+  for (const line of source.split(/\r?\n/)) {
+    const match = /^(-?[a-zA-Z][a-zA-Z0-9_-]*)\s*=/.exec(line)
+    if (match) ids.push(match[1])
+  }
+  return ids
+}
+
 function messageIds(sources: string[]): Set<string> {
   const ids = new Set<string>()
   for (const source of sources) {
@@ -77,9 +86,20 @@ describe('locale catalogs', () => {
   for (const locale of LOCALES) {
     test(`${locale} parses cleanly`, () => {
       const bundle = new FluentBundle(locale, { useIsolating: false })
-      for (const source of loadLocaleSources(locale)) {
-        const errors = bundle.addResource(new FluentResource(source))
-        expect(errors).toEqual([])
+      for (const file of FILES) {
+        const source = readFileSync(resolve(LOCALES_DIR, locale, file), 'utf8')
+        const resource = new FluentResource(source)
+        const parsed = new Set(resource.body.map((entry) => entry.id))
+        const declared = declaredIds(source)
+        const declaredSet = new Set(declared)
+        const duplicates = declared.filter((id, index) => declared.indexOf(id) !== index)
+        const dropped = declared.filter((id) => !parsed.has(id))
+        const unexpected = [...parsed].filter((id) => !declaredSet.has(id))
+        expect(duplicates, `duplicate ids in ${locale}/${file}`).toEqual([])
+        expect(dropped, `unparsed ids in ${locale}/${file}`).toEqual([])
+        expect(unexpected, `unexpected parsed ids in ${locale}/${file}`).toEqual([])
+        const errors = bundle.addResource(resource)
+        expect(errors, `bundle errors in ${locale}/${file}`).toEqual([])
       }
     })
   }
@@ -211,6 +231,22 @@ describe('localized formatting', () => {
       'Las 10 más activas de 20. Filtra para ver otras.',
     )
     expect(es('crowdsec-show-all', { count: 12 })).toBe('Ver todo (12)')
+    expect(en('dashboard-headline-need-over', { count: 1 })).toBe('At least 1 alert needs somebody')
+    expect(en('dashboard-headline-need-over', { count: 3 })).toBe('At least 3 alerts need somebody')
+    expect(es('dashboard-headline-need-over', { count: 1 })).toBe('Al menos 1 alerta necesita atención')
+    expect(es('dashboard-headline-need-over', { count: 3 })).toBe('Al menos 3 alertas necesitan atención')
+    expect(
+      es('findings-returned-what', { count: 1, addresses: '192.0.2.1' }),
+    ).toBe('192.0.2.1. Un bloqueo más largo la habría mantenido fuera.')
+    expect(
+      es('findings-returned-what', { count: 2, addresses: '192.0.2.1, 192.0.2.2' }),
+    ).toBe('192.0.2.1, 192.0.2.2. Un bloqueo más largo las habría mantenido fuera.')
+    expect(
+      en('findings-returned-what', { count: 1, addresses: '192.0.2.1' }),
+    ).toBe('192.0.2.1. A longer block would have kept them out.')
+    expect(
+      en('findings-returned-what', { count: 2, addresses: '192.0.2.1, 192.0.2.2' }),
+    ).toBe('192.0.2.1, 192.0.2.2. A longer block would have kept them out.')
     expect(
       es('findings-only-simulated-what', {
         count: 1,
@@ -248,11 +284,19 @@ describe('resilience regressions', () => {
   const enSources = loadLocaleSources('en')
   const esSources = loadLocaleSources('es')
 
-  test('startup falls back to English when a locale chunk fails to download', async () => {
+  test('startup falls back to English when a locale chunk fails or stalls', async () => {
     const result = await loadLocaleWithFallback('es', enSources, async () => {
       throw new Error('network error')
     })
     expect(result).toEqual({ locale: 'en', sources: enSources })
+
+    const stalled = await loadLocaleWithFallback(
+      'es',
+      enSources,
+      () => new Promise<string[]>(() => {}),
+      20,
+    )
+    expect(stalled).toEqual({ locale: 'en', sources: enSources })
   })
 
   test('malformed or blocked locale cookies are treated as absent', () => {
@@ -381,10 +425,17 @@ describe('resilience regressions', () => {
         },
       })
       expect(readSavedLocale()).toBe('es')
+      currentCookie = 'locale=fr'
+      expect(readSavedLocale()).toBe('en')
       currentCookie = ''
       expect(readSavedLocale()).toBe('en')
 
       currentCookie = 'locale=es'
+      const otherStorage = {} as Storage
+      expect(
+        resolveStorageChange({ key: null, newValue: null, storageArea: otherStorage }, ['en-US']),
+      ).toBeUndefined()
+      expect(currentCookie).toBe('locale=es')
       expect(resolveStorageChange({ key: 'other', newValue: null }, ['en-US'])).toBeUndefined()
       expect(resolveStorageChange({ key: null, newValue: null }, ['en-US'])).toBe('en')
       expect(currentCookie).toBe('')

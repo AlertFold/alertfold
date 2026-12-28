@@ -114,8 +114,9 @@ function Headline({ open }: { open: Incident[] }) {
     )
   }
   const capped = open.length >= MOST
-  const count = capped ? waiting.length - 1 : waiting.length
-  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', { count })
+  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', {
+    count: waiting.length,
+  })
   return (
     <p className="headline">
       {critical > 0
