@@ -226,6 +226,87 @@ config-nothing-yet = Nada todavía
 source-kind-events = Formato propio de Alertfold
 source-kind-jobs = Tareas que reportan
 
+## Playground
+playground-empty = Añade un destino en la configuración para probar sus mensajes.
+playground-destination = Destino
+playground-alert = Alerta
+playground-example = Un ejemplo
+playground-real = Alertas reales
+playground-kind = Tipo
+playground-severity = Severidad
+playground-status = Estado
+playground-status-open = Abierta
+playground-status-resolved = Resuelta
+playground-status-notice = Aviso
+playground-message = Mensaje
+playground-no-templates = Solo Telegram tiene plantillas: los mensajes de este destino son siempre así.
+playground-send = Enviar una prueba
+playground-sending = Enviando…
+playground-sent = Enviado
+playground-not-sent = No se ha enviado: { $error }
+
+## Playground: the template
+playground-template = Plantilla
+playground-tab-visual = Visual
+playground-tab-code = Código
+playground-tab-configuration = Configuración
+playground-only-code = Esta plantilla solo se puede escribir como código.
+playground-reset = Volver a la que está en uso
+playground-format = Formato
+playground-bold = Negrita
+playground-italic = Cursiva
+playground-underline = Subrayado
+playground-strikethrough = Tachado
+playground-code = Ancho fijo
+playground-code-short = Código
+playground-quote = Cita
+playground-spoiler = Spoiler, oculto hasta que se toca
+playground-spoiler-short = Spoiler
+playground-link = Enlace
+playground-link-address = Dirección del enlace
+playground-link-placeholder = https://example.com o { $variable }
+playground-link-add = Añadir enlace
+playground-when = Solo si…
+playground-when-about = Mostrar la selección, o su línea, solo si hay un valor
+playground-when-summary = hay un resumen
+playground-when-service = hay un servicio
+playground-when-links = hay enlaces
+playground-when-resolved = se ha resuelto
+playground-when-continuation = terminó y ha vuelto
+playground-when-quiet = se cerró sin noticias
+playground-when-acknowledged = alguien está en ello
+playground-when-silenced = está silenciada
+playground-when-recurrence = vuelve una y otra vez
+playground-when-reminder = es un recordatorio
+playground-when-repeated = se ha reportado más de una vez
+playground-when-critical = es crítica
+playground-keep-before = Aquí no se guarda nada. Para conservarla, copia esto en
+playground-keep-of = de
+playground-keep-after = y reinicia Alertfold.
+playground-keep-only = Solo para este tipo de alerta
+playground-keep-text = Para la configuración
+playground-copy = Copiar
+playground-copied = Copiado
+playground-selected = Seleccionado
+
+## Playground: the values
+playground-values = Valores
+playground-values-about = Cámbialos para probar otras alertas: la real se queda como está. Elige un nombre para añadirlo a la plantilla.
+playground-values-reset = Volver a los de la alerta
+playground-values-add = Añadirlo a la plantilla
+playground-values-more = Origen, fechas y personas
+playground-values-made = Se obtienen de los demás
+playground-values-empty = vacío ahora
+playground-labels = labels, una en cada línea: nombre = valor
+playground-links = links, uno en cada línea: título y dirección
+playground-about = about, uno en cada línea: tipo y valor
+playground-links-example = Gráfica https://example.com
+playground-silenced-by = silenciada por
+playground-silenced-until = silenciada hasta
+playground-nobody = Nadie
+playground-by-nobody = Por nadie
+playground-until-it-ends = Hasta que termine
+
 ## CrowdSec
 crowdsec-tab-overview = Resumen
 crowdsec-tab-attacks = Ataques
