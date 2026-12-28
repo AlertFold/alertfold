@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Action, CALM, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
-    Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
+    Result, Routed, Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
@@ -223,7 +223,7 @@ impl Store for Sqlite {
         source: &str,
         event: Routed,
         of: Vec<i64>,
-        again: bool,
+        tells: Tells,
         now: Timestamp,
     ) -> Result<()> {
         let source = source.to_owned();
@@ -251,27 +251,42 @@ impl Store for Sqlite {
                     may_be_again = false;
                 }
             }
-            if again && may_be_again {
+            let again = to_json(&tells.again)?;
+            t.execute(
+                "UPDATE deliveries SET told_many = ?2, told_many_at = ?3
+                 WHERE incident_id = ?1
+                   AND (told_many IS NULL OR destination IN (SELECT value FROM json_each(?4)))",
+                params![id, tells.many, now.as_millisecond(), again],
+            )?;
+            if !tells.again.is_empty() && may_be_again {
                 t.execute(
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
                 )?;
-                tell_as_new(t, id, now.as_millisecond())?;
+                tell_as_new(t, id, Some(&again), now.as_millisecond())?;
             }
             Ok(())
         })
         .await
     }
 
-    async fn was_told(&self, id: i64, destinations: Vec<String>) -> Result<bool> {
+    async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>> {
         self.run(move |t| {
-            Ok(t.query_row(
-                "SELECT EXISTS (SELECT 1 FROM deliveries
-                                WHERE incident_id = ?1 AND status IS NOT NULL
-                                  AND destination IN (SELECT value FROM json_each(?2)))",
-                params![id, to_json(&destinations)?],
-                |row| row.get(0),
-            )?)
+            let mut told = t.prepare_cached(
+                "SELECT incident_id, destination, told_many, told_many_at FROM deliveries
+                 WHERE incident_id IN (SELECT value FROM json_each(?1))
+                   AND destination IN (SELECT value FROM json_each(?2))
+                   AND told_many IS NOT NULL",
+            )?;
+            let told = told.query_map(params![to_json(&ids)?, to_json(&destinations)?], |row| {
+                Ok(ToldMany {
+                    incident: row.get(0)?,
+                    destination: row.get(1)?,
+                    many: row.get(2)?,
+                    at: time(row.get(3)?)?,
+                })
+            })?;
+            Ok(told.collect::<std::result::Result<_, _>>()?)
         })
         .await
     }
@@ -358,7 +373,7 @@ impl Store for Sqlite {
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
                 )?;
-                tell_as_new(t, id, now)?;
+                tell_as_new(t, id, None, now)?;
             }
             let ended = t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?;
             for id in open {
@@ -829,6 +844,21 @@ impl Store for Sqlite {
             let mut statement = t.prepare(
                 "SELECT * FROM known_incidents
                  WHERE (status = 'open' OR last_seen >= ?1)
+                   AND source IN (SELECT value FROM json_each(?2))
+                 ORDER BY first_seen DESC, id DESC",
+            )?;
+            let rows = statement
+                .query_map(params![from.as_millisecond(), to_json(&sources)?], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn heard(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT * FROM known_incidents
+                 WHERE last_seen >= ?1
                    AND source IN (SELECT value FROM json_each(?2))
                  ORDER BY first_seen DESC, id DESC",
             )?;
@@ -1316,10 +1346,17 @@ fn take_over(t: &Transaction<'_>, old: i64, new: i64, destination: &str) -> Resu
     if had == 0 {
         return Ok(false);
     }
+    // Also the message of one that this one took the place of before.
+    t.execute(
+        "UPDATE withdrawn SET taken_by = ?2 WHERE taken_by = ?1 AND destination = ?3",
+        params![old, new, destination],
+    )?;
     t.execute(
         "UPDATE deliveries
-         SET (status, severity, refs, heard, knows) = (
-             SELECT o.status, o.severity, o.refs, o.heard, o.knows FROM deliveries o
+         SET (status, severity, refs, heard, knows, told_many, told_many_at) = (
+             SELECT o.status, o.severity, o.refs, o.heard, o.knows, o.told_many,
+                    o.told_many_at
+             FROM deliveries o
              WHERE o.incident_id = ?1 AND o.destination = ?3)
          WHERE incident_id = ?2 AND destination = ?3 AND status IS NULL AND refs = '[]'",
         params![old, new, destination],
@@ -1376,20 +1413,22 @@ fn withdraw(t: &Transaction<'_>, id: i64, which: &str, value: &str) -> Result<()
 }
 
 /// Makes a sound with it, as if nobody had heard of it.
-fn tell_as_new(t: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
+fn tell_as_new(t: &Transaction<'_>, id: i64, only: Option<&str>, now: i64) -> Result<()> {
     t.execute(
         "UPDATE shared_messages SET again = again + 1, not_before = 0
          WHERE id IN (SELECT shared_id FROM deliveries
-                      WHERE incident_id = ?1 AND status IS NOT NULL)",
-        params![id],
+                      WHERE incident_id = ?1 AND status IS NOT NULL
+                        AND (?2 IS NULL OR destination IN (SELECT value FROM json_each(?2))))",
+        params![id, only],
     )?;
     t.execute(
         "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
                 again = again + (shared_id IS NULL),
                 status = iif(shared_id IS NULL, NULL, status),
                 severity = iif(shared_id IS NULL, NULL, severity)
-         WHERE incident_id = ?1",
-        params![id, now],
+         WHERE incident_id = ?1
+           AND (?3 IS NULL OR destination IN (SELECT value FROM json_each(?3)))",
+        params![id, now, only],
     )?;
     Ok(())
 }

@@ -184,6 +184,25 @@ pub struct Health {
     pub last_error: Option<String>,
 }
 
+/// How one that counts something is told.
+#[derive(Debug, Clone, Default)]
+pub struct Tells {
+    /// How many there are, for those that hear of it as something new.
+    pub many: i64,
+    /// Who hears of it as if it was new if it is open, unless somebody is on it or
+    /// silenced it.
+    pub again: Vec<String>,
+}
+
+/// How many there were when a destination was last told as if it was new, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToldMany {
+    pub incident: i64,
+    pub destination: String,
+    pub many: i64,
+    pub at: Timestamp,
+}
+
 /// Where incidents and their deliveries are kept. Each method is done as a whole or
 /// not at all. What they have to do is in `suite`, which tests any of them.
 #[async_trait]
@@ -219,19 +238,19 @@ pub trait Store: Send + Sync {
     async fn wake(&self, now: Timestamp) -> Result<usize>;
 
     /// The same with only one, that takes the place of others: who was told of them has
-    /// the same message for this one. With `again`, it is told as if it was new if it is
-    /// open, unless somebody is on it or silenced it.
+    /// the same message for this one.
     async fn ingest_instead(
         &self,
         source: &str,
         event: Routed,
         of: Vec<i64>,
-        again: bool,
+        tells: Tells,
         now: Timestamp,
     ) -> Result<()>;
 
-    /// Whether some of these destinations have been told of an incident.
-    async fn was_told(&self, id: i64, destinations: Vec<String>) -> Result<bool>;
+    /// What these destinations were last told of how many there are, in each of these
+    /// incidents. Nothing of those that do not hear of it.
+    async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>>;
 
     /// Only these destinations hear any more of each incident. The others keep the messages
     /// that they have, as they are.
@@ -304,6 +323,9 @@ pub trait Store: Send + Sync {
     /// What these sources have open, however old it is, and what they last said after
     /// `from`. In the same order.
     async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
+
+    /// Only what they last said from then on, open or not. In the same order.
+    async fn heard(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
     /// Whether something that the destination has to know keeps failing.
     async fn stuck(&self, destination: &str) -> Result<bool>;

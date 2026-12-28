@@ -18,7 +18,7 @@ use jiff::Timestamp;
 
 use super::{
     Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, RESET_AFTER, Routed, Store,
-    Target,
+    Target, Tells,
 };
 use crate::{
     grouping::GroupingConfig,
@@ -52,6 +52,7 @@ macro_rules! store_suite {
             what_takes_the_place_of_another_has_its_message,
             what_takes_the_place_of_one_on_its_way_has_its_message,
             a_destination_that_comes_back_starts_again,
+            one_on_its_way_has_its_message_after_two_changes,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -783,6 +784,10 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
         details.title = title.into();
         Event::Firing(details)
     };
+    let tells = || Tells {
+        many: 1,
+        again: vec!["ops".into()],
+    };
     let again = |title: &str| Routed {
         event: event(title),
         hosts: Default::default(),
@@ -795,7 +800,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
     let edit = pending(&store, 1).await.unwrap();
     assert!(edit.told.is_some());
     store
-        .ingest_instead("test", again("three"), vec![], true, at(2))
+        .ingest_instead("test", again("three"), vec![], tells(), at(2))
         .await
         .unwrap();
     store
@@ -811,7 +816,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
     assert!(act(&store, new.incident.id, Action::Acknowledge, 4).await);
     told(&store, 4).await;
     store
-        .ingest_instead("test", again("five"), vec![], true, at(5))
+        .ingest_instead("test", again("five"), vec![], tells(), at(5))
         .await
         .unwrap();
     assert!(told(&store, 5).await.unwrap().told.is_some());
@@ -865,8 +870,12 @@ pub async fn what_takes_the_place_of_one_on_its_way_has_its_message<S: Store>(
             destinations: vec!["ops".into()],
         };
         let of = vec![first.incident.id];
+        let tells = Tells {
+            many: 1,
+            again: again.then(|| "ops".into()).into_iter().collect(),
+        };
         store
-            .ingest_instead("test", event, of, again, at(1))
+            .ingest_instead("test", event, of, tells, at(1))
             .await
             .unwrap();
         store
@@ -878,6 +887,28 @@ pub async fn what_takes_the_place_of_one_on_its_way_has_its_message<S: Store>(
         // It is another message only if it had to be told again.
         assert_eq!(next.told.is_none(), again);
     }
+}
+
+pub async fn one_on_its_way_has_its_message_after_two_changes<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("one", Severity::Warning)), 0).await;
+    let first = pending(&store, 0).await.unwrap();
+    let mut last = first.incident.id;
+    for (key, second) in [("two", 1), ("three", 2)] {
+        let event = Routed {
+            event: Event::Firing(details(key, Severity::Warning)),
+            hosts: Default::default(),
+            destinations: vec!["ops".into()],
+        };
+        let tells = Tells::default();
+        let done = store.ingest_instead("test", event, vec![last], tells, at(second));
+        done.await.unwrap();
+        last = pending(&store, second).await.unwrap().incident.id;
+    }
+    let done = store.delivered("ops", &first, vec!["m1".into()]);
+    done.await.unwrap();
+    let next = pending(&store, 3).await.unwrap();
+    assert_eq!((next.incident.id, next.refs), (last, vec!["m1".to_owned()]));
 }
 
 pub async fn a_destination_that_comes_back_starts_again<S: Store>(new: impl AsyncFn() -> S) {
@@ -919,7 +950,7 @@ pub async fn what_takes_the_place_of_another_has_its_message<S: Store>(new: impl
     };
     let of = vec![old.incident.id];
     store
-        .ingest_instead("test", event, of, false, at(2))
+        .ingest_instead("test", event, of, Tells::default(), at(2))
         .await
         .unwrap();
     store
@@ -1114,6 +1145,10 @@ pub async fn what_is_open_or_recent_can_be_read_apart<S: Store>(new: impl AsyncF
         ]
     );
     assert!(current("another").await.is_empty());
+    // Without the one that is only open.
+    let heard = store.heard(vec!["test".into()], at(10)).await.unwrap();
+    let heard: Vec<_> = heard.into_iter().map(|one| one.title).collect();
+    assert_eq!(heard, ["new is down", "again is down", "ended is down"]);
     assert!(store.current(vec![], at(0)).await.unwrap().is_empty());
 }
 

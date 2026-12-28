@@ -19,7 +19,7 @@ use crate::{
     app::App,
     grouping::Attacks,
     incident::{Incident, Status},
-    store::{Filter, Routed, StoreError},
+    store::{Filter, Routed, StoreError, Tells, ToldMany},
 };
 
 /// Who tells of them. The name of a source cannot have a slash, so it is of nobody else.
@@ -44,10 +44,6 @@ const TIMES_USUAL: f64 = 4.0;
 const MAX_TYPES: usize = 10;
 const MAX_NAMES: usize = 3;
 const MAX_ID: usize = 300;
-/// The addresses that there were when it was last told with a sound.
-const TOLD: &str = "told_addresses";
-/// And when that was.
-const TOLD_AT: &str = "told_at";
 /// Since when there are so many, also before this one took the place of another.
 const BEGAN: &str = "began";
 const SOURCES: &str = "sources";
@@ -59,6 +55,8 @@ const ATTACKS: &str = "attacks";
 pub fn is_attack(details: &Details) -> bool {
     details.labels.contains_key("ip")
         && details.labels.get("scenario").map(String::as_str) != Some(EXAMPLE)
+        // Without a type it would be in no summary.
+        && super::kind(&details.labels).is_some()
 }
 
 /// Whether something stopped it, or would have.
@@ -167,7 +165,7 @@ fn for_whom(app: &App, one: &Incident) -> Option<(i64, Vec<String>)> {
 /// All that is kept, as it may have been waiting for as long.
 pub async fn withdraw_all(app: &App) -> Result<(), StoreError> {
     let sources = vec![SOURCE.to_owned()];
-    let all = app.store.current(sources, Timestamp::UNIX_EPOCH).await?;
+    let all = app.store.heard(sources, Timestamp::UNIX_EPOCH).await?;
     let each = all.iter().filter_map(|one| for_whom(app, one)).collect();
     app.store.only_for(each).await
 }
@@ -219,8 +217,10 @@ impl Watch {
             None => first,
         };
         let names = tools.keys().cloned().collect();
-        // Also those that say something else since, however old they are.
-        let new = app.store.current(names, from).await?;
+        // Also those that say something else since, however old they are. Not all that are
+        // still open: many are never closed.
+        let new = app.store.heard(names, from).await?;
+        let sorted = new.is_empty();
         // Those that were there may say something else now.
         let again: BTreeSet<_> = new.iter().map(|incident| incident.id).collect();
         self.hits.retain(|(id, _)| !again.contains(id));
@@ -251,8 +251,10 @@ impl Watch {
             self.hits.push_back((id, hit));
         }
         // The oldest first, also if one was written after others that came later.
-        let hits = self.hits.make_contiguous();
-        hits.sort_by_key(|(id, hit)| (hit.at, *id));
+        if !sorted {
+            let hits = self.hits.make_contiguous();
+            hits.sort_by_key(|(id, hit)| (hit.at, *id));
+        }
         self.read_until = Some(now);
         while self.hits.front().is_some_and(|(_, hit)| hit.at < first) {
             self.hits.pop_front();
@@ -349,76 +351,91 @@ impl Watch {
         (open, same): (Option<&Incident>, Vec<&Incident>),
         now: Timestamp,
     ) -> Result<(), StoreError> {
-        // What goes on is not what is usual, unless it goes on for days.
-        let began = open.map_or(now, |surge| began_of(surge).max(now - DAY));
-        let usual = usual(hits, first, began - WINDOW);
-        let usual = (began - DAY >= first).then_some(usual);
+        let ids: Vec<_> = same.iter().map(|surge| surge.id).collect();
+        let all: Vec<_> = open
+            .iter()
+            .map(|surge| surge.id)
+            .chain(ids.clone())
+            .collect();
+        let told = if all.is_empty() {
+            Vec::new()
+        } else {
+            app.store.told_many(all, audience.names()).await?
+        };
+        // What goes on: the one that there is, or those that somebody here heard of.
+        let goes_on: Vec<_> = match open {
+            Some(surge) => vec![surge],
+            None => {
+                let heard = |surge: &&Incident| told.iter().any(|one| one.incident == surge.id);
+                same.into_iter().filter(heard).collect()
+            }
+        };
+        let began = goes_on.iter().map(|surge| began_of(surge)).min();
+        let began = began.unwrap_or(now);
+        // That is not what is usual, unless it goes on for days.
+        let recent = began.max(now - DAY);
+        let usual = usual(hits, first, recent - WINDOW);
+        let usual = (recent - DAY >= first).then_some(usual);
         let least = match usual {
             None => LEAST_AT_FIRST,
             Some(usual) => LEAST.max((usual * TIMES_USUAL).ceil() as usize),
         };
         let there_are = most(hits, now, now);
-        let ids = same.iter().map(|surge| surge.id).collect();
         let key = format!("surge/{}/{kind}", audience.id());
-        let Some(surge) = open else {
-            // Of what somebody here heard before, if it was not for others.
-            let (mut last, mut began, mut peak) = (None, now, there_are);
-            for surge in same {
-                if app.store.was_told(surge.id, audience.names()).await? {
-                    last = last.max(told_of(surge));
-                    began = began.min(began_of(surge));
-                    peak = peak.max(peak_of(surge));
-                }
-            }
-            // That one goes on until it is calm, even if this many are usual here.
-            if there_are < least && last.is_none() {
+        if goes_on.is_empty() {
+            if there_are < least {
                 return Ok(());
             }
             info!(kind, addresses = there_are, ?usual, "many more attacks");
-            let again = last.is_some_and(|(told, at)| has_doubled(there_are, told, at, now));
-            // For the others it is the first time, so all of them wait from now.
-            let told = last.filter(|_| !again).map_or(there_are, |(told, _)| told);
-            let details = surge_of(kind, hits, began, peak, (told, now), usual);
-            let event = Event::Firing(audience.says(Details { key, ..details }));
-            let event = routed(event, audience.names());
-            let store = &app.store;
-            store.ingest_instead(SOURCE, event, ids, again, now).await?;
-            app.ring();
-            return Ok(());
-        };
-        if now - began_of(surge) >= CALM && most(hits, now - CALM, now) < least {
-            withdraw(app, surge).await?;
-            let end = vec![routed(Event::Resolved { key }, Vec::new())];
-            app.store.ingest(SOURCE, end, now).await?;
-            app.ring();
+        } else if now - began >= CALM && most(hits, now - CALM, now) < least {
+            // Those of before the configuration changed end with the ones that nobody hears.
+            if let Some(surge) = open {
+                withdraw(app, surge).await?;
+                let end = vec![routed(Event::Resolved { key }, Vec::new())];
+                app.store.ingest(SOURCE, end, now).await?;
+                app.ring();
+            }
             return Ok(());
         }
-        let (told, told_at) = told_of(surge).unwrap_or((there_are, surge.first_seen));
-        let peak = peak_of(surge).max(there_are);
-        let doubled = has_doubled(there_are, told, told_at, now);
-        if self.looked && !doubled && now - surge.last_seen < CHANGES {
+        // Each one since it was told itself, whatever the others were told.
+        let mut last: BTreeMap<&str, &ToldMany> = BTreeMap::new();
+        for one in &told {
+            let known = last.entry(&one.destination).or_insert(one);
+            if one.at > known.at {
+                *known = one;
+            }
+        }
+        let again = last
+            .into_values()
+            .filter(|one| has_doubled(there_are, one, now));
+        let again: Vec<_> = again.map(|one| one.destination.clone()).collect();
+        let waits = self.looked && again.is_empty();
+        if waits && open.is_some_and(|surge| now - surge.last_seen < CHANGES) {
             return Ok(());
         }
-        let told = if doubled {
-            (there_are, now)
-        } else {
-            (told, told_at)
-        };
-        let details = surge_of(kind, hits, began_of(surge), peak, told, usual);
+        let peak = goes_on.iter().map(|surge| peak_of(surge)).max();
+        let peak = peak.unwrap_or(0).max(there_are);
+        let details = surge_of(kind, hits, began, peak, usual);
         let details = audience.says(Details { key, ..details });
-        let same_text = (&details.title, &details.summary) == (&surge.title, &surge.summary);
-        if self.looked && !doubled && same_text {
-            return Ok(());
+        if let Some(surge) = open {
+            let same_text = (&details.title, &details.summary) == (&surge.title, &surge.summary);
+            if waits && same_text {
+                return Ok(());
+            }
+            withdraw(app, surge).await?;
         }
-        withdraw(app, surge).await?;
-        let event = routed(Event::Firing(details), audience.names());
-        if doubled && surge.acknowledged_by.is_none() && surge.silenced.is_none() {
+        let on_it = |surge: &&Incident| surge.acknowledged_by.is_some() || surge.silenced.is_some();
+        if !again.is_empty() && !goes_on.iter().any(on_it) {
             info!(kind, addresses = there_are, "twice as many attacks");
         }
+        let tells = Tells {
+            // Who hears of it when it is almost over waits for as many as the others.
+            many: there_are.max(least) as i64,
+            again,
+        };
+        let event = routed(Event::Firing(details), audience.names());
         let store = &app.store;
-        store
-            .ingest_instead(SOURCE, event, ids, doubled, now)
-            .await?;
+        store.ingest_instead(SOURCE, event, ids, tells, now).await?;
         app.ring();
         Ok(())
     }
@@ -518,7 +535,7 @@ impl Watch {
                 let event = routed(Event::Notice(details), to);
                 let store = &app.store;
                 store
-                    .ingest_instead(SOURCE, event, same, false, now)
+                    .ingest_instead(SOURCE, event, same, Tells::default(), now)
                     .await?;
                 changed = true;
             }
@@ -626,14 +643,8 @@ fn peak_of(surge: &Incident) -> usize {
 
 /// Whether there are twice as many since it was told. Not at once: while it grows it
 /// would double again and again.
-fn has_doubled(there_are: usize, told: usize, at: Timestamp, now: Timestamp) -> bool {
-    there_are >= told * 2 && now - at >= WINDOW
-}
-
-/// How many addresses there were when it was last told with a sound, and when.
-fn told_of(surge: &Incident) -> Option<(usize, Timestamp)> {
-    let addresses = surge.labels.get(TOLD)?.parse().ok()?;
-    Some((addresses, surge.labels.get(TOLD_AT)?.parse().ok()?))
+fn has_doubled(there_are: usize, told: &ToldMany, now: Timestamp) -> bool {
+    there_are as i64 >= told.many * 2 && now - told.at >= WINDOW
 }
 
 fn surge_of(
@@ -641,7 +652,6 @@ fn surge_of(
     hits: &[&Hit],
     began: Timestamp,
     peak: usize,
-    told: (usize, Timestamp),
     usual: Option<f64>,
 ) -> Details {
     let hits: Vec<_> = hits
@@ -686,8 +696,6 @@ fn surge_of(
     .service(kind)
     .label("attack", kind)
     .label("addresses", peak.to_string())
-    .label(TOLD, told.0.to_string())
-    .label(TOLD_AT, told.1.to_string())
     .label(BEGAN, began.to_string())
 }
 
@@ -1251,6 +1259,122 @@ mod tests {
         }
         story.look(80).await;
         assert!(story.surge().await.is_none());
+    }
+
+    /// It starts again with these sources.
+    async fn again_with(story: Story, sources: [&str; 2], grouping: &str) -> Story {
+        let (store, attacks) = (Arc::clone(&story.app.store), story.attacks);
+        let mut story = Story::on(store, sources, grouping).await;
+        story.attacks = attacks;
+        story
+    }
+
+    const NOBODY: &str = "allowed_destinations = []";
+    const EMAIL: &str = "allowed_destinations = [\"email\"]";
+
+    #[tokio::test]
+    async fn each_one_counts_from_what_it_was_told_itself() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        // Also if it is the same surge, as nothing else changes for the others.
+        for sources in [[NOBODY, ""], ["", ""]] {
+            let mut story = Story::with([NOBODY, EMAIL], &quiet).await;
+            for n in 0..20 {
+                story.ban(0, &format!("192.0.2.{n}")).await;
+            }
+            assert_eq!(story.look(0).await, [vec![], vec![SURGE.to_owned()]]);
+            let mut story = again_with(story, sources, &quiet).await;
+            for n in 0..39 {
+                story.ban(16, &format!("203.0.113.{n}")).await;
+            }
+            assert_eq!(story.look(16).await, [vec![SURGE.to_owned()], vec![]]);
+            // Twice as many as the email was told, and one more than the chat was.
+            story.ban(17, "203.0.113.39").await;
+            assert_eq!(story.look(17).await, [vec![], vec![SURGE.to_owned()]]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_goes_on_does_not_put_off_the_next() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::with([NOBODY, ""], &quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        assert_eq!(story.look(0).await, [[SURGE], [SURGE]]);
+        let mut story = again_with(story, ["", ""], &quiet).await;
+        assert_eq!(story.look(14).await, [[""; 0]; 2]);
+        for n in 0..40 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [[SURGE], [SURGE]]);
+    }
+
+    #[tokio::test]
+    async fn a_surge_that_is_over_is_not_told_to_who_did_not_hear_of_it() {
+        for sources in [[NOBODY, ""], ["", ""]] {
+            let mut story = Story::with([NOBODY, EMAIL], BALANCED).await;
+            for n in 0..20 {
+                story.ban(0, &format!("192.0.2.{n}")).await;
+            }
+            story.look(0).await;
+            let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+            let mut story = again_with(story, sources, &quiet).await;
+            assert_eq!(story.look(100).await, [[""; 0]; 2]);
+            assert!(story.surge().await.is_none());
+            assert_eq!(story.look(101).await, [[""; 0]; 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn who_hears_of_it_when_it_is_almost_over_does_not_hear_of_a_few_more() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::with([NOBODY, EMAIL], &quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        let mut story = again_with(story, [NOBODY, ""], &quiet).await;
+        story.ban(20, "203.0.113.1").await;
+        assert_eq!(story.look(20).await, [vec![SURGE.to_owned()], vec![]]);
+        for n in 0..5 {
+            story.ban(40, &format!("198.51.100.{n}")).await;
+        }
+        assert_eq!(story.look(40).await, [[""; 0]; 2]);
+    }
+
+    #[tokio::test]
+    async fn what_is_usual_does_not_count_the_surge_when_another_takes_its_place() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::with([NOBODY, ""], &quiet).await;
+        story.ban(-1_600, "192.0.2.200").await;
+        for minute in 0..50 {
+            for n in 0..60 {
+                story.ban(minute, &format!("192.0.2.{n}")).await;
+            }
+            if minute == 0 {
+                story.look(0).await;
+            }
+        }
+        let mut story = again_with(story, ["", ""], &quiet).await;
+        story.look(50).await;
+        let surge = story.surge().await.unwrap();
+        assert!(
+            surge.summary.contains("usually less than 1"),
+            "{}",
+            surge.summary
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_attack_without_a_type_is_told_by_itself() {
+        let mut story = Story::new(BALANCED).await;
+        let details = Details::new("odd", Nature::Security, Severity::Info, "Somebody odd")
+            .label("ip", "192.0.2.1")
+            .label("outcome", "blocked");
+        let source = &story.app.settings.sources[0];
+        let events = vec![Event::Notice(details)];
+        story.app.ingest_at(source, events, at(0)).await.unwrap();
+        assert_eq!(story.look(0).await, [["Somebody odd"], ["Somebody odd"]]);
     }
 
     #[tokio::test]
