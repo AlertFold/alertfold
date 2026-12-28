@@ -89,6 +89,8 @@ pub struct IncidentsQuery {
     nature: Option<Nature>,
     severity: Option<Severity>,
     source: Option<String>,
+    acknowledged: Option<bool>,
+    silenced: Option<bool>,
     /// Without the sources that have a page of their own.
     #[serde(default)]
     general: bool,
@@ -101,6 +103,8 @@ pub struct HistoryQuery {
     nature: Option<Nature>,
     severity: Option<Severity>,
     source: Option<String>,
+    acknowledged: Option<bool>,
+    silenced: Option<bool>,
     /// Without the sources that have a page of their own.
     #[serde(default)]
     general: bool,
@@ -119,6 +123,8 @@ pub async fn incidents(
         nature: query.nature,
         severity: query.severity,
         source: query.source,
+        acknowledged: query.acknowledged,
+        silenced: query.silenced,
         except: except(&app, query.general),
     };
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
@@ -149,6 +155,8 @@ pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQue
         nature: query.nature,
         severity: query.severity,
         source: query.source,
+        acknowledged: query.acknowledged,
+        silenced: query.silenced,
         except: except(&app, query.general),
     };
     let spans = app.store.spans(from, filter, MAX_SPANS + 1).await;

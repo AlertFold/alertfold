@@ -123,7 +123,7 @@ def answered(changes):
     answer = json.loads(text[text.find("{") : text.rfind("}") + 1])
     intro, sentences = answer.get("intro"), answer.get("changes")
     if not isinstance(intro, str) or not isinstance(sentences, dict):
-        raise ValueError("it has no introduction or no changes")
+        raise TypeError("it has no introduction or no changes")
     numbers = {change["number"] for change in changes}
     if set(sentences) != numbers:
         raise ValueError(f"it is about {sorted(sentences)}, and not {sorted(numbers)}")
@@ -139,7 +139,7 @@ def written(groups):
     for _ in range(3):
         try:
             return answered(changes)
-        except ValueError as error:
+        except (TypeError, ValueError) as error:
             print(f"The answer of the model is not right: {error}", file=sys.stderr)
     sys.exit("The model did not give a right answer in 3 attempts.")
 

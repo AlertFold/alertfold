@@ -79,7 +79,7 @@ export type History = { from: string, to: string, spans: Array<Span>,
  */
 truncated: boolean, };
 
-export type Tally = { status: Status, nature: Nature, severity: Severity, source: string, count: number, };
+export type Tally = { status: Status, nature: Nature, severity: Severity, source: string, acknowledged: boolean, silenced: boolean, count: number, };
 
 export type Links = { you: string, group: string, };
 

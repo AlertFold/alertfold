@@ -1,5 +1,12 @@
 # Alertfold
 
+[![CI](https://github.com/AlertFold/alertfold/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlertFold/alertfold/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/AlertFold/alertfold/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/AlertFold/alertfold/actions/workflows/codeql.yml)
+[![Release](https://img.shields.io/github/v/release/AlertFold/alertfold?include_prereleases&label=release)](https://github.com/AlertFold/alertfold/releases)
+[![crates.io](https://img.shields.io/crates/v/alertfold)](https://crates.io/crates/alertfold)
+[![alertfold-sdk](https://img.shields.io/crates/v/alertfold-sdk?label=alertfold-sdk)](https://crates.io/crates/alertfold-sdk)
+[![License](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Apache--2.0-17268c)](#license)
+
 **Every alert, folded into the right place.**
 
 > [!WARNING]
