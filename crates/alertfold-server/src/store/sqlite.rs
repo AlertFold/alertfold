@@ -142,6 +142,7 @@ impl Store for Sqlite {
                     let was = known.settle(before.iter().map(server).collect());
                     implied = was.into_iter().map(|one| one.value).collect();
                     implied.retain(|name| !new.contains(&server(name)));
+                    implied.truncate(Details::MAX_ABOUT.saturating_sub(new.len()));
                     new.extend(implied.iter().map(server));
                     new.sort();
                 }
@@ -1539,8 +1540,8 @@ fn rekey(
             .map(|member| {
                 let (member, told, moved) = member?;
                 Ok(Member {
-                    incident: member.id,
                     key: key_of(t, rules, &member)?,
+                    incident: member,
                     told,
                     moved,
                 })
@@ -1606,20 +1607,27 @@ fn rekey(
             }
             let leaves = another || !rules.alike(next, &member.key);
             // Where it is now nothing was heard of it, unless it only got the same name as
-            // the others. One that leaves a sent message begins again: nobody would tell
-            // it later.
-            if sent && leaves || !rules.alike(name, &member.key) {
+            // the others, or the message of the last time is now of the same. One that
+            // leaves a sent message begins again: nobody would tell it later.
+            let known = if sent || rules.alike(&called, &member.key) {
+                rules.alike(name, &member.key)
+            } else {
+                previous(t, destination, &member.incident)?
+                    .and_then(|before| before.key)
+                    .is_some_and(|old| rules.alike(&old, &member.key))
+            };
+            if sent && leaves || !known {
                 t.execute(
                     "UPDATE deliveries SET heard = NULL, knows = 0
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![member.incident, destination],
+                    params![member.incident.id, destination],
                 )?;
             }
             if leaves {
-                let mut was = leave(t, destination, member.incident)?;
+                let mut was = leave(t, destination, member.incident.id)?;
                 // They all go to another message of the same.
                 was.with = rules.alike(next, &member.key).then(|| new_key.clone());
-                left.insert(member.incident, was);
+                left.insert(member.incident.id, was);
             }
         }
     }
@@ -1627,7 +1635,7 @@ fn rekey(
 }
 
 struct Member {
-    incident: i64,
+    incident: Incident,
     /// Of the message that it should be in.
     key: String,
     told: bool,

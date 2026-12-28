@@ -145,6 +145,11 @@ impl Known {
             settled.sort_by_key(|subject| subject.kind != SubjectKind::Address);
             settled.truncate(Details::MAX_ABOUT);
             settled.sort();
+            implied.retain(|name| {
+                settled
+                    .iter()
+                    .any(|one| one.kind == kind && one.value == *name)
+            });
         }
         (settled, implied)
     }
@@ -454,6 +459,19 @@ mod tests {
         assert_eq!(about.len(), Details::MAX_ABOUT);
         assert_eq!(about.last().unwrap().kind, Address);
         assert!(about.is_sorted());
+    }
+
+    #[test]
+    fn a_server_without_a_place_is_not_known_because_of_its_website() {
+        let known = Known::new(&[server("web-1", &[], &["shop.example.com"])]).unwrap();
+        for (others, expected) in [(99, vec!["web-1"]), (100, vec![])] {
+            let others = (0..others).map(|n| (Machine, format!("app-{n:03}")));
+            let about = others.chain([(Site, "shop.example.com".to_owned())]);
+            let about = about.map(|(kind, value)| Subject { kind, value }).collect();
+            let (about, implied) = known.settle_with(about);
+            assert_eq!(about.len(), Details::MAX_ABOUT);
+            assert_eq!(implied, expected);
+        }
     }
 
     #[test]

@@ -1373,6 +1373,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_heard_goes_with_a_website_that_moves_only_if_its_message_does() {
+        let on = |name: &str| {
+            let server = crate::settings::Server {
+                name: name.into(),
+                aliases: Vec::new(),
+                sites: vec!["shop.example.com".into()],
+            };
+            crate::subjects::Known::new(&[server]).unwrap()
+        };
+        // If others are in the messages of the last times, these are still of the old server.
+        for (others, heard) in [(true, 1), (false, 0)] {
+            let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+            let shop = async |known: &crate::subjects::Known, minute: i64, severity| {
+                story.wait_until(minute * 60);
+                let shop = Details::new("a", Nature::Task, severity, "t");
+                let mut events = vec![shop.about(SubjectKind::Site, "shop.example.com")];
+                if others && minute < 20 {
+                    let key = format!("b{minute}");
+                    let other = Details::new(key, Nature::Task, Severity::Warning, "t");
+                    events.push(other.about(SubjectKind::Server, "edge-1"));
+                }
+                let events = events.into_iter().map(Event::Firing).map(|event| Routed {
+                    implied: known.implied(&event),
+                    event: known.read(event),
+                    destinations: vec!["ops".into()],
+                });
+                let store = &story.worker.store;
+                let done = store.ingest("test", events.collect(), story.now());
+                done.await.unwrap();
+                story.work().await
+            };
+            let (old, new) = (on("edge-1"), on("edge-2"));
+            for minute in [0, 10] {
+                shop(&old, minute, Severity::Critical).await;
+                story.ends(minute + 5).await;
+            }
+            let broken = ChannelError::Failed("broken".into());
+            story.fake.errors.lock().unwrap().push(broken);
+            assert_eq!(sounds(&shop(&old, 20, Severity::Warning).await), 0);
+            story.worker.store.rename(new.clone()).await.unwrap();
+            let log = story.at(25, vec![]).await;
+            assert_eq!(sounds(&log), 1, "{log:?}");
+            // It gets as bad as it was the last times.
+            let log = shop(&new, 26, Severity::Critical).await;
+            assert_eq!(sounds(&log), heard, "{log:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
         let story = Story::new(true, "by = [\"severity\"]");
         for minute in [0, 10, 20] {

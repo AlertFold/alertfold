@@ -302,13 +302,14 @@ impl Subject {
         };
         let mut name = rest.split(ends).next().unwrap_or_default();
         // Nor who signs in, which goes before the site.
-        let site = name.split('/').next().unwrap_or_default();
         if self.kind != SubjectKind::Repository || !scheme.is_empty() {
+            let site = name.split('/').next().unwrap_or_default();
             name = &name[site.rfind('@').map_or(0, |at| at + 1)..];
         }
+        let site = name.split('/').next().unwrap_or_default();
         // Here it is known which part is the name, and what comes after is one of its files.
         if self.kind == SubjectKind::Repository
-            && name.starts_with("github.com/")
+            && site.eq_ignore_ascii_case("github.com")
             && let Some((end, _)) = name.match_indices('/').nth(2)
         {
             name = &name[..end];
@@ -436,8 +437,8 @@ mod tests {
             ),
             (
                 SubjectKind::Repository,
-                format!("https://github.com/acme/shop/blob/main/{long}"),
-                Some("https://github.com/acme/shop"),
+                format!("https://user@GitHub.com/acme/shop/blob/main/{long}"),
+                Some("https://GitHub.com/acme/shop"),
             ),
             (
                 SubjectKind::Repository,
