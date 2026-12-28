@@ -1,0 +1,61 @@
+name: ClusterFuzzLite PR fuzzing
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/**
+      - fuzz/**
+      - Cargo.toml
+      - Cargo.lock
+      - .clusterfuzzlite/**
+      - .github/workflows/cflite-pr.yml
+
+permissions: read-all
+
+concurrency:
+  group: cflite-pr-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build fuzzers
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@52ecc61cb587ee99c26825a112a21abf19c7448c
+        with:
+          language: rust
+          sanitizer: ${{ matrix.sanitizer }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run fuzzers
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@52ecc61cb587ee99c26825a112a21abf19c7448c
+        with:
+          language: rust
+          sanitizer: ${{ matrix.sanitizer }}
+          mode: code-change
+          fuzz-seconds: 120
+          report-timeouts: true
+          report-ooms: true
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cflite-pr-artifacts-${{ matrix.sanitizer }}
+          path: out/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
