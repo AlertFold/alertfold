@@ -119,12 +119,12 @@ acknowledged it, Alertfold sends its message again to notify you. After that it 
 
 - The time counts from when the alert became critical, or whatever severity it has now.
 - A group sends one reminder for all its alerts, when the oldest one needs it.
-- Acknowledge the alert to stop its reminders. If you release it, they start again from that
-  moment.
+- Acknowledge the alert to stop its reminders. If you release it, the time counts again from
+  that moment, or it joins the next reminder of its group if there is one.
 - While it is silenced there are none, and it doesn't change those of other alerts. One that
-  was due by then is sent when you remove the silence.
+  was due by then is sent as soon as you remove the silence.
 - After any other notification of the same message, the next reminder comes at least 30
-  minutes later.
+  minutes later, unless you remove a silence.
 
 Use `remind_after` to change when they are sent, and `remind_from` to change for which
 alerts. Alerts that `alone_from` sends in a message of their own have reminders too, and

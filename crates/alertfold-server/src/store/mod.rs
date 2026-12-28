@@ -90,7 +90,12 @@ pub struct Pending {
 impl Pending {
     /// Whether the destination does not know all of it, regardless of previous failures.
     pub fn waits(&self) -> bool {
-        self.told_revision < self.revision || self.due
+        self.changed() || self.due
+    }
+
+    /// Whether something about it changed since the destination was told.
+    pub fn changed(&self) -> bool {
+        self.told_revision < self.revision
     }
 }
 

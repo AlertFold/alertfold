@@ -229,13 +229,7 @@ impl Store for Sqlite {
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
                             d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
-                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences,
-                            (SELECT max(i.first_seen,
-                                 ifnull((SELECT max(at) FROM changes WHERE incident_id = i.id AND kind = 'released'), 0),
-                                 ifnull((SELECT min(at) FROM changes WHERE incident_id = i.id AND id > (
-                                     SELECT max(id) FROM changes WHERE incident_id = i.id
-                                       AND (severity = 'critical') * 2 + (severity = 'warning')
-                                           < (i.severity = 'critical') * 2 + (i.severity = 'warning'))), 0))) AS since, d.shared_id
+                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision
@@ -261,7 +255,10 @@ impl Store for Sqlite {
                 .optional()?;
             match next {
                 None => Ok(None),
-                Some((one, None)) => Ok(Some(Next::One(Box::new(one)))),
+                Some((mut one, None)) => {
+                    one.since = since(t, &one.incident)?;
+                    Ok(Some(Next::One(Box::new(one))))
+                }
                 Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id, now)?))),
             }
         })
@@ -1307,6 +1304,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     let continued: bool = row.get("continued")?;
     incident.returned_as = optional(row, "back_as", parse)?.filter(|_| continued);
     Ok(Pending {
+        since: incident.first_seen,
         incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
@@ -1316,7 +1314,6 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
         silences: row.get("silences")?,
-        since: time(row.get("since")?)?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -1325,25 +1322,44 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     })
 }
 
+/// Since when it is as severe as now, or more, and nobody was on it and left it.
+fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
+    let mut since = incident.first_seen;
+    if incident.status != Status::Open {
+        return Ok(since);
+    }
+    let mut changes = t.prepare_cached(
+        "SELECT at, kind, severity FROM changes WHERE incident_id = ?1 ORDER BY id DESC",
+    )?;
+    let mut changes = changes.query(params![incident.id])?;
+    while let Some(change) = changes.next()? {
+        if required(change, "severity", parse::<Severity>)? < incident.severity {
+            break;
+        }
+        since = time(change.get("at")?)?;
+        if required(change, "kind", ChangeKind::read)? == ChangeKind::Released {
+            break;
+        }
+    }
+    Ok(since)
+}
+
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
-    let members = t
+    let mut members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
-                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences,
-                            (SELECT max(i.first_seen,
-                                 ifnull((SELECT max(at) FROM changes WHERE incident_id = i.id AND kind = 'released'), 0),
-                                 ifnull((SELECT min(at) FROM changes WHERE incident_id = i.id AND id > (
-                                     SELECT max(id) FROM changes WHERE incident_id = i.id
-                                       AND (severity = 'critical') * 2 + (severity = 'warning')
-                                           < (i.severity = 'critical') * 2 + (i.severity = 'warning'))), 0))) AS since
+                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
                       i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id",
         )?
         .query_map(params![id, now.as_millisecond()], pending)?
-        .collect::<std::result::Result<_, _>>()?;
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for member in &mut members {
+        member.since = since(t, &member.incident)?;
+    }
     Ok(t.query_row(
         "SELECT * FROM shared_messages WHERE id = ?1",
         params![id],

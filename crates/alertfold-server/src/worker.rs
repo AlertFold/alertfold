@@ -359,7 +359,9 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     if news(group, rules).is_some() {
         Plan::Send
     } else if can_edit {
-        Plan::Edit
+        // If not, what was left for later no longer has to be told.
+        let edit = group.members.iter().any(Pending::changed);
+        if edit { Plan::Edit } else { Plan::Nothing }
     } else if group.members.iter().any(changed) {
         Plan::Send
     } else {
@@ -492,6 +494,8 @@ fn plan(pending: &Pending, rules: Option<&Rules>, can_edit: bool) -> Plan {
         Some(_) if rules.is_some_and(|rules| lasts(pending, rules)) => Plan::Send,
         // Editing makes no sound, and this has to be noticed.
         Some((_, before)) if now.0 == Status::Open && now.1 > before && !silenced => Plan::Send,
+        // What was left for later no longer has to be told.
+        Some(_) if !pending.changed() => Plan::Nothing,
         Some(_) if can_edit => Plan::Edit,
         Some(before) if before != now => Plan::Send,
         Some(_) => Plan::Nothing,
@@ -2566,16 +2570,25 @@ mod tests {
     #[tokio::test]
     async fn there_is_no_reminder_once_they_are_turned_off() {
         for off in ["remind_after = []", "remind_from = \"never\"", "gone"] {
-            for can_edit in [true, false] {
-                let mut story = Story::new(can_edit, "");
-                story.at(0, a(Severity::Critical)).await;
-                story.worker.grouping = if off == "gone" {
-                    Arc::default()
-                } else {
-                    let config: crate::grouping::GroupingConfig = toml::from_str(off).unwrap();
-                    Arc::new(config.rules(can_edit))
-                };
-                assert!(heard(&story, 1..=300).await.is_empty(), "{off}");
+            for more in ["", "alone_from = \"critical\""] {
+                for can_edit in [true, false] {
+                    let mut story = Story::new(can_edit, more);
+                    story.at(0, a(Severity::Critical)).await;
+                    story.worker.grouping = if off == "gone" {
+                        Arc::default()
+                    } else {
+                        let config: crate::grouping::GroupingConfig =
+                            toml::from_str(&format!("{off}\n{more}")).unwrap();
+                        Arc::new(config.rules(can_edit))
+                    };
+                    // Nothing at all: a message that was deleted would be sent again.
+                    *story.fake.errors.lock().unwrap() = vec![ChannelError::Gone];
+                    let what = format!("{off} {more} {can_edit}");
+                    assert!(story.at(60, vec![]).await.is_empty(), "{what}");
+                    assert_eq!(story.fake.errors.lock().unwrap().len(), 1, "{what}");
+                    let next = story.worker.store.next_attempt("ops").await.unwrap();
+                    assert_eq!(next, None, "{what}");
+                }
             }
         }
     }
