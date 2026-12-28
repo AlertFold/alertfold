@@ -88,8 +88,9 @@ jobs:
 
   sonar:
     needs: [test, web]
-    # Skip release tag calls and fork pull requests (which have no SONAR_TOKEN).
-    if: github.event_name != 'workflow_call' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # Only main and the branches of this repository have the token. A release does not, and
+    # here its event is the `push` of the tag, not `workflow_call`.
+    if: github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
