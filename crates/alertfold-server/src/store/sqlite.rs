@@ -1230,12 +1230,16 @@ fn told(
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
-         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents WHERE id = ?1
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8,
+                -- Not if somebody silenced it since.
+                ?9 AND ?11 = (
+                    SELECT count(*) FROM changes WHERE incident_id = ?1 AND kind = 'silenced'),
+                ?10
+         FROM incidents WHERE id = ?1
          ON CONFLICT DO UPDATE SET
              revision = excluded.revision, status = excluded.status,
              severity = excluded.severity, refs = excluded.refs,
-             heard = excluded.heard, knows = excluded.knows AND ?11 = (
-                 SELECT count(*) FROM changes WHERE incident_id = ?1 AND kind = 'silenced'),
+             heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
              attempts = 0, last_error = NULL",
         params![

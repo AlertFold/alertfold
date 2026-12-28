@@ -1352,6 +1352,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nor_if_it_ended_in_the_silence_before_the_message_arrived() {
+        use crate::store::{Action, Next};
+        let story = Story::new(true, "");
+        for minute in [0, 10, 20] {
+            story.at(minute, a(Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.arrive(30, a(Severity::Info)).await;
+        let worker = &story.worker;
+        let store = &worker.store;
+        let next = store.next_pending("ops", Arc::clone(&worker.grouping), story.now());
+        let Some(Next::Group(group)) = next.await.unwrap() else {
+            panic!("it has nothing to tell");
+        };
+        // It was not told yet, so its delivery is deleted.
+        story.act(Action::Silence(Some(3_600))).await;
+        story.arrive(31, vec![Event::resolved("a")]).await;
+        let settled = settle(group.clone(), &worker.rules(&group), true);
+        let refs = group.refs.clone();
+        let delivered = store.group_delivered("ops", settled, refs, story.now());
+        delivered.await.unwrap();
+        story.work().await;
+        let log = story.at(35, a(Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn among_others_that_are_open_only_the_third_time_makes_a_sound() {
         let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
         let both = vec![other("b", Severity::Warning), other("a", Severity::Warning)];
