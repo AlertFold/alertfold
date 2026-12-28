@@ -56,10 +56,9 @@ With all of them, you are notified when an alert gets worse, keeps coming back o
 a critical alert that is still open doesn't wait for `wait_seconds`. A critical alert that ended
 before it could be sent waits like the others, but you are always told about it.
 
-> [!IMPORTANT]
-> Once a message has been sent, the next change waits for `update_seconds`, also if it is a
-> critical alert. That is up to 5 minutes in an email with `"quiet"`. If you depend on email,
-> set a lower `update_seconds`, or send critical alerts to a chat or a phone too.
+A critical alert doesn't wait for `update_seconds` either. If the group already told you about
+another critical alert, it waits until a minute after the last notification, so that many of them
+don't send a message each.
 
 ## How it works
 
@@ -326,13 +325,13 @@ destinations = ["phone"]
 
 ### Email that doesn't fill your inbox
 
-`"quiet"` sends an email every 5 minutes at most for each group. This lowers it to 2 minutes,
-so that a critical alert that joins others waits less:
+`"quiet"` sends an email every 5 minutes at most for each group, except for critical alerts.
+This raises it to 15 minutes:
 
 ```toml
 [destinations.grouping]
 preset = "quiet"
-update_seconds = 120
+update_seconds = 900
 ```
 
 ### Updates once a day
@@ -410,8 +409,8 @@ First look in the web interface to see if Alertfold received it. If it did:
 ### An alert arrives late
 
 - `wait_seconds` holds the first message. It is `60` with `"quiet"`.
-- `update_seconds` holds the next ones, whatever their severity. It is up to `300` with
-  `"quiet"`.
+- `update_seconds` holds the next ones, up to `300` with `"quiet"`. A critical alert waits for a
+  minute at most, and only if the group already told you about another one.
 
 ### There are too many notifications
 
@@ -443,7 +442,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 | `preset` | `"balanced"` | `"loud"`, `"balanced"`, `"quiet"` | How much noise to make. See [Presets](#presets) |
 | `wait_seconds` | `0` | `0` to `3600` | How long to hold the first alert so that others can join it. Open alerts at or above `tell_from` don't wait |
 | `skip_brief` | `false` | | Don't send alerts that end before `wait_seconds` is over. It has no effect if `wait_seconds` is `0`. See [Brief alerts](#brief-alerts) |
-| `update_seconds` | `10` | `0` to `3600` | Minimum time between a message and its next change, whatever the change is. Defaults to `60` where [messages can't be edited](#messages-that-cant-be-edited). Button presses are applied immediately |
+| `update_seconds` | `10` | `0` to `3600` | Minimum time between a message and its next change. [Critical alerts](#presets) don't wait for it, unless `tell_from` is `"never"`. Defaults to `60` where [messages can't be edited](#messages-that-cant-be-edited). Button presses are applied immediately |
 
 ### What notifies you again
 
