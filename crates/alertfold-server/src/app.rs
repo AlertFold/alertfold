@@ -31,11 +31,11 @@ use crate::{
         },
         webhook::Webhook,
     },
-    config::{Access, Config, ConfigError, MIN_SECRET_LENGTH},
+    config::{Access, Config, ConfigError, MIN_KEY_LENGTH, MIN_PASSWORD_LENGTH},
     jobs::{self, Jobs},
     modules::crowdsec::health::Engine,
     routing,
-    settings::{Destination, Settings, Source, SourceKind},
+    settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
     store::{Routed, Sqlite, Store, StoreError},
     worker::Worker,
@@ -81,7 +81,7 @@ impl App {
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
         settings.validate().map_err(ConfigError::Invalid)?;
-        let tokens = tokens(&settings.sources)?;
+        let tokens = tokens(&access, &settings)?;
         let password = access.password.as_ref();
         let password = password.map(|password| hash(password.expose()));
 
@@ -263,7 +263,7 @@ impl App {
 /// What can be wrong with a configuration once its secrets are read.
 pub fn check(config: &Config) -> Result<(), StartError> {
     let settings = &config.settings;
-    tokens(&settings.sources)?;
+    tokens(&config.access, settings)?;
     let http = http_client()?;
     let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory()?);
     let mut telegrams = Vec::new();
@@ -276,22 +276,48 @@ pub fn check(config: &Config) -> Result<(), StartError> {
     Ok(())
 }
 
-fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
+/// The hash of the token of each source, if no secret is easy to guess. It says all
+/// that is wrong, so that it can be fixed at once.
+fn tokens(access: &Access, settings: &Settings) -> Result<Vec<Hash>, ConfigError> {
+    let mut problems = Vec::new();
+    let mut measure = |what: String, secret: &Secret, least: usize| {
+        // Bytes are not characters.
+        if secret.expose().chars().count() < least {
+            problems.push(format!("{what} is shorter than {least} characters"));
+        }
+    };
+    if let Some(password) = &access.password {
+        measure(
+            "the password of [web]".to_owned(),
+            password,
+            MIN_PASSWORD_LENGTH,
+        );
+    }
+    for source in &settings.sources {
+        let what = format!("the token of source {:?}", source.name);
+        measure(what, &source.token, MIN_KEY_LENGTH);
+    }
+    for destination in &settings.destinations {
+        let webhook = destination.webhook.as_ref();
+        if let Some(secret) = webhook.and_then(|webhook| webhook.secret.as_ref()) {
+            let what = format!("the webhook secret of destination {:?}", destination.name);
+            measure(what, secret, MIN_KEY_LENGTH);
+        }
+    }
+    if !problems.is_empty() {
+        problems.push("make long random ones, such as with: openssl rand -hex 32".to_owned());
+        return Err(ConfigError::Invalid(problems.join("; ")));
+    }
     let mut hashes = Vec::new();
-    for source in sources {
-        let token = &source.token;
-        let problem = if token.expose().len() < MIN_SECRET_LENGTH {
-            format!("is shorter than {MIN_SECRET_LENGTH} characters")
-        } else if hashes.contains(&hash(token.expose())) {
-            "is also another source's".to_owned()
-        } else {
-            hashes.push(hash(token.expose()));
-            continue;
-        };
-        return Err(ConfigError::Invalid(format!(
-            "the token of source {:?} {problem}",
-            source.name
-        )));
+    for source in &settings.sources {
+        let token = hash(source.token.expose());
+        if hashes.contains(&token) {
+            return Err(ConfigError::Invalid(format!(
+                "the token of source {:?} is also another source's",
+                source.name
+            )));
+        }
+        hashes.push(token);
     }
     Ok(hashes)
 }

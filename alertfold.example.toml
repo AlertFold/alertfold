@@ -12,13 +12,14 @@ retention_days = 90
 # Use no_password = true instead of a password if something else protects the web
 # interface. See docs/deployment.md.
 username = "admin"
+# At least 16 characters.
 password = { env = "ALERTFOLD_WEB_PASSWORD" }
 # Header in which your reverse proxy sends the username.
 # user_header = "Remote-User"
 
 # ---------------------------------------------------------------- sources
 # Tools send their alerts to /api/v1/events. Each source needs its own token of at
-# least 16 characters. Generate one with: openssl rand -hex 32
+# least 32 characters. Generate one with: openssl rand -hex 32
 
 [[sources]]
 name = "prometheus"

@@ -5,7 +5,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use alertfold::{
-    app::App,
+    app::{self, App},
     channels::telegram::onboarding,
     config::Config,
     http,
@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
 
-const EVENTS_TOKEN: &str = "events-token-0123456789";
-const GATUS_TOKEN: &str = "gatus-token-0123456789";
-const CROWDSEC_TOKEN: &str = "crowdsec-token-0123456789";
+const EVENTS_TOKEN: &str = "events-token-0123456789-0123456789";
+const GATUS_TOKEN: &str = "gatus-token-0123456789-0123456789";
+const CROWDSEC_TOKEN: &str = "crowdsec-token-0123456789-0123456789";
 
 struct Running {
     address: SocketAddr,
@@ -89,7 +89,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         ("events", EVENTS_TOKEN),
         ("gatus", GATUS_TOKEN),
         ("bot", "1:bot"),
-        ("web", "web-password"),
+        ("web", "web-password-0123"),
         ("crowdsec", CROWDSEC_TOKEN),
     ];
     let files: Vec<_> = secrets
@@ -179,7 +179,7 @@ impl Running {
     async fn read(&self, path: &str) -> Value {
         let request = reqwest::Client::new().get(self.url(&format!("/api/v1/{path}")));
         let response = request
-            .basic_auth("admin", Some("web-password"))
+            .basic_auth("admin", Some("web-password-0123"))
             .send()
             .await
             .unwrap();
@@ -310,7 +310,7 @@ async fn the_pages_and_what_they_read_need_the_password() {
         for credentials in [
             None,
             Some(("admin", "wrong")),
-            Some(("other", "web-password")),
+            Some(("other", "web-password-0123")),
             Some(("admin", EVENTS_TOKEN)),
         ] {
             let mut request = http.get(running.url(path));
@@ -327,7 +327,7 @@ async fn the_pages_and_what_they_read_need_the_password() {
 
     let get = async |path: &str| {
         let request = http.get(running.url(path));
-        let request = request.basic_auth("admin", Some("web-password"));
+        let request = request.basic_auth("admin", Some("web-password-0123"));
         request.send().await.unwrap()
     };
     // Whether the pages are in this build or not.
@@ -474,7 +474,7 @@ async fn the_playground_shows_a_message_and_sends_it() {
             body[key] = value.clone();
         }
         let request = http.post(running.url(path)).json(&body);
-        let request = request.basic_auth("admin", Some("web-password"));
+        let request = request.basic_auth("admin", Some("web-password-0123"));
         let response = request.send().await.unwrap();
         let status = response.status().as_u16();
         (status, response.text().await.unwrap())
@@ -558,7 +558,7 @@ async fn the_playground_is_not_for_other_websites_or_strangers() {
         let request = || reqwest::Client::new().post(running.url(path));
         let stranger = request().json(&body).send().await.unwrap();
         assert_eq!(stranger.status(), 401);
-        let known = || request().basic_auth("admin", Some("web-password"));
+        let known = || request().basic_auth("admin", Some("web-password-0123"));
         let other = known().header("sec-fetch-site", "cross-site").json(&body);
         assert_eq!(other.send().await.unwrap().status(), 403);
         // What a form of another website can send without asking.
@@ -579,7 +579,7 @@ async fn an_alert_can_be_handled_from_its_page() {
         reqwest::Client::new().post(url)
     };
     let act = async |id: i64, body: Value| {
-        let request = request(id).basic_auth("admin", Some("web-password"));
+        let request = request(id).basic_auth("admin", Some("web-password-0123"));
         let request = request.header("remote-user", "Mira");
         request.json(&body).send().await.unwrap()
     };
@@ -621,7 +621,7 @@ async fn an_alert_can_be_handled_from_its_page() {
     assert_eq!(overview["tallies"][0]["silenced"], true);
     let invalid = reqwest::Client::new()
         .get(running.url("/api/v1/incidents?open=true&acknowledged=maybe"))
-        .basic_auth("admin", Some("web-password"))
+        .basic_auth("admin", Some("web-password-0123"))
         .send()
         .await
         .unwrap();
@@ -643,7 +643,7 @@ async fn an_alert_can_be_handled_from_its_page() {
     let body = json!({"action": "release"});
     let stranger = request(1).json(&body).send().await.unwrap();
     assert_eq!(stranger.status(), 401);
-    let known = || request(1).basic_auth("admin", Some("web-password"));
+    let known = || request(1).basic_auth("admin", Some("web-password-0123"));
     let other = known().header("sec-fetch-site", "cross-site").json(&body);
     assert_eq!(other.send().await.unwrap().status(), 403);
     let form = known().header("content-type", "text/plain");
@@ -673,7 +673,7 @@ async fn a_token_only_does_what_it_may() {
 
 #[tokio::test]
 async fn github_signs_instead_of_sending_a_token() {
-    let token = TempFile::new("github-code", "alertfold-server");
+    let token = TempFile::new("github-code", "alertfold-server-0123456789-0123");
     let source = format!(
         "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
         token.0.display()
@@ -688,8 +688,8 @@ async fn github_signs_instead_of_sending_a_token() {
             .body(body);
         request.send().await.unwrap().status().as_u16()
     };
-    // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server
-    let signature = "sha256=15278430c601a917dd987b74a7f277113c1a79abca058e14b2e03119653a46ae";
+    // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server-0123456789-0123
+    let signature = "sha256=1663453fe35c762b192047b10ca1d6c7b801127b36945052c11ee1c4af44c72d";
     assert_eq!(send(signature, format!("{body} ")).await, 401);
     assert_eq!(send("sha256=00", body.to_owned()).await, 401);
     assert_eq!(send(signature, " ".repeat(MEGABYTE + 1)).await, 413);
@@ -890,4 +890,57 @@ async fn only_a_valid_start_forgets_a_removed_destination() {
         .await
         .unwrap();
     assert!(store.channel_state("ops", "chat").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn secrets_that_are_easy_to_guess_do_not_start() {
+    let start = async |password: usize, token: usize, secret: usize| {
+        let test = format!("short-{password}-{token}-{secret}");
+        let file = |name: &str, length: usize| {
+            // Of two bytes, as characters are what counts.
+            TempFile::new(&format!("{test}-{name}"), &"ñ".repeat(length))
+        };
+        let (password, token) = (file("password", password), file("token", token));
+        let secret = file("secret", secret);
+        let config = Config::parse(&format!(
+            r#"
+            [web]
+            password = {{ file = '{}' }}
+            [[sources]]
+            name = "script"
+            kind = "events"
+            token = {{ file = '{}' }}
+            [[destinations]]
+            name = "hook"
+            webhook = {{ url = "http://127.0.0.1:9", secret = {{ file = '{}' }} }}
+            "#,
+            password.0.display(),
+            token.0.display(),
+            secret.0.display(),
+        ));
+        let config = config.unwrap().read_secrets().unwrap();
+        let checked = app::check(&config).map_err(|error| error.to_string());
+        let (_stop, stopped) = watch::channel(false);
+        let store = Arc::new(Sqlite::in_memory().unwrap());
+        let started = App::start(config.access, config.settings, store, &stopped).await;
+        let started = started.map(|_| ()).map_err(|error| error.to_string());
+        assert_eq!(checked, started);
+        started
+    };
+    assert_eq!(start(16, 32, 32).await, Ok(()));
+    let password = "the password of [web] is shorter than 16 characters";
+    let token = "the token of source \"script\" is shorter than 32 characters";
+    let secret = "the webhook secret of destination \"hook\" is shorter than 32 characters";
+    for (lengths, wrong) in [
+        ((15, 32, 32), vec![password]),
+        ((16, 31, 32), vec![token]),
+        ((16, 32, 31), vec![secret]),
+        // All at once.
+        ((15, 31, 31), vec![password, token, secret]),
+    ] {
+        let error = start(lengths.0, lengths.1, lengths.2).await.unwrap_err();
+        for problem in [password, token, secret] {
+            assert_eq!(error.contains(problem), wrong.contains(&problem), "{error}");
+        }
+    }
 }
