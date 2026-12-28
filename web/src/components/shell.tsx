@@ -141,6 +141,7 @@ function Item(props: {
   notice?: { severity: Severity; count?: number; text: string }
 }) {
   const { active, icon: Icon, notice } = props
+  const many = (notice?.count ?? 0) > 99
   return (
     <Link
       to={props.to}
@@ -160,12 +161,12 @@ function Item(props: {
           title={notice.text}
           className={cn(
             'flex items-center gap-1 text-sm tabular-nums lg:absolute lg:top-1.5 lg:gap-0.5 lg:text-xs',
-            // Three digits do not fit next to the icon.
-            (notice.count ?? 0) > 99 ? 'lg:right-0.5' : 'lg:left-[calc(50%+0.75rem)]',
+            // It does not fit next to the icon.
+            many ? 'lg:right-0.5' : 'lg:left-[calc(50%+0.75rem)]',
           )}
         >
           <Mark severity={notice.severity} />
-          <span aria-hidden>{notice.count}</span>
+          <span aria-hidden>{many ? '99+' : notice.count}</span>
           <span className="sr-only">, {notice.text}</span>
         </span>
       )}
