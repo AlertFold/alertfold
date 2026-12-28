@@ -4,19 +4,22 @@
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use alertfold_sdk::{Link, Nature, Severity};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use minijinja::{
-    AutoEscape, Environment, Error, ErrorKind, Output, State, UndefinedBehavior, Value,
-    value::Serde,
+    AutoEscape, Environment, Error, ErrorKind, Output, State, UndefinedBehavior, Value, context,
+    filters,
+    machinery::{Token, tokenize},
+    syntax::SyntaxConfig,
+    value::{Enumerator, Object, Rest, Serde, ValueKind},
 };
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use super::markup::{Node, Rules, escape, plain};
+use super::markup::{Node, Rules, escape, is_blank, plain};
 use crate::{
     incident::{Group, Incident, Silence, Status},
     web,
@@ -78,11 +81,24 @@ pub struct Drawn {
     pub text_nodes: Vec<Node>,
 }
 
+impl Drawn {
+    /// Its text without format, for a channel that always has to have one.
+    pub fn body(&self) -> String {
+        let nodes = match is_blank(&self.text_nodes) {
+            true => &self.title_nodes,
+            false => &self.text_nodes,
+        };
+        plain(nodes)
+    }
+}
+
 /// Why a message cannot be sent.
 #[derive(Debug, PartialEq)]
 pub enum Wrong {
     /// It may be right with less in it.
     TooLong(String),
+    /// It may be what is wanted for other alerts.
+    Empty,
     Other(String),
 }
 
@@ -102,6 +118,7 @@ impl From<Wrong> for String {
     fn from(wrong: Wrong) -> Self {
         match wrong {
             Wrong::TooLong(why) | Wrong::Other(why) => why,
+            Wrong::Empty => "the message is empty".to_owned(),
         }
     }
 }
@@ -119,6 +136,8 @@ impl Wrong {
 pub struct Template {
     source: String,
     environment: Environment<'static>,
+    /// See [`grows`].
+    grows: bool,
 }
 
 /// A template that makes JSON: each value is written as JSON too, with its quotes.
@@ -281,8 +300,17 @@ impl Template {
             Format::Message | Format::Email => write,
         });
         environment.add_filter("time", time);
-        // A label that an alert does not have is empty.
-        environment.set_undefined_behavior(UndefinedBehavior::Lenient);
+        environment.add_filter("default", default);
+        environment.add_filter("d", default);
+        // See [`grows`]: these do it too.
+        for filter in ["batch", "chain", "groupby", "slice", "zip"] {
+            environment.remove_filter(filter);
+        }
+        for function in ["dict", "namespace"] {
+            environment.remove_global(function);
+        }
+        // What an alert does not have is empty, such as the address of its first link.
+        environment.set_undefined_behavior(UndefinedBehavior::Chainable);
         environment.set_fuel(Some(FUEL));
         environment
             .add_template_owned(NAME, source.clone())
@@ -303,6 +331,7 @@ impl Template {
                 variables.join(", ")
             )),
             None => Ok(Self {
+                grows: grows(&source),
                 source,
                 environment,
             }),
@@ -311,9 +340,9 @@ impl Template {
 
     /// A message that the channel should take, or what is wrong with it. If it is
     /// too long, with less of what the alert says.
-    fn render(&self, dialect: &Dialect, incident: &Incident) -> Result<Drawn, String> {
+    fn render(&self, dialect: &Dialect, incident: &Incident) -> Result<Drawn, Wrong> {
         if dialect.format == Format::Json {
-            return Ok(self.draw(dialect, &Variables::new(incident))?);
+            return self.draw(dialect, &Variables::new(incident));
         }
         let mut short = incident.clone();
         short.summary = shorten(incident.summary.trim(), dialect.summary);
@@ -330,7 +359,7 @@ impl Template {
         loop {
             match self.draw(dialect, &Variables::new(&short)) {
                 Err(Wrong::TooLong(_)) if shrink(&mut short) => {}
-                result => return Ok(result?),
+                result => return result,
             }
         }
     }
@@ -344,7 +373,41 @@ impl Template {
         self.write(&Variables::new(incident))
     }
 
+    /// A name inside a value that no alert has, such as `link.address`. For a message
+    /// it is empty, so nobody would know.
+    fn typo(&self, full: &Incident) -> Option<String> {
+        self.typo_in(&Variables::new(full))
+    }
+
+    fn typo_in(&self, variables: &impl Serialize) -> Option<String> {
+        if self.grows {
+            return None;
+        }
+        let any = |alert: Value| context! { labels => Value::from_object(AnyLabel), ..alert };
+        let all = Value::from(Serde(variables));
+        let all = match all.get_attr("alerts") {
+            Ok(alerts) if !alerts.is_undefined() => {
+                let alerts: Vec<Value> = alerts.try_iter().ok()?.map(any).collect();
+                context! { alerts => alerts, ..all }
+            }
+            _ => any(all),
+        };
+        let mut environment = self.environment.clone();
+        environment.set_undefined_behavior(UndefinedBehavior::SemiStrict);
+        let error = environment.get_template(NAME).ok()?.render(all).err()?;
+        let line = error.line().map(|line| format!("line {line}: "));
+        (error.kind() == ErrorKind::UndefinedError).then(|| {
+            format!(
+                "{}it uses something that no alert has",
+                line.unwrap_or_default()
+            )
+        })
+    }
+
     fn write(&self, variables: &impl Serialize) -> Result<String, String> {
+        if self.grows {
+            return Err("it makes too many lists: to join texts, use ~".to_owned());
+        }
         self.environment
             .get_template(NAME)
             .and_then(|template| template.render(Value::from(Serde(variables))))
@@ -369,20 +432,28 @@ fn shrink(incident: &mut Incident) -> bool {
 
 impl GroupTemplate {
     /// Names as many alerts as fit, up to those it is told to.
-    fn render(&self, dialect: &Dialect, group: &Group) -> Result<Drawn, String> {
+    fn render(&self, dialect: &Dialect, group: &Group) -> Result<Drawn, Wrong> {
         with_alerts(group, |variables| self.0.draw(dialect, variables))
+    }
+
+    fn typo(&self, group: &Group) -> Option<String> {
+        with_alerts(group, |variables| Ok(self.0.typo_in(variables)))
+            .ok()
+            .flatten()
     }
 
     /// The same, but only what the template writes.
     pub fn write(&self, group: &Group) -> Result<String, String> {
-        with_alerts(group, |variables| Ok(self.0.write(variables)?))
+        Ok(with_alerts(group, |variables| {
+            Ok(self.0.write(variables)?)
+        })?)
     }
 }
 
 fn with_alerts<T>(
     group: &Group,
     draw: impl Fn(&GroupVariables<'_>) -> Result<T, Wrong>,
-) -> Result<T, String> {
+) -> Result<T, Wrong> {
     let short: Vec<Incident> = group
         .listed()
         .into_iter()
@@ -414,7 +485,7 @@ fn with_alerts<T>(
         });
         // It may be because there are too many.
         if drawn.is_ok() || named <= 1 {
-            return Ok(drawn?);
+            return drawn;
         }
         named = named * 2 / 3;
     }
@@ -425,7 +496,8 @@ impl Dialect {
     fn read(&self, written: &str) -> Result<Drawn, Wrong> {
         let written = written.trim();
         if self.format == Format::Json {
-            serde_json::from_str::<IgnoredAny>(written)
+            // Read whole: with too many lists inside others, few could read it.
+            serde_json::from_str::<serde_json::Value>(written)
                 .map_err(|error| format!("it does not make valid JSON: {error}"))?;
             return Ok(Drawn {
                 text: written.to_owned(),
@@ -454,11 +526,10 @@ impl Dialect {
             title_nodes,
             text_nodes,
         };
-        if plain(&drawn.title_nodes).trim().is_empty() && plain(&drawn.text_nodes).trim().is_empty()
-        {
-            return Err("the message is empty".into());
+        if is_blank(&drawn.title_nodes) && is_blank(&drawn.text_nodes) {
+            return Err(Wrong::Empty);
         }
-        if self.titled && plain(&drawn.title_nodes).trim().is_empty() {
+        if self.titled && is_blank(&drawn.title_nodes) {
             return Err("the first line is the title, and it is empty".into());
         }
         (self.check)(&drawn)?;
@@ -522,6 +593,8 @@ pub struct Templates {
     own: Own,
     standard: Option<Template>,
     standard_group: Option<GroupTemplate>,
+    /// What is wrong with them whatever comes, since it started.
+    known: Vec<(Key, String)>,
     /// Why the last message about a nature could not use its template.
     problems: Mutex<BTreeMap<Key, String>>,
 }
@@ -552,29 +625,24 @@ impl Templates {
             own,
             standard: dialect.template(dialect.standard).ok(),
             standard_group: GroupTemplate::try_from(dialect.standard_group.to_owned()).ok(),
+            known: Vec::new(),
             problems: Mutex::default(),
         };
-        let problems = Nature::ALL.iter().flat_map(|&nature| made.try_out(nature));
-        let problems = problems.collect();
+        let known = Nature::ALL.iter().flat_map(|&nature| made.try_out(nature));
         Self {
-            problems: Mutex::new(problems),
+            known: known.collect(),
             ..made
         }
     }
 
-    /// What is wrong with those of a nature, whatever the alert.
+    /// What is wrong with those of a nature.
     fn try_out(&self, nature: Nature) -> Vec<(Key, String)> {
-        /// One that works for some alert may be right.
-        fn always(results: Vec<Result<Drawn, String>>) -> Option<String> {
-            let count = results.len();
-            let wrong: Vec<String> = results.into_iter().filter_map(Result::err).collect();
-            (wrong.len() == count).then(|| wrong.into_iter().next())?
-        }
-        let samples = samples(nature);
         let mut problems = Vec::new();
         if let Some(own) = self.own(nature) {
-            let results = samples.iter().map(|one| own.render(self.dialect, one));
-            let why = always(results.collect());
+            let results = samples(nature)
+                .into_iter()
+                .map(|(which, one)| (which, own.render(self.dialect, &one)));
+            let why = own.typo(&full(nature)).or_else(|| worst(results.collect()));
             problems.extend(why.map(|why| ((self.dialect.key, nature), why)));
         }
         if let Some(own) = self.own_group(nature) {
@@ -586,9 +654,18 @@ impl Templates {
                 news: Severity::Critical,
                 page: Some("https://alerts.example.com".to_owned()),
             };
-            let one = samples.iter().take(1).cloned().collect();
-            let results = [group(samples), group(one)].map(|one| own.render(self.dialect, &one));
-            let why = always(results.into());
+            let all = group(samples(nature).into_iter().map(|(_, one)| one).collect());
+            let few = Group {
+                list: 1,
+                page: None,
+                ..all.clone()
+            };
+            let why = own.typo(&group(vec![full(nature); 2])).or_else(|| {
+                worst(vec![
+                    ("several alerts", own.render(self.dialect, &all)),
+                    ("more than it names", own.render(self.dialect, &few)),
+                ])
+            });
             problems.extend(why.map(|why| ((GROUP_KEY, nature), why)));
         }
         problems
@@ -645,7 +722,7 @@ impl Templates {
     fn choose(
         &self,
         key: Key,
-        own: Option<Result<Drawn, String>>,
+        own: Option<Result<Drawn, Wrong>>,
         standard: impl Fn() -> Drawn,
     ) -> Told {
         match own {
@@ -658,7 +735,7 @@ impl Templates {
             }
             own => {
                 if let Some(Err(why)) = own {
-                    self.blame(key, Some(why));
+                    self.blame(key, Some(why.into()));
                 }
                 Told::only(standard())
             }
@@ -684,12 +761,15 @@ impl Templates {
     /// What a message would say with another template, or with the one there is.
     pub fn preview(&self, incident: &Incident, template: Option<&str>) -> Result<Drawn, String> {
         match template {
-            Some(source) => self
-                .dialect
-                .template(source)?
-                .render(self.dialect, incident),
+            Some(source) => {
+                let template = self.dialect.template(source)?;
+                match template.typo(&full(incident.nature)) {
+                    Some(typo) => Err(typo),
+                    None => Ok(template.render(self.dialect, incident)?),
+                }
+            }
             None => match self.own(incident.nature) {
-                Some(own) => own.render(self.dialect, incident),
+                Some(own) => Ok(own.render(self.dialect, incident)?),
                 None => Ok(self.standard(incident)),
             },
         }
@@ -721,7 +801,8 @@ impl Templates {
     /// The first of them.
     pub fn problem(&self) -> Option<String> {
         let problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
-        let ((name, nature), why) = problems.first_key_value()?;
+        let known = self.known.first().map(|(key, why)| (key, why));
+        let ((name, nature), why) = problems.first_key_value().or(known)?;
         Some(format!("cannot use the {name} for {nature}: {why}"))
     }
 }
@@ -734,30 +815,76 @@ impl Dialect {
     }
 }
 
-/// An open alert with all that it can have, one that ended, and one with only what
-/// all of them have.
-fn samples(nature: Nature) -> Vec<Incident> {
-    let link = |title: &str, url: &str| Link {
-        title: title.to_owned(),
-        url: url.to_owned(),
+/// What is wrong in some of them, and in which. A message can be empty for some
+/// alerts, but not for all.
+fn worst(results: Vec<(&str, Result<Drawn, Wrong>)>) -> Option<String> {
+    let count = results.len();
+    let wrong: Vec<_> = results
+        .into_iter()
+        .filter_map(|(which, result)| Some((which, result.err()?)))
+        .collect();
+    let all = wrong.len() == count;
+    let (which, why) = wrong
+        .into_iter()
+        .find(|(_, why)| all || !matches!(why, Wrong::Empty))?;
+    let why = String::from(why);
+    Some(if all {
+        why
+    } else {
+        format!("with {which}: {why}")
+    })
+}
+
+/// An alert with all that one can have.
+fn full(nature: Nature) -> Incident {
+    let one = Incident::example(nature, Severity::Critical);
+    let link = Link {
+        title: "Graph".to_owned(),
+        url: "https://example.com".to_owned(),
     };
-    let full = Incident {
-        links: vec![
-            link("Graph", "https://example.com"),
-            link("Alertfold", "https://alerts.example.com/alerts/1"),
-        ],
+    Incident {
+        links: vec![link; 10],
+        about: one.about.iter().cycle().take(10).cloned().collect(),
         acknowledged_by: Some("Mira".to_owned()),
         silenced: Some(Silence {
             by: "Mira".to_owned(),
-            until: Some(Timestamp::now()),
+            until: Some(one.last_seen),
         }),
-        ..Incident::example(nature, Severity::Critical)
+        resolved_at: Some(one.last_seen),
+        returned_as: Some(Severity::Critical),
+        ..one
+    }
+}
+
+/// One for each way in which an alert can be, as a template can say something else in
+/// each.
+fn samples(nature: Nature) -> [(&'static str, Incident); 6] {
+    let open = Incident {
+        resolved_at: None,
+        returned_as: None,
+        ..full(nature)
+    };
+    let hour = SignedDuration::from_hours(1);
+    let again = Incident {
+        severity: Severity::Warning,
+        episode: 3,
+        recurring_since: open.first_seen.checked_sub(hour).unwrap_or(open.first_seen),
+        reminder: open.first_seen.checked_add(hour).ok(),
+        ..open.clone()
     };
     let over = Incident {
         status: Status::Resolved,
-        resolved_at: Some(full.last_seen),
-        silenced: None,
-        ..full.clone()
+        resolved_at: Some(open.last_seen),
+        ..open.clone()
+    };
+    let quiet = Incident {
+        resolved_at: open.last_seen.checked_add(hour).ok(),
+        ..over.clone()
+    };
+    let worse = Incident {
+        severity: Severity::Warning,
+        returned_as: Some(Severity::Critical),
+        ..over.clone()
     };
     let bare = Incident {
         status: Status::Notice,
@@ -767,7 +894,108 @@ fn samples(nature: Nature) -> Vec<Incident> {
         about: Vec::new(),
         ..Incident::example(nature, Severity::Info)
     };
-    vec![full, over, bare]
+    [
+        ("an open alert", open),
+        ("a reminder of one that keeps coming back", again),
+        ("a resolved alert", over),
+        ("one closed without news of it", quiet),
+        ("one that came back worse", worse),
+        ("one with only a title", bare),
+    ]
+}
+
+/// The labels of an alert when a template is tried: any could be there.
+#[derive(Debug)]
+struct AnyLabel;
+
+impl Object for AnyLabel {
+    fn get_value(self: &Arc<Self>, _: &Value) -> Option<Value> {
+        Some(Value::from("1"))
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Str(&["team"])
+    }
+}
+
+/// Whether it could make a list that has itself several times, again and again. That is
+/// not counted as steps, and with some more it takes all the memory.
+fn grows(source: &str) -> bool {
+    let mut ways = 0;
+    let mut repeats = false;
+    // Each bracket that is open: whether it is a list, its commas, and whether it has
+    // more than fixed values.
+    let mut open: Vec<(bool, usize, bool)> = Vec::new();
+    let mut after_value = false;
+    let mut names_of_for = false;
+    for token in tokenize(source, false, SyntaxConfig::default()) {
+        // The template would not have been read.
+        let Ok((token, _)) = token else { return true };
+        let was_value = std::mem::replace(&mut after_value, false);
+        match token {
+            Token::BlockStart | Token::VariableStart => {
+                open = vec![(true, 0, false)];
+                names_of_for = false;
+            }
+            Token::Ident(name) => {
+                repeats |= REPEATS.contains(&name);
+                names_of_for |= name == "for";
+                names_of_for &= name != "in";
+                after_value = !WORDS.contains(&name);
+                if let Some((_, _, values)) = open.last_mut() {
+                    *values |= after_value && !["true", "false", "none"].contains(&name);
+                }
+            }
+            Token::Plus => ways += 1,
+            Token::Comma if !names_of_for => {
+                if let Some((_, commas, _)) = open.last_mut() {
+                    *commas += 1;
+                }
+            }
+            Token::BracketOpen | Token::BraceOpen => open.push((!was_value, 1, false)),
+            Token::ParenOpen => open.push((!was_value, 0, false)),
+            Token::BracketClose
+            | Token::BraceClose
+            | Token::ParenClose
+            | Token::BlockEnd
+            | Token::VariableEnd => {
+                after_value = true;
+                if let Some((list, commas, values)) = open.pop() {
+                    ways += if list && values { commas } else { 0 };
+                    if let Some((_, _, around)) = open.last_mut() {
+                        *around |= values;
+                    }
+                }
+            }
+            Token::Str(_)
+            | Token::String(_)
+            | Token::Int(_)
+            | Token::Int128(_)
+            | Token::Float(_) => after_value = true,
+            _ => {}
+        }
+    }
+    ways > MAX_WAYS || (ways > 0 && repeats)
+}
+
+const MAX_WAYS: usize = 16;
+const REPEATS: [&str; 3] = ["macro", "call", "recursive"];
+/// After these, a bracket starts a list.
+const WORDS: [&str; 11] = [
+    "in", "if", "elif", "else", "and", "or", "not", "is", "set", "with", "for",
+];
+
+/// As the one that there was, but it does not put a list in each place of another.
+fn default(state: &State<'_, '_>, value: &Value, rest: Rest<Value>) -> Result<Value, Error> {
+    let list = |value: &Value| {
+        let kinds = [ValueKind::Seq, ValueKind::Map, ValueKind::Iterable];
+        kinds.contains(&value.kind()) && value.len() != Some(0)
+    };
+    if rest.first().is_some_and(list) {
+        let why = "the default value has to be a text or a number";
+        return Err(Error::new(ErrorKind::InvalidOperation, why));
+    }
+    filters::default(state, value, rest)
 }
 
 fn shorten(summary: &str, most: usize) -> String {
@@ -915,7 +1143,7 @@ mod tests {
     }
 
     fn render_in(dialect: &Dialect, source: &str) -> Result<Drawn, String> {
-        dialect.template(source)?.render(dialect, &incident())
+        Ok(dialect.template(source)?.render(dialect, &incident())?)
     }
 
     fn render(source: &str) -> Result<String, String> {
@@ -1067,7 +1295,7 @@ mod tests {
     fn a_group_template_has_its_own_variables() {
         let render = |source: &str| {
             GroupTemplate::try_from(source.to_owned())
-                .and_then(|t| t.render(TELEGRAM, &group(3)))
+                .and_then(|t| Ok(t.render(TELEGRAM, &group(3))?))
                 .map(|drawn| drawn.text)
         };
         let source = "{{ open }}/{{ total }} {{ nature }}\
@@ -1118,9 +1346,8 @@ mod tests {
                 "only be once",
             ),
             (&ntfy::DIALECT, "a\n<b>x</b>", "ntfy does not take <b>"),
-            (&ntfy::DIALECT, "a", "from the second line"),
             (&ntfy::DIALECT, "a\n{{ 'ñ' * 2049 }}", "4098 bytes"),
-            (&gotify::DIALECT, "a", "from the second line"),
+            (&gotify::DIALECT, "a\n<i>b</i>", "Gotify does not take <i>"),
             (&webhook::DIALECT, "{{ title }", "syntax error"),
             (&webhook::DIALECT, "{\"a\": {{ title }}", "valid JSON"),
             (&webhook::DIALECT, "{\"a\": \"{{ title }}\"}", "valid JSON"),
@@ -1143,7 +1370,7 @@ mod tests {
         ];
         for dialect in dialects {
             let standard = dialect.template(dialect.standard).unwrap();
-            for one in samples(Nature::Task) {
+            for (_, one) in samples(Nature::Task) {
                 standard.render(dialect, &one).unwrap();
             }
             if !dialect.standard_group.is_empty() {
@@ -1222,6 +1449,11 @@ mod tests {
         // It is right for those that ended.
         assert_eq!(problem("{{ duration }}"), None);
         assert_eq!(
+            problem("{{ title }}{% if quiet %}<u>x</u>{% endif %}").unwrap(),
+            "cannot use the template for outage: with one closed without news of it: \
+             Slack does not take <u>"
+        );
+        assert_eq!(
             problem("<a href=\"{{ labels.runbook }}\">Runbook</a>"),
             None
         );
@@ -1239,24 +1471,171 @@ mod tests {
 
     #[test]
     fn a_problem_goes_away_when_it_works() {
+        let source = "{{ title }} {{ 1 / (count - 1) }}";
         let own = Own {
-            template: Some(TELEGRAM.template("{{ count / labels.no }}").unwrap()),
-            templates: [(Nature::Outage, TELEGRAM.template("{{ duration }}").unwrap())].into(),
+            template: Some(TELEGRAM.template(source).unwrap()),
             ..Own::default()
         };
         let templates = Templates::new(TELEGRAM, "a", own);
-        assert!(templates.problem().unwrap().contains("for degradation"));
-        assert_eq!(
-            templates.message(&incident()).message.text,
-            standard(&incident())
-        );
-        assert!(templates.problem().unwrap().contains("for outage"));
-        let over = Incident {
-            status: Status::Resolved,
-            resolved_at: Some(incident().last_seen),
+        assert_eq!(templates.problem(), None);
+        let once = Incident {
+            count: 1,
             ..incident()
         };
-        assert_eq!(templates.message(&over).message.text, "0s");
-        assert!(templates.problem().unwrap().contains("for degradation"));
+        assert_eq!(templates.message(&once).message.text, standard(&once));
+        assert!(templates.problem().unwrap().contains("for outage"));
+        assert!(
+            templates
+                .message(&incident())
+                .message
+                .text
+                .ends_with(" 1.0")
+        );
+        assert_eq!(templates.problem(), None);
+    }
+
+    #[test]
+    fn says_what_no_alert_has() {
+        let templates = templates(TELEGRAM);
+        let preview = |source: &str| templates.preview(&incident(), Some(source));
+        for source in [
+            "a\n{% for link in links %}{{ link.address }}{% endfor %}",
+            "a\n{{ silenced.who }}",
+            "a\n{{ title.text }}",
+            "a\n{{ about[0].name|upper }}",
+        ] {
+            let error = preview(source).unwrap_err();
+            assert!(
+                error.starts_with("line 2: it uses something"),
+                "{source}\n{error}"
+            );
+        }
+        for source in [
+            "{{ title }}{{ labels.anything }}{{ labels['a/b']|upper }}{{ links[3].url }}",
+            "{{ title }}{% if silenced %}{{ silenced.until|time }}{% endif %}",
+            "{{ title }}{% for name, value in labels|items %}{{ name }}{{ value }}{% endfor %}",
+            "{{ title }}{{ nothing|default('') if false }}{{ about[1].kind }}",
+        ] {
+            let result = preview(source);
+            if source.contains("nothing") {
+                assert!(result.unwrap_err().contains("no variable called"));
+            } else {
+                assert!(result.is_ok(), "{source}\n{result:?}");
+            }
+        }
+        let group = GroupTemplate::try_from(
+            "{{ title }}{% for alert in alerts %}{{ alert.labels.x }}{{ alert.name }}{% endfor %}"
+                .to_owned(),
+        );
+        let own = Own {
+            group_template: Some(group.unwrap()),
+            ..Own::default()
+        };
+        let problem = Templates::new(TELEGRAM, "a", own).problem().unwrap();
+        assert!(problem.contains("something that no alert has"), "{problem}");
+    }
+
+    /// The playground of the demo is open to anybody.
+    #[test]
+    fn no_template_goes_on_for_ever_or_takes_all_the_memory() {
+        let email = &crate::channels::email::DIALECT;
+        let twice = "{% set x = x + x %}".repeat(60);
+        let pairs = "{% set x = [x, x] %}".repeat(60);
+        let hidden = format!("{{# {{{{ ' #}}{{% raw %}}{{{{ \" {{% endraw %}}{pairs}{{{{ x }}}}");
+        let bare = "{% set x = x, x %}".repeat(60);
+        let defaults = "{% set x = links|map('default', x)|list %}".repeat(60);
+        for (dialect, source) in [
+            (TELEGRAM, hidden.as_str()),
+            (TELEGRAM, &format!("{pairs}{{{{ x|string|length }}}}")),
+            (TELEGRAM, &format!("{pairs}{{{{ x == x }}}}")),
+            (TELEGRAM, &format!("{bare}{{{{ x }}}}")),
+            (
+                TELEGRAM,
+                &format!(
+                    "{{% set x = links %}}{}",
+                    defaults.replace("links|map", "links|map(attribute='q')|map")
+                ),
+            ),
+            (TELEGRAM, "{% set ns = namespace(x=[1]) %}{{ ns }}"),
+            (TELEGRAM, "{{ dict(a=links) }}"),
+            (TELEGRAM, "{{ links|zip(links) }}"),
+            (
+                TELEGRAM,
+                "{% for x in links recursive %}{{ loop([x, x]) }}{% endfor %}",
+            ),
+            (
+                TELEGRAM,
+                "{% macro m(x, n) %}{% if n %}{{ m(x + x, n - 1) }}{% else %}{{ x|length }}{% endif %}{% endmacro %}{{ m([1], 60) }}",
+            ),
+            (
+                TELEGRAM,
+                &format!("{{% set x = [1] %}}{twice}{{{{ x|length }}}}"),
+            ),
+            (
+                TELEGRAM,
+                "{{ title|center(4000000000) }}{{ title|indent(4000000000) }}",
+            ),
+            (TELEGRAM, "{{ '%4000000000d'|format(1) }}"),
+            (TELEGRAM, "{{ 9 ** 9999999999 }}"),
+            (TELEGRAM, "{{ range(1000000000)|list|length }}"),
+            (TELEGRAM, "{% macro m() %}{{ m() }}{% endmacro %}{{ m() }}"),
+            (email, "{{ ('<b>' * 100000)|safe }}"),
+            (
+                email,
+                "{{ ('<b>' * 40000)|safe }}x{{ ('</b>' * 40000)|safe }}",
+            ),
+            (
+                &webhook::DIALECT,
+                "{{ ('[' * 200000)|safe }}{{ (']' * 200000)|safe }}",
+            ),
+        ] {
+            let (tell, told) = std::sync::mpsc::channel();
+            let own = source.to_owned();
+            // With as much room as where it really runs.
+            std::thread::Builder::new()
+                .stack_size(2 * 1024 * 1024)
+                .spawn(move || tell.send(templates(dialect).preview(&incident(), Some(&own))))
+                .unwrap();
+            let result = told.recv_timeout(std::time::Duration::from_secs(20));
+            let result = result.unwrap_or_else(|_| panic!("it did not end: {source}"));
+            assert!(
+                result.is_err(),
+                "{source}\n{:?}",
+                result.map(|drawn| drawn.text.len())
+            );
+        }
+    }
+
+    #[test]
+    fn what_adds_a_little_is_right() {
+        for (source, expected) in [
+            ("{{ icon + ' ' + title }}", "🔴 Shop &lt;1&gt; is failing"),
+            ("{{ count + 1 }}", "3"),
+            ("{{ 'a b&c/d'|urlencode }}", "a%20b%26c/d"),
+            ("{% macro m() %}+ + ' +{% endmacro %}{{ m() }}", "+ + ' +"),
+            (
+                "{% macro m() %}{{ \"\\\"+\" }}{% endmacro %}{{ m() }}",
+                "&quot;+",
+            ),
+            ("{{ (links + about)|length }}", "1"),
+            (
+                "{{ nature in ['outage', 'task', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q'] }}",
+                "True",
+            ),
+            (
+                "{% macro m(a, b) %}{{ a }}{{ b }}{% endmacro %}{% if nature in ('outage', 'x') %}{{ m(1, 2) }}{% endif %}",
+                "12",
+            ),
+            (
+                "{% for a, b in {'x': 1}|items %}{{ a }}{{ b }}{% endfor %}{% macro m() %}{% endmacro %}",
+                "x1",
+            ),
+            (
+                "{{ labels.nothing.at.all }}{{ links[7].url }}{{ service|default('none') }}.",
+                "shop.",
+            ),
+        ] {
+            assert_eq!(render(source).as_deref(), Ok(expected), "{source}");
+        }
     }
 }

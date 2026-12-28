@@ -52,13 +52,12 @@ pub static DIALECT: Dialect = Dialect {
     summary: 2_500,
     check: |drawn| {
         let length = plain(&drawn.text_nodes).len();
-        match length {
-            0 => Err("there is only a title: the text goes from the second line".into()),
-            length if length > MAX_MESSAGE => Err(Wrong::TooLong(format!(
+        if length > MAX_MESSAGE {
+            return Err(Wrong::TooLong(format!(
                 "the message has {length} bytes, and ntfy takes {MAX_MESSAGE}"
-            ))),
-            _ => Ok(()),
+            )));
         }
+        Ok(())
     },
 };
 
@@ -117,7 +116,7 @@ impl Ntfy {
         Message {
             nature: group.nature,
             title: cut(&plain(&drawn.title_nodes), MAX_TITLE),
-            text: plain(&drawn.text_nodes),
+            text: drawn.body(),
             priority: if over { QUIET } else { priority(group.news) },
             click: group.page.clone(),
             buttons: Vec::new(),
@@ -246,7 +245,7 @@ fn message(incident: &Incident, drawn: &Drawn) -> Message {
     Message {
         nature: incident.nature,
         title: cut(&plain(&drawn.title_nodes), MAX_TITLE),
-        text: plain(&drawn.text_nodes),
+        text: drawn.body(),
         priority: match incident.status {
             Status::Resolved => QUIET,
             Status::Open | Status::Notice => priority(incident.severity),
@@ -490,8 +489,17 @@ mod tests {
         let sent: Value = requests[0].body_json().unwrap();
         assert_eq!(sent["title"], "🧪 Test: Shop is <down>");
         assert_eq!(sent["message"], "1 < 1 It answered 502");
+        // ntfy would write "triggered" where there is no text.
         let given = Given {
             template: Some("{{ title }}"),
+            subject: None,
+        };
+        ntfy.send_test(&incident(), given).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = requests[1].body_json().unwrap();
+        assert_eq!(sent["message"], "Shop is <down>");
+        let given = Given {
+            template: Some("{{ title }}\n<b>x</b>"),
             subject: None,
         };
         assert!(ntfy.send_test(&incident(), given).await.is_err());

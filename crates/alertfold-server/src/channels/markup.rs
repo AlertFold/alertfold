@@ -2,6 +2,8 @@
 //! each channel turns it into what it takes. Whatever is not one of its tags is
 //! refused, so what a channel gets has only what was meant as format.
 
+use reqwest::Url;
+
 /// What a channel takes.
 pub struct Rules {
     /// How the channel is called in what goes wrong.
@@ -35,6 +37,11 @@ pub enum Node {
     },
 }
 
+/// More would be of no use, and reading them could take all the memory of a thread.
+const MAX_DEPTH: usize = 50;
+/// No address that Telegram opens starts like these.
+const SCRIPTS: [&str; 4] = ["javascript:", "vbscript:", "data:", "file:"];
+
 /// These have nothing inside, and nothing closes them.
 const EMPTY: [&str; 2] = ["br", "hr"];
 
@@ -56,6 +63,14 @@ impl Rules {
             return Ok(None);
         };
         let url = decode(href).trim().to_owned();
+        let bare: String = url
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+            .collect();
+        let bare = bare.to_ascii_lowercase();
+        if SCRIPTS.iter().any(|start| bare.starts_with(start)) && self.addresses.is_empty() {
+            return Err(format!("the address of a link cannot be {url:?}"));
+        }
         let good = self.addresses.is_empty()
             || self.addresses.iter().any(|start| {
                 url.get(..start.len())
@@ -63,7 +78,9 @@ impl Rules {
             });
         match (url.is_empty(), good) {
             (true, _) => Ok(None),
-            (false, true) => Ok(Some(url)),
+            // One that nobody could open, such as "https://", is only text.
+            (false, true) if !self.addresses.is_empty() && !opens(&url) => Ok(None),
+            (false, true) => Ok(Some(without_spaces(url))),
             (false, false) => Err(format!(
                 "the address of a link has to start with {}, and there is {url:?}",
                 self.addresses.join(" or ")
@@ -103,6 +120,14 @@ impl Rules {
                 .filter(|tag| self.take(tag))
                 .ok_or_else(|| format!("{} does not take <{written}>", self.name))?;
             let url = self.address(&tag)?;
+            if tag.name == "a" && open.iter().any(|(name, ..)| *name == "a") {
+                return Err("a link cannot be inside another".to_owned());
+            }
+            if open.len() >= MAX_DEPTH {
+                return Err(format!(
+                    "it has more than {MAX_DEPTH} tags one inside another"
+                ));
+            }
             if EMPTY.contains(&tag.name) {
                 nodes.push(Node::Tag {
                     name: tag.name.to_owned(),
@@ -163,6 +188,39 @@ impl<'a> Tag<'a> {
     }
 }
 
+/// Some channels do not take a link if an alert has put a space or a quote in it.
+fn without_spaces(url: String) -> String {
+    let strange = |c: char| c.is_whitespace() || "\"<>`{}|\\^".contains(c);
+    match Url::parse(&url) {
+        Ok(right) if url.contains(strange) => right.into(),
+        _ => url,
+    }
+}
+
+fn opens(url: &str) -> bool {
+    !url.chars().any(char::is_control)
+        && Url::parse(url).is_ok_and(|url| url.scheme() == "mailto" || url.has_host())
+}
+
+/// Whether nobody would see anything.
+pub fn is_blank(nodes: &[Node]) -> bool {
+    let unseen = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{ad}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            )
+            || matches!(c, '\u{180b}'..='\u{180e}' | '\u{200b}'..='\u{200f}')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+            || matches!(
+                c,
+                '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            )
+    };
+    plain(nodes).chars().all(unseen)
+}
+
 fn canonical(name: &str) -> &str {
     match name {
         "strong" => "b",
@@ -199,15 +257,21 @@ pub fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// With the & and the ;.
+const MAX_ENTITY: usize = 10;
+
 /// An & that is of nothing is only that.
-fn decode(text: &str) -> String {
+pub fn decode(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('&') {
         out += &rest[..start];
         rest = &rest[start..];
+        // No longer than the longest one, or many & would take too long.
         let read = rest
-            .find(';')
+            .bytes()
+            .take(MAX_ENTITY)
+            .position(|byte| byte == b';')
             .and_then(|end| Some((entity(&rest[1..end])?, end + 1)));
         let (c, length) = read.unwrap_or(('&', 1));
         out.push(c);
@@ -229,7 +293,7 @@ fn entity(name: &str) -> Option<char> {
                 Some(hex) => u32::from_str_radix(hex, 16),
                 None => number.parse(),
             };
-            char::from_u32(number.ok()?)
+            char::from_u32(number.ok()?).filter(|c| !c.is_control() || ['\n', '\t'].contains(c))
         }
     }
 }
@@ -309,6 +373,11 @@ mod tests {
                 "has to start with https://",
             ),
             ("<a href=\"a.example\">x</a>", "\"a.example\""),
+            (
+                "<a href=\"https://a.example\"><b><a href=\"https://a.example\">x</a></b></a>",
+                "inside another",
+            ),
+            (&"<b>".repeat(100_000), "more than 50 tags"),
         ] {
             let error = RULES.parse(source).unwrap_err();
             assert!(error.contains(expected), "{source}\n{error}");
@@ -316,9 +385,61 @@ mod tests {
     }
 
     #[test]
+    fn where_any_address_is_right_a_script_is_not() {
+        let rules = Rules {
+            addresses: &[],
+            ..RULES
+        };
+        for source in ["tg://user?id=1", "example.com", "https://a b", ""] {
+            rules.parse(&format!("<a href=\"{source}\">x</a>")).unwrap();
+        }
+        for source in [
+            "javascript:x",
+            " JavaScript:x",
+            "java&#10;script:x",
+            "&#106;avascript:x",
+            "data:text/html,x",
+        ] {
+            let error = rules.parse(&format!("<a href=\"{source}\">x</a>"));
+            assert!(error.unwrap_err().contains("cannot be"), "{source}");
+        }
+    }
+
+    #[test]
+    fn knows_what_nobody_would_see() {
+        for source in [
+            "",
+            " \n",
+            "&#8203;<b>&nbsp;</b>",
+            "\u{2800}\u{3164}",
+            "<br>",
+        ] {
+            assert!(is_blank(&RULES.parse(source).unwrap()), "{source}");
+        }
+        assert!(!is_blank(&RULES.parse("&#8203;.").unwrap()));
+    }
+
+    #[test]
+    fn many_marks_of_nothing_are_read_at_once() {
+        let source = "&".repeat(1_000_000);
+        let start = std::time::Instant::now();
+        assert_eq!(plain(&RULES.parse(&source).unwrap()), source);
+        assert!(start.elapsed().as_secs() < 2);
+        // A control character is not one that a message can have.
+        assert_eq!(plain(&RULES.parse("a&#0;b").unwrap()), "a&#0;b");
+    }
+
+    #[test]
     fn a_link_to_nowhere_is_only_text() {
         let nodes = RULES.parse("<a href=\"\">Runbook</a>").unwrap();
         assert_eq!(nodes, [tag("a", None, vec![text("Runbook")])]);
         assert_eq!(plain(&nodes), "Runbook");
+        let nodes = RULES.parse("<a href=\"https://a.example/?b=c d&quot;\">x</a>");
+        let url = Some("https://a.example/?b=c%20d%22");
+        assert_eq!(nodes.unwrap(), [tag("a", url, vec![text("x")])]);
+        for url in ["https://", "https://a b", "http://[1"] {
+            let nodes = RULES.parse(&format!("<a href=\"{url}\">x</a>")).unwrap();
+            assert_eq!(nodes, [tag("a", None, vec![text("x")])], "{url}");
+        }
     }
 }

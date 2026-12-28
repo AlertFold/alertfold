@@ -18,7 +18,8 @@ of the channel, shows the result and sends a test.
 
 Templates use [Jinja syntax](https://docs.rs/minijinja/latest/minijinja/syntax/) and a few
 HTML tags, which Alertfold converts to the format of each channel. Values from the alert
-are escaped automatically, so an alert can't add formatting or mention anyone.
+are escaped automatically, so an alert can't add formatting. It can't mention anyone
+either, except in Telegram, which turns any `@name` into a mention.
 
 ## Channels
 
@@ -37,6 +38,8 @@ in Discord and Slack, `**text**` is shown as it is written.
 
 Links have to start with `https://` or `http://`, except in Telegram. If the address is
 empty, such as a label that the alert doesn't have, only the text of the link is shown.
+Use `urlencode` for the values inside an address:
+`https://example.com/?q={{ title|urlencode }}`.
 
 If a message is too long, Alertfold removes links and then shortens `summary` until it
 fits.
@@ -87,7 +90,7 @@ template = '''
 - The supported tags are `<a>`, `<b>`, `<strong>`, `<i>`, `<em>`, `<u>`, `<s>`, `<del>`,
   `<small>`, `<code>`, `<pre>`, `<blockquote>`, `<br>`, `<hr>`, `<p>`, `<div>`, `<span>`,
   `<h1>` to `<h3>`, `<ul>`, `<ol>`, `<li>` and those of a table. Images and scripts aren't
-  supported.
+  supported, nor a `style` that loads something, such as `url()`.
 - Without tags such as `<p>` or `<div>`, the line breaks of the template are kept.
 - The plain text version of the email is made from the template.
 - Keep the same subject while an alert changes. Some email clients start another
@@ -111,8 +114,12 @@ is signed as usual.
 ## Errors
 
 Alertfold doesn't start if a template has a syntax error or an unknown variable.
-`alertfold check` also reports a template that doesn't work with any alert, such as one
-with a tag that the channel doesn't support.
+`alertfold check` also tries each template with alerts that are open, resolved, recurring
+or have only a title, and reports the ones that fail or use something that no alert has,
+such as `links[0].address`.
+
+To keep every template fast, `namespace`, `dict`, and the filters `batch`, `chain`,
+`groupby`, `slice` and `zip` aren't available, and a template can't build long lists.
 
 If a template fails for an alert, or Telegram, Slack or Discord rejects the result,
 Alertfold sends the alert with the default message and shows the error in the web

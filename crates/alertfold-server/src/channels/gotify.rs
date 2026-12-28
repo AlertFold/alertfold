@@ -42,12 +42,7 @@ pub static DIALECT: Dialect = Dialect {
     standard: standard::GOTIFY,
     standard_group: standard::GOTIFY_GROUP,
     summary: 2_500,
-    check: |drawn| {
-        if drawn.text.is_empty() {
-            return Err("there is only a title: the text goes from the second line".into());
-        }
-        Ok(())
-    },
+    check: |_| Ok(()),
 };
 
 pub struct Gotify {
@@ -175,7 +170,7 @@ fn message(incident: &Incident, drawn: &Drawn) -> Message {
     Message {
         nature: incident.nature,
         title: cut(&plain(&drawn.title_nodes), MAX_LINE),
-        text: plain(&drawn.text_nodes),
+        text: drawn.body(),
         priority: match incident.status {
             Status::Resolved => QUIET,
             Status::Open | Status::Notice => priority(incident.severity),
@@ -190,7 +185,7 @@ fn group_message(group: &Group, drawn: &Drawn) -> Message {
     Message {
         nature: group.nature,
         title: cut(&plain(&drawn.title_nodes), MAX_LINE),
-        text: plain(&drawn.text_nodes),
+        text: drawn.body(),
         priority: if over { QUIET } else { priority(group.news) },
         click: group.page.clone(),
     }

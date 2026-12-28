@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use self::{resend::Resend, smtp::Smtp};
 use super::{
     Channel, ChannelError, Given,
-    markup::{Node, Rules, Tag, escape, plain},
+    markup::{Node, Rules, Tag, decode, escape, plain},
     standard,
     template::{BLOCKS, Dialect, Drawn, Format, GroupTemplate, Own, Template, Templates, one_line},
 };
@@ -98,7 +98,7 @@ fn is_of_email(tag: &Tag<'_>) -> bool {
         "ul",
     ];
     let good = |(name, value): &(&str, Option<&str>)| match *name {
-        "style" => value.is_some(),
+        "style" => value.is_some_and(is_plain_style),
         "href" => tag.name == "a" && value.is_some(),
         "align" | "valign" | "width" | "colspan" => {
             ["table", "td", "th", "tr"].contains(&tag.name) && value.is_some()
@@ -108,6 +108,21 @@ fn is_of_email(tag: &Tag<'_>) -> bool {
     known.contains(&tag.name)
         && tag.attributes.iter().all(good)
         && (tag.name != "a" || tag.value("href").is_some())
+}
+
+/// Whether it only has colors, sizes and the like. An address in it would be loaded
+/// when somebody opens the email, and an alert may have written it.
+fn is_plain_style(style: &str) -> bool {
+    let style = decode(style).to_ascii_lowercase();
+    let known = ["rgb", "rgba", "hsl", "hsla", "calc"];
+    !style.contains(['\\', '@', '{', '}', '<', '>'])
+        && !style.contains("/*")
+        && !style.chars().any(|c| c.is_control() && c != '\n')
+        && style.match_indices('(').all(|(at, _)| {
+            let before = &style[..at];
+            let word = |c: char| c.is_alphanumeric() || c == '-';
+            known.contains(&&before[before.trim_end_matches(word).len()..])
+        })
 }
 
 /// Whoever takes the emails to where they go. Another one is a file in this
@@ -738,12 +753,26 @@ mod tests {
                 "has to start with https://",
             ),
             ("<style>x</style>", "does not take <style>"),
+            (
+                "<p style=\"background:url(https://a.example)\">x</p>",
+                "does not take <p style",
+            ),
+            ("<p style=\"a:&#117;rl(x)\">x</p>", "does not take"),
+            ("<p style=\"a:u\\72l(x)\">x</p>", "does not take"),
+            ("<p style=\"a:url/**/(x)\">x</p>", "does not take"),
+            ("<p style=\"a:image-set('x')\">x</p>", "does not take"),
+            ("<p style=\"a:xrgb(1)\">x</p>", "does not take"),
+            (
+                "<p style=\"color:{{ 'red;a:url(x)' }}\">x</p>",
+                "does not take",
+            ),
         ] {
             let error = templates.preview(&incident(), Some(source)).unwrap_err();
             assert!(error.contains(expected), "{source}\n{error}");
         }
         for source in [
             "<a href=\"mailto:a@example.com\" style=\"color:red\">x</a>",
+            "<p style=\"color:rgb(1, 2, 3);width:calc(100% - 1px);font:16px/1.5 'A B'\">x</p>",
             "<table><tr><td align=\"right\">x</td></tr></table><hr>",
         ] {
             templates.preview(&incident(), Some(source)).unwrap();
