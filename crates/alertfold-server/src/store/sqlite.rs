@@ -312,19 +312,47 @@ impl Store for Sqlite {
         let destination = destination.to_owned();
         self.run(move |t| {
             // Cleanup may have deleted it while the message was on its way. It comes
-            // back only for its end: with these times, nothing else joins it.
+            // back only for its end, if an incident is still there: with these times,
+            // nothing else joins it.
+            let ids: Vec<i64> = group.members.iter().map(|m| m.incident.id).collect();
+            let alive: bool = t.query_row(
+                "SELECT EXISTS (SELECT 1 FROM incidents WHERE id IN (SELECT value FROM json_each(?1)))",
+                params![to_json(&ids)?],
+                |row| row.get(0),
+            )?;
+            if !alive {
+                t.execute(
+                    "DELETE FROM shared_messages WHERE id = ?1
+                         AND NOT EXISTS (SELECT 1 FROM deliveries WHERE shared_id = ?1)",
+                    params![group.id],
+                )?;
+                let still_there: bool = t.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM shared_messages WHERE id = ?1)",
+                    params![group.id],
+                    |row| row.get(0),
+                )?;
+                if !still_there {
+                    return Ok(());
+                }
+            }
             t.execute(
                 "INSERT INTO shared_messages
                      (id, destination, nature, key, created_at, joined_at, not_before, again)
-                 VALUES (?1, ?2, ?3, '', 0, 0, 0, ?4) ON CONFLICT DO NOTHING",
-                params![group.id, destination, group.nature.as_str(), group.again],
+                 VALUES (?1, ?2, ?3, '', ?5, ?5, 0, ?4) ON CONFLICT DO NOTHING",
+                params![
+                    group.id,
+                    destination,
+                    group.nature.as_str(),
+                    group.again,
+                    Timestamp::MIN.as_millisecond(),
+                ],
             )?;
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
-                        not_before = ?4
+                        not_before = ?4, tried_early = 0
                  WHERE id = ?1",
                 params![
                     group.id,
@@ -366,6 +394,10 @@ impl Store for Sqlite {
             t.execute(
                 "UPDATE deliveries SET attempts = 0, next_attempt_at = 0
                  WHERE destination = ?1",
+                params![destination],
+            )?;
+            t.execute(
+                "UPDATE shared_messages SET tried_early = 0 WHERE destination = ?1",
                 params![destination],
             )?;
             Ok(())
@@ -994,7 +1026,7 @@ fn share(
                     incident.first_seen.as_millisecond() + CALM.as_millis() as i64,
                 ],
             )?;
-            before.replace(t, destination)?;
+            before.replace(t, destination, incident.id)?;
             continue;
         }
         let key = rules.key(&incident);
@@ -1005,8 +1037,10 @@ fn share(
                 "SELECT id FROM shared_messages s
                  WHERE destination = ?1 AND nature = ?2 AND key = ?3
                    AND (NOT sent OR (joined_at >= ?4 AND created_at >= ?5))
-                   AND (SELECT count(*) FROM deliveries WHERE shared_id = s.id) < ?6
-                 ORDER BY id DESC LIMIT 1",
+                   -- One that comes back takes the place that it had.
+                   AND (SELECT count(*) FROM deliveries
+                        WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
+                 ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
                 params![
                     destination,
                     incident.nature.as_str(),
@@ -1014,6 +1048,8 @@ fn share(
                     now - i64::from(rules.window_seconds) * 1_000,
                     now - i64::from(rules.max_minutes) * 60_000,
                     rules.max_alerts,
+                    before.as_ref().map(|before| before.incident),
+                    before.as_ref().and_then(|before| before.shared),
                 ],
                 |row| row.get(0),
             )
@@ -1051,13 +1087,53 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
+        // One that was as urgent the last time, and could not be sent, is no news.
+        let known = before.as_ref().is_some_and(|before| {
+            before.shared == Some(id) && before.failed && rules.tell_from.includes(before.severity)
+        });
+        if urgent && !known && there_is.is_some() {
+            try_early(t, id, now)?;
+        }
         if let Some(before) = before
             && before.shared == Some(id)
         {
-            before.replace(t, destination)?;
+            before.replace(t, destination, incident.id)?;
         }
     }
     hurry(t, destination, grouping, now)
+}
+
+/// An urgent alert has just joined a message that may be waiting after a failure. It
+/// does not wait, but only once until something is delivered: the destination may
+/// still be down, and many at once would not let it rest.
+fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
+    // Not a silenced one, which holds nothing back, nor one that never failed and
+    // arrived after the worker looked at the time.
+    let waiting = t
+        .prepare(
+            "SELECT d.incident_id FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+             WHERE d.shared_id = ?1 AND d.attempts > 0 AND d.next_attempt_at > ?2
+               AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
+        )?
+        .query_map(params![shared, now], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<i64>, _>>()?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let first = t.execute(
+        "UPDATE shared_messages SET tried_early = 1 WHERE id = ?1 AND NOT tried_early",
+        params![shared],
+    )?;
+    if first > 0 {
+        for incident in waiting {
+            t.execute(
+                "UPDATE deliveries SET next_attempt_at = ?3
+                 WHERE incident_id = ?1 AND shared_id = ?2",
+                params![incident, shared, now],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// The last time that a destination was to be told of a problem that came back.
@@ -1068,6 +1144,9 @@ struct Previous {
     nature: Option<Nature>,
     heard: Option<Severity>,
     knows: bool,
+    severity: Severity,
+    /// Whether the destination still does not know all of it, after some attempt.
+    failed: bool,
 }
 
 fn previous(
@@ -1079,7 +1158,7 @@ fn previous(
         return Ok(None);
     }
     Ok(t.query_row(
-        "SELECT p.id, d.shared_id, d.heard, d.knows, s.nature
+        "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed, s.nature
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
              LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
@@ -1088,9 +1167,11 @@ fn previous(
         params![incident.id, destination],
         |row| {
             Ok(Previous {
-                incident: row.get(0)?,
-                shared: row.get(1)?,
+                incident: row.get("id")?,
+                shared: row.get("shared_id")?,
                 knows: row.get("knows")?,
+                severity: required(row, "severity", parse)?,
+                failed: row.get("failed")?,
                 heard: optional(row, "heard", parse)?,
                 nature: optional(row, "nature", parse)?,
             })
@@ -1121,7 +1202,16 @@ impl Previous {
     }
 
     /// The message tells of the last time, and not of each.
-    fn replace(&self, t: &Transaction<'_>, destination: &str) -> Result<()> {
+    fn replace(&self, t: &Transaction<'_>, destination: &str, by: i64) -> Result<()> {
+        // If it could not be sent, that is still so: the wait does not start again.
+        t.execute(
+            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
+                    next_attempt_at = max(d.next_attempt_at, p.next_attempt_at)
+             FROM deliveries p
+             WHERE d.incident_id = ?3 AND d.destination = ?2
+               AND p.incident_id = ?1 AND p.destination = ?2",
+            params![self.incident, destination, by],
+        )?;
         t.execute(
             "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
             params![self.incident, destination],
@@ -1396,5 +1486,96 @@ mod tests {
         store.prune(at(10)).await.unwrap();
         let left: i64 = count().await;
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_group_whose_incidents_were_pruned_is_not_recreated() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db-1"), 1).await;
+        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(10))
+            .await
+            .unwrap();
+        let left: i64 = store
+            .run(|t| Ok(t.query_row("SELECT count(*) FROM shared_messages", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_group_keeps_its_receipt_when_a_new_member_replaces_a_pruned_one() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db-1"), 1).await;
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            2,
+        )
+        .await;
+        share(&store, "", 2).await;
+        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(10))
+            .await
+            .unwrap();
+        let next = crate::store::suite::next_group(&store, 10).await.unwrap();
+        assert_eq!(next.refs, ["m1"]);
+        assert_eq!(next.members.len(), 1);
+        assert_eq!(next.members[0].incident.title, "app-1 is down");
+    }
+
+    #[tokio::test]
+    async fn a_resurrected_group_rejects_joins_near_the_epoch() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let (group_id, id) = (group.id, group.members[0].incident.id);
+        assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        // Deletes the group (joined_at = 0) while keeping db-1 (resolved_at = 2).
+        assert_eq!(store.prune(at(1)).await.unwrap(), 0);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(3))
+            .await
+            .unwrap();
+        // Assert the stored times directly, and match `rules.key` (`"[]"`) so
+        // `share()` below exercises timestamp expiration rather than the empty key.
+        let times: (i64, i64) = store
+            .run(move |t| {
+                let times = t.query_row(
+                    "SELECT created_at, joined_at FROM shared_messages WHERE id = ?1",
+                    params![group_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                t.execute(
+                    "UPDATE shared_messages SET key = '[]' WHERE id = ?1",
+                    params![group_id],
+                )?;
+                Ok(times)
+            })
+            .await
+            .unwrap();
+        let min = Timestamp::MIN.as_millisecond();
+        assert_eq!(times, (min, min));
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            3,
+        )
+        .await;
+        share(&store, "", 3).await;
+        let end = crate::store::suite::next_group(&store, 3).await.unwrap();
+        assert_eq!(end.refs, ["m1"]);
+        assert_eq!(end.members.len(), 1);
+        assert_eq!(end.members[0].incident.status, Status::Resolved);
     }
 }

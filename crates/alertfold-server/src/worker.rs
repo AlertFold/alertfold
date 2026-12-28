@@ -906,6 +906,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn many_critical_alerts_try_a_failed_group_once() {
+        let fake = Fake::default();
+        let worker = grouping(&fake, "");
+        let broken = || ChannelError::Failed("offline".into());
+        // The third would not find an error, and be sent.
+        *fake.errors.lock().unwrap() = vec![broken(), broken()];
+        report(&worker, other("a", Severity::Warning)).await;
+        assert_eq!(fake.errors.lock().unwrap().len(), 1);
+        for key in ["b", "c", "d"] {
+            report(&worker, other(key, Severity::Critical)).await;
+            assert!(fake.errors.lock().unwrap().is_empty());
+        }
+        assert!(fake.log.lock().unwrap().is_empty());
+        worker.store.retry_now("ops").await.unwrap();
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(*fake.log.lock().unwrap(), ["send 4 open, news critical"]);
+    }
+
+    #[tokio::test]
     async fn a_group_that_fails_is_kept_for_later() {
         let fake = Fake {
             can_edit: true,
