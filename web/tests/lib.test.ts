@@ -1,5 +1,6 @@
 import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { countryName, readAttackFilter } from '../src/lib/crowdsec'
 import { pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
@@ -9,7 +10,15 @@ import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/l
 import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
 import type { Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
+import { createTranslator } from '../src/lib/i18n'
 import world from '../src/lib/world.json'
+
+const en = createTranslator(
+  'en',
+  ['common', 'web'].map((name) =>
+    readFileSync(new URL(`../../locales/en/${name}.ftl`, import.meta.url), 'utf8'),
+  ),
+)
 
 const T0 = Date.UTC(2030, 0, 10)
 const at = (hours: number) => new Date(T0 + hours * HOUR).toISOString()
@@ -233,7 +242,7 @@ describe('the trends', () => {
 
 describe('the time', () => {
   test('durations are as in the messages', () => {
-    expect([-5, 59, 60, 7500, 273_600].map((s) => duration(s * 1000))).toEqual([
+    expect([-5, 59, 60, 7500, 273_600].map((s) => duration(s * 1000, en))).toEqual([
       '0s',
       '59s',
       '1m',
@@ -243,7 +252,7 @@ describe('the time', () => {
   })
   test('axes have a few round marks', () => {
     for (const length of [1, 7, 30, 90]) {
-      const marks = ticks(T0 - length * DAY, T0)
+      const marks = ticks(T0 - length * DAY, T0, 'en')
       expect(marks.length).toBeGreaterThan(2)
       expect(marks.length).toBeLessThan(9)
       expect(marks.every((mark) => new Date(mark.at).getMinutes() === 0)).toBe(true)
@@ -277,11 +286,11 @@ describe('the sources with a page of their own', () => {
   test('the filter of the attacks ignores what it does not know', () => {
     const search = { outcome: 'huge', rule: 'ssh-bf', country: '', days: 7 }
     expect(readAttackFilter(search)).toEqual({ rule: 'ssh-bf' })
-    expect(countryName('not a country')).toBe('not a country')
+    expect(countryName('not a country', 'en')).toBe('not a country')
   })
   test('each part of the days follows the one before, up to now', () => {
     for (const [count, most] of [[1, 25], [7, 29], [30, 31], [90, 91]]) {
-      const found = slots(count, T0)
+      const found = slots(count, T0, 'en', en)
       expect(found.length).toBeGreaterThanOrEqual(count)
       expect(found.length).toBeLessThanOrEqual(most + 1)
       expect(found[0].start).toBeLessThanOrEqual(T0 - count * DAY)
@@ -298,12 +307,12 @@ test('says what is wrong with CrowdSec and what is only good to know', () => {
       { kind: 'untold', rule: 'ssh-time-based-bf', alerts: 1100 },
       { kind: 'untold', rule: 'ssh-slow-bf', alerts: 1 },
     ],
-  })
+  }, en, 'en')
   expect(found.map(({ bad }) => bad)).toEqual([true, false])
   expect(found[1].title).toBe(`${(1101).toLocaleString()} alerts are only in CrowdSec`)
   expect(found[1].what).toContain('ssh-time-based-bf, ssh-slow-bf')
-  expect(originName('lists:example')).toBe('Other blocklists')
-  expect(originName('something')).toBe('something')
+  expect(originName('lists:example', en)).toBe('Other blocklists')
+  expect(originName('something', en)).toBe('something')
 })
 
 test('the map has every country once, and the small ones as points', () => {
@@ -346,13 +355,13 @@ describe('an alert', () => {
     expect(needsSomebody(alert({ status: 'notice' }))).toBe(false)
   })
   test('says how it is', () => {
-    expect(state(alert(), T0 + 3 * HOUR)).toBe('Open for 3h 0m')
-    expect(state(alert({ status: 'resolved', resolved_at: at(2) }))).toBe('Resolved after 2h 0m')
-    expect(state(alert({ status: 'resolved', resolved_at: at(5) }))).toBe('Closed: no news of it for 3h 0m')
-    expect(state(alert({ status: 'notice' }))).toBe('Notice')
+    expect(state(alert(), T0 + 3 * HOUR, en, 'en')).toBe('Open for 3h 0m')
+    expect(state(alert({ status: 'resolved', resolved_at: at(2) }), undefined, en, 'en')).toBe('Resolved after 2h 0m')
+    expect(state(alert({ status: 'resolved', resolved_at: at(5) }), undefined, en, 'en')).toBe('Closed: no news of it for 3h 0m')
+    expect(state(alert({ status: 'notice' }), undefined, en, 'en')).toBe('Notice')
     const ended = { status: 'resolved', resolved_at: at(2) } as const
-    expect(state(alert({ ...ended, returned_as: 'warning' }))).toBe('Continued: it came back as warning')
-    expect(state(alert({ ...ended, severity: 'warning', returned_as: 'critical' }))).toBe(
+    expect(state(alert({ ...ended, returned_as: 'warning' }), undefined, en, 'en')).toBe('Continued: it came back as warning')
+    expect(state(alert({ ...ended, severity: 'warning', returned_as: 'critical' }), undefined, en, 'en')).toBe(
       'Escalated: it came back as critical',
     )
   })
@@ -364,7 +373,7 @@ describe('an alert', () => {
 test('what two alerts share is named, but not all of it', () => {
   const flaws = (count: number) =>
     Array.from({ length: count }, (_, n) => ({ kind: 'advisory' as const, value: `CVE-${n}` }))
-  expect(shared(flaws(1))).toBe('CVE-0')
-  expect(shared(flaws(3))).toBe('CVE-0, CVE-1 and CVE-2')
-  expect(shared(flaws(5))).toBe('CVE-0, CVE-1 and 3 more')
+  expect(shared(flaws(1), en, 'en')).toBe('CVE-0')
+  expect(shared(flaws(3), en, 'en')).toBe('CVE-0, CVE-1 and CVE-2')
+  expect(shared(flaws(5), en, 'en')).toBe('CVE-0, CVE-1 and 3 more')
 })

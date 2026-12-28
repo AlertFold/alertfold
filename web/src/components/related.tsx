@@ -1,5 +1,7 @@
 import { Link } from '@tanstack/react-router'
-import { SEVERITIES } from '@/lib/filter'
+import { severityLabel } from '@/lib/filter'
+import { formatNumber } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { shared, shortDigests } from '@/lib/text'
 import { exact, short } from '@/lib/time'
 import type { Related, Relatives } from '@/lib/types'
@@ -7,20 +9,22 @@ import { Mark } from './severity'
 
 /** What other alerts say about the same things. */
 export function RelatedAlerts({ same, nearby }: Related) {
+  const { t } = useI18n()
   if (same.total + nearby.total === 0) return null
   return (
     <section className="mt-6 grid gap-8">
       <List
-        title="On the same server, around the same time"
-        note="They may have nothing to do with this one."
+        title={t('related-nearby')}
+        note={t('related-nearby-note')}
         relatives={nearby}
       />
-      <List title="About the same thing" relatives={same} />
+      <List title={t('related-same')} relatives={same} />
     </section>
   )
 }
 
 function List({ title, note, relatives }: { title: string; note?: string; relatives: Relatives }) {
+  const { locale, t } = useI18n()
   const { some, total } = relatives
   if (total === 0) return null
   return (
@@ -42,17 +46,20 @@ function List({ title, note, relatives }: { title: string; note?: string; relati
               </span>
               <span className="min-w-0 flex-1">
                 <span className="font-medium wrap-anywhere">{shortDigests(one.title)}</span>
-                <span className="sr-only">, {SEVERITIES[one.severity]}</span>
+                <span className="sr-only">, {severityLabel(one.severity, t)}</span>
                 <span className="narrow block text-sm text-muted-foreground wrap-anywhere">
-                  {one.source}, {one.status}: {shared(one.shared)}
+                  {t(`related-about-${one.status}`, {
+                    source: one.source,
+                    shared: shared(one.shared, t, locale),
+                  })}
                 </span>
               </span>
               <time
                 dateTime={one.first_seen}
-                title={exact(one.first_seen)}
+                title={exact(one.first_seen, locale)}
                 className="narrow shrink-0 text-sm text-muted-foreground tabular-nums"
               >
-                {short(one.first_seen)}
+                {short(one.first_seen, locale)}
               </time>
             </Link>
           </li>
@@ -60,7 +67,7 @@ function List({ title, note, relatives }: { title: string; note?: string; relati
       </ul>
       {total > some.length && (
         <p className="mt-2 text-sm text-muted-foreground">
-          And {(total - some.length).toLocaleString()} more
+          {t('related-more', { count: formatNumber(locale, total - some.length) })}
         </p>
       )}
     </div>

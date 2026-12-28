@@ -2,6 +2,7 @@ FROM --platform=$BUILDPLATFORM oven/bun:1@sha256:01967713f1169462f5d7a800801b337
 WORKDIR /web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
+COPY locales/ /locales/
 COPY web/ ./
 RUN bun run build
 

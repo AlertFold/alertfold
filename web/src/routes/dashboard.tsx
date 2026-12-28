@@ -8,17 +8,18 @@ import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
-import { NOUNS } from '@/lib/filter'
+import { listFormat } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { modulesOf } from '@/lib/modules'
 import { recap } from '@/lib/spans'
-import { lastDays, listed, many, needsSomebody } from '@/lib/text'
+import { natureCount, needsSomebody } from '@/lib/text'
 import { duration } from '@/lib/time'
 import type { History, Incident } from '@/lib/types'
 
 export const DASHBOARD_RANGES = [
-  { days: 1, label: '24 hours' },
-  { days: 7, label: '7 days' },
-  { days: 30, label: '30 days' },
+  { days: 1, key: 'range-24h' },
+  { days: 7, key: 'range-7d' },
+  { days: 30, key: 'range-30d' },
 ] as const
 const NONE = {}
 const MOST = 100
@@ -30,14 +31,16 @@ const FEW_BIG = 3
 const route = getRouteApi('/')
 
 export function Dashboard() {
+  const { t } = useI18n()
   const { days = 1 } = route.useSearch()
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
   const { data: history } = useQuery(historyQuery(days, NONE))
   const { data: open } = useQuery(incidentsQuery(true, NONE, MOST))
+  const rangeOptions = DASHBOARD_RANGES.map(({ days, key }) => ({ days, label: t(key) }))
 
   return (
-    <Area title="Now">
+    <Area title={t('nav-now')}>
       <div className="mt-4 mb-8">
         {open ? <Headline open={open} /> : <Skeleton className="h-10 w-80" />}
         <p className="mt-2 min-h-6 max-w-[80ch] text-muted-foreground">
@@ -47,12 +50,12 @@ export function Dashboard() {
       <div className="grid grid-cols-[minmax(0,1fr)] gap-14">
         {open && open.length > 0 && <Open incidents={open} />}
         <Panel
-          title={`The last ${lastDays(days)}`}
+          title={t('dashboard-last-period', { days })}
           more={
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
               <Legend />
               <Range
-                options={DASHBOARD_RANGES}
+                options={rangeOptions}
                 value={days}
                 onChange={(days) =>
                   navigate({ search: { days: days === 1 ? undefined : days }, resetScroll: false })
@@ -63,7 +66,7 @@ export function Dashboard() {
         >
           {history ? <Timeline history={history} /> : <Skeleton className="h-56" />}
           {history?.truncated && (
-            <p className="pt-3 text-sm text-muted-foreground">Too many to draw: the oldest are missing.</p>
+            <p className="pt-3 text-sm text-muted-foreground">{t('dashboard-truncated')}</p>
           )}
         </Panel>
         {modulesOf(overview).some(({ kind }) => kind === 'crowdsec') && <CrowdsecBand days={days} />}
@@ -74,12 +77,13 @@ export function Dashboard() {
 
 /** First those that nobody is on. They come with the worst first. */
 function Open({ incidents }: { incidents: Incident[] }) {
+  const { t } = useI18n()
   const sorted = incidents.toSorted((a, b) => Number(needsSomebody(b)) - Number(needsSomebody(a)))
   const urgent = (incident: Incident) => needsSomebody(incident) && incident.severity === 'critical'
   const big = sorted.filter(urgent).length <= FEW_BIG
   const more = incidents.length - FEW
   return (
-    <section aria-label="Open now">
+    <section aria-label={t('dashboard-open-now')}>
       <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
         {sorted.slice(0, FEW).map((incident) => (
           <li key={incident.id}>
@@ -90,7 +94,7 @@ function Open({ incidents }: { incidents: Incident[] }) {
       {more > 0 && (
         <p className="mt-3">
           <Link to="/alerts" className="font-medium underline underline-offset-4">
-            {incidents.length < MOST ? `See ${more} more` : 'See the rest'}
+            {incidents.length < MOST ? t('dashboard-see-more', { count: more }) : t('dashboard-see-rest')}
           </Link>
         </p>
       )}
@@ -99,34 +103,56 @@ function Open({ incidents }: { incidents: Incident[] }) {
 }
 
 function Headline({ open }: { open: Incident[] }) {
+  const { t } = useI18n()
   const waiting = open.filter(needsSomebody)
   const critical = waiting.filter(({ severity }) => severity === 'critical').length
-  const count = open.length < MOST ? many(waiting.length, 'alert') : `Over ${many(waiting.length - 1, 'alert')}`
+  if (open.length === 0) return <p className="headline">{t('dashboard-headline-quiet')}</p>
+  if (waiting.length === 0) {
+    return (
+      <p className="headline">
+        {t('dashboard-headline-none-need', { count: open.length })}
+      </p>
+    )
+  }
+  const capped = open.length >= MOST
+  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', {
+    count: waiting.length,
+  })
   return (
     <p className="headline">
-      {open.length === 0
-        ? 'All quiet'
-        : waiting.length === 0
-          ? `${many(open.length, 'alert')} open, and none needs you`
-          : `${count} ${waiting.length === 1 ? 'needs' : 'need'} somebody${critical ? `, ${critical} critical` : ''}`}
+      {critical > 0
+        ? t('dashboard-headline-with-critical', { headline, critical })
+        : headline}
     </p>
   )
 }
 
 /** What happened, for whoever was not looking. */
 function Story({ days, history }: { days: number; history: History }) {
+  const { locale, t } = useI18n()
   const to = Date.parse(history.to)
   const { quietSince, natures } = recap(history.spans, Date.parse(history.from), to)
-  const ended = quietSince !== undefined && `The last alert ended ${duration(to - quietSince)} ago. `
+  const ended =
+    quietSince !== undefined
+      ? t('dashboard-story-ended', { ago: t('time-ago', { duration: duration(to - quietSince, t) }) })
+      : ''
   // Without all of them, the numbers would be wrong.
-  if (history.truncated) return ended
-  if (natures.length === 0) return `Nothing went wrong in the last ${lastDays(days)}.`
+  if (history.truncated) return ended || null
+  if (natures.length === 0) {
+    return (
+      <>
+        {ended && `${ended} `}
+        {t('dashboard-story-quiet', { days })}
+      </>
+    )
+  }
   const parts = natures.map(
-    ({ nature, count, lasted }) => `${many(count, ...NOUNS[nature])} (${duration(lasted)})`,
+    ({ nature, count, lasted }) => `${natureCount(nature, count, t)} (${duration(lasted, t)})`,
   )
   return (
     <>
-      {ended}In the last {lastDays(days)}: {listed(parts)}.
+      {ended && `${ended} `}
+      {t('dashboard-story-summary', { days, parts: listFormat(locale, parts) })}
     </>
   )
 }

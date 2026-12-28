@@ -1,3 +1,4 @@
+import { type Locale, regionalTag, type Translate } from './i18n'
 import type { Counts, Outcome } from './types'
 import type { Series } from '@/components/time-bars'
 
@@ -10,21 +11,22 @@ export interface AttackFilter {
   address?: string
 }
 
-export const OUTCOMES: Record<Outcome, { title: string; fill: string; about: string }> = {
-  blocked: { title: 'Blocked', fill: 'bg-info', about: 'CrowdSec told the servers to block it' },
-  simulated: {
-    title: 'Simulated',
-    fill: 'bg-faint',
-    about: 'It would have been blocked, but its rule is in simulation',
-  },
-  allowed: { title: 'Not blocked', fill: 'bg-warning', about: 'CrowdSec only saw it' },
+/** The color of each one. */
+export const OUTCOMES: Record<Outcome, string> = {
+  blocked: 'bg-info',
+  simulated: 'bg-faint',
+  allowed: 'bg-warning',
 }
 
-export const SERIES: Series<Outcome>[] = (Object.keys(OUTCOMES) as Outcome[]).map((key) => ({
-  key,
-  title: OUTCOMES[key].title,
-  fill: OUTCOMES[key].fill,
-}))
+export const outcomeLabel = (outcome: Outcome, t: Translate) => t(`crowdsec-outcome-${outcome}`)
+export const outcomeAbout = (outcome: Outcome, t: Translate) => t(`crowdsec-outcome-${outcome}-about`)
+
+export const seriesFor = (t: Translate): Series<Outcome>[] =>
+  (Object.keys(OUTCOMES) as Outcome[]).map((key) => ({
+    key,
+    title: outcomeLabel(key, t),
+    fill: OUTCOMES[key],
+  }))
 
 export const ATTACK_FILTERS: Record<keyof AttackFilter, string> = {
   outcome: 'Result',
@@ -34,6 +36,9 @@ export const ATTACK_FILTERS: Record<keyof AttackFilter, string> = {
   network: 'Network',
   address: 'Address',
 }
+
+export const attackFilterLabel = (name: keyof AttackFilter, t: Translate) =>
+  t(`crowdsec-filter-${name}`)
 
 export const totalOf = ({ blocked, simulated, allowed }: Counts) => blocked + simulated + allowed
 
@@ -52,12 +57,21 @@ export function readAttackFilter(search: Record<string, unknown>): AttackFilter 
   )
 }
 
-const COUNTRIES = new Intl.DisplayNames(undefined, { type: 'region', fallback: 'code' })
+const DISPLAY_NAMES = new Map<string, Intl.DisplayNames>()
+
+function displayNamesFor(locale: Locale): Intl.DisplayNames {
+  const tag = regionalTag(locale)
+  const cached = DISPLAY_NAMES.get(tag)
+  if (cached) return cached
+  const created = new Intl.DisplayNames(tag, { type: 'region', fallback: 'code' })
+  DISPLAY_NAMES.set(tag, created)
+  return created
+}
 
 /** "FR" is France. What is not a country stays as it is. */
-export function countryName(code: string) {
+export function countryName(code: string, locale: Locale) {
   try {
-    return COUNTRIES.of(code) ?? code
+    return displayNamesFor(locale).of(code) ?? code
   } catch {
     return code
   }
