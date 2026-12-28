@@ -380,6 +380,11 @@ fn news(group: &PendingGroup, rules: &Rules) -> Option<Severity> {
     noticed.iter().map(|member| member.incident.severity).max()
 }
 
+/// Without a wait there is nothing to leave out.
+fn skips(rules: &Rules) -> bool {
+    rules.skip_brief && rules.wait_seconds > 0
+}
+
 /// Whether all that it would tell was over before it was time to. Not if there are so many
 /// that something happens, which is told as when a group grows.
 fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
@@ -401,7 +406,7 @@ fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
     // Or as many as there can be.
     let few = rules.grow_at.iter().min();
     let few = few.map(|&few| few.min(rules.max_alerts));
-    rules.skip_brief
+    skips(rules)
         && group.refs.is_empty()
         && few.is_none_or(|few| group.members.len() < few as usize)
         && group.members.iter().all(brief)
@@ -411,8 +416,8 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
         // The first times were left out, and nobody would hear of it while it goes on.
-        let unheard =
-            rules.skip_brief && rules.wait_seconds > 0 && group.refs.is_empty() && !member.knows;
+        let knows = member.knows && member.heard >= Some(now.1);
+        let unheard = skips(rules) && group.refs.is_empty() && !knows;
         // It keeps coming back, so its end is told if it does not.
         let held = rules.unstable(member.incident.episode)
             && (now.0 == Status::Resolved || member.knows)
@@ -451,10 +456,17 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
     group.grown = grown(&group);
+    // What was over by then makes a sound too if there was no message.
+    let first = skips(rules) && group.refs.is_empty() && plan != Plan::Nothing;
     for member in &mut group.members {
         let incident = &member.incident;
         let resolved = incident.status == Status::Resolved;
-        let sound = noticed.contains(&incident.id);
+        let brief = first
+            && resolved
+            && member.told.is_none()
+            && incident.returned_as.is_none()
+            && rules.unstable(incident.episode);
+        let sound = brief || noticed.contains(&incident.id);
         if sound {
             member.heard = member.heard.max(Some(incident.severity));
             member.knows |= rules.unstable(incident.episode);
@@ -1606,8 +1618,12 @@ mod tests {
                 let log = story.at(minute, Vec::new()).await;
                 heard.extend(std::iter::repeat_n(minute, sounds(&log)));
             }
-            // The second time, and when its message is too old for more.
-            assert_eq!(heard, [6, 71], "{can_edit}");
+            // The second time. Then they know, as of any other that keeps coming back.
+            assert_eq!(heard, [6], "{can_edit}");
+            // But not that it is worse, however brief that is.
+            let worse = vec![other("a", Severity::Critical)];
+            let log = story.at(125, worse).await;
+            assert_eq!(sounds(&log), 1, "{can_edit}: {log:?}");
         }
     }
 
