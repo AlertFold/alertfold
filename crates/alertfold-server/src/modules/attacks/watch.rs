@@ -993,16 +993,13 @@ mod tests {
     #[tokio::test]
     async fn the_first_day_that_is_told_late_is_whole() {
         let mut story = Story::new(BALANCED).await;
+        story.look(0).await;
         story.attack(1, "192.0.2.1", "ssh-bf", true).await;
         story.attack(1_000, "192.0.2.2", "ssh-bf", true).await;
-        story.look(1_000).await;
-        // It was off for a week, less some hours.
+        // It was off for a week, less some hours, and had said nothing of that day.
         story.watch = Watch::default();
         let title = "Attacks blocked on Jan 16: 2 from 2 addresses";
-        assert_eq!(
-            story.look(7 * 1_440 + 600).await,
-            [vec![], vec![title.to_owned()]]
-        );
+        assert_eq!(story.look(7 * 1_440 + 600).await, [[title], [title]]);
     }
 
     #[tokio::test]
