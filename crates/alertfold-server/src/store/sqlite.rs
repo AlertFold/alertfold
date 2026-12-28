@@ -1243,7 +1243,7 @@ mod tests {
         send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
         share(&store, "", 0).await;
         let group = crate::store::suite::next_group(&store, 0).await.unwrap();
-        let id = group.members[0].incident.id;
+        let (group_id, id) = (group.id, group.members[0].incident.id);
         assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
         send(&store, Event::resolved("db-1"), 2).await;
         // Deletes the group (joined_at = 0) while keeping db-1 (resolved_at = 2).
@@ -1252,6 +1252,20 @@ mod tests {
             .group_delivered("ops", group, vec!["m1".into()], at(3))
             .await
             .unwrap();
+        // Assert the stored times directly, since `rules.key` is `"[]"` while the
+        // resurrected row stores `key = ''`.
+        let times: (i64, i64) = store
+            .run(move |t| {
+                Ok(t.query_row(
+                    "SELECT created_at, joined_at FROM shared_messages WHERE id = ?1",
+                    params![group_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        let min = Timestamp::MIN.as_millisecond();
+        assert_eq!(times, (min, min));
         send(
             &store,
             Event::Firing(details("app-1", Severity::Warning)),
