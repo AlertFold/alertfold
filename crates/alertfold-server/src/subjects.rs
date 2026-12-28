@@ -111,7 +111,12 @@ impl Known {
         settled.sort();
         settled.dedup();
         // A website may have added its server.
-        settled.truncate(Details::MAX_ABOUT);
+        if settled.len() > Details::MAX_ABOUT {
+            // Without its address, an attack would not be known as one.
+            settled.sort_by_key(|subject| subject.kind != SubjectKind::Address);
+            settled.truncate(Details::MAX_ABOUT);
+            settled.sort();
+        }
         settled
     }
 
@@ -119,6 +124,11 @@ impl Known {
         let known = self.names.get(&host).or_else(|| self.sites.get(&host));
         known.cloned().unwrap_or(host)
     }
+}
+
+/// Whether it is the name of only one server, and not what each calls itself.
+pub fn is_server(text: &str) -> bool {
+    host(text).is_some()
 }
 
 /// "edge-1" of "Edge-1:9100". None for what every machine calls itself.
@@ -353,6 +363,17 @@ mod tests {
         ] {
             assert_eq!(settled(kind, value), "", "{value}");
         }
+    }
+
+    #[test]
+    fn an_attack_keeps_its_address_among_many_servers() {
+        let servers = (0..Details::MAX_ABOUT).map(|n| (Machine, format!("app-{n}")));
+        let about = servers.chain([(Address, "198.51.100.23".to_owned())]);
+        let about = about.map(|(kind, value)| Subject { kind, value }).collect();
+        let about = Known::default().settle(about);
+        assert_eq!(about.len(), Details::MAX_ABOUT);
+        assert_eq!(about.last().unwrap().kind, Address);
+        assert!(about.is_sorted());
     }
 
     #[test]

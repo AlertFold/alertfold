@@ -1186,6 +1186,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn on_another_server_it_is_heard_again_even_if_the_last_time_was_not_sent() {
+        // Each time has its own message.
+        let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        story.at(0, on("db-1", Severity::Critical)).await;
+        story.ends(5).await;
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        story.at(10, on("db-1", Severity::Critical)).await;
+        story.arrive(10, vec![Event::resolved("a")]).await;
+        let log = story.at(20, on("app-1", Severity::Warning)).await;
+        assert!(log.contains(&"send open warning".into()), "{log:?}");
+        let log = story.at(21, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
         let story = Story::new(true, "by = [\"severity\"]");
         for minute in [0, 10, 20] {

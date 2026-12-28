@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     channels::telegram::template::{GroupTemplate, Template},
     grouping::GroupingConfig,
-    subjects::Known,
+    subjects::{Known, is_server},
 };
 
 /// `S` is what a secret is: where to find it while it is only text in a file,
@@ -617,6 +617,14 @@ impl<S> Settings<S> {
                 return Err(format!("source {:?}: {problem}", source.name));
             }
             names("job", source.jobs.iter().map(|job| &job.name))?;
+            for job in &source.jobs {
+                if let Some(server) = job.server.as_ref().filter(|server| !is_server(server)) {
+                    return Err(format!(
+                        "job {:?}: {server:?} is not the name of only one server",
+                        job.name
+                    ));
+                }
+            }
             if source.stale_after_hours == Some(0) {
                 return Err(format!(
                     "source {:?}: `stale_after_hours` is at least 1",

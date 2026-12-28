@@ -1158,7 +1158,10 @@ fn share(
         let before = previous(t, destination, &incident)?;
         // What was heard of it in another server says nothing of this one.
         if let Some(before) = &before
-            && before.key.as_ref().is_none_or(|old| rules.alike(old, &key))
+            && before
+                .key
+                .as_ref()
+                .is_some_and(|old| rules.alike(old, &key))
         {
             t.execute(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
@@ -1298,6 +1301,7 @@ fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for (id, nature) in stale {
+        // Without groups for now, it waits until there are again.
         let Some(rules) = grouping.get(&nature) else {
             continue;
         };
@@ -1333,6 +1337,7 @@ struct Previous {
     shared: Option<i64>,
     /// Of its message, if there is one and it was sent.
     nature: Option<Nature>,
+    /// The same, even if it was not sent.
     key: Option<String>,
     heard: Option<Severity>,
     knows: bool,
@@ -1351,10 +1356,10 @@ fn previous(
     }
     Ok(t.query_row(
         "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed,
-                s.nature, nullif(s.key, '') AS group_key
+                CASE WHEN s.sent THEN s.nature END AS nature, nullif(s.key, '') AS group_key
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
-             LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
+             LEFT JOIN shared_messages s ON s.id = d.shared_id
          WHERE i.id = ?1 AND p.status = 'resolved' AND p.first_seen >= i.recurring_since
          ORDER BY p.id DESC LIMIT 1",
         params![incident.id, destination],
@@ -1757,6 +1762,42 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(key, "");
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_is_forgotten_if_it_is_not_known_where() {
+        for (key, expected) in [("[[\"db-1\"]]", Some("critical")), ("", None)] {
+            let store = Sqlite::in_memory().unwrap();
+            let rules = "by = [\"server\"]";
+            let down = || {
+                let details = details("a", Severity::Warning);
+                Event::Firing(details.about(alertfold_sdk::SubjectKind::Server, "db-1"))
+            };
+            send(&store, down(), 0).await;
+            share(&store, rules, 0).await;
+            let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+            let told = store.group_delivered("ops", group, vec!["m1".into()], at(0));
+            told.await.unwrap();
+            store
+                .run(move |t| {
+                    t.execute("UPDATE deliveries SET heard = 'critical'", [])?;
+                    t.execute("UPDATE shared_messages SET key = ?1", params![key])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            send(&store, Event::resolved("a"), 1).await;
+            send(&store, down(), 2).await;
+            share(&store, rules, 2).await;
+            let heard: Option<String> = store
+                .run(|t| {
+                    let last = "SELECT heard FROM deliveries ORDER BY incident_id DESC LIMIT 1";
+                    Ok(t.query_row(last, [], |row| row.get(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(heard.as_deref(), expected, "{key}");
+        }
     }
 
     #[tokio::test]

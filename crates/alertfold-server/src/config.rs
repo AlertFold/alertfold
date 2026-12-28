@@ -334,6 +334,13 @@ mod tests {
             ),
             (
                 &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"1h\", server = \"localhost\" }}]\n"
+                ),
+                "only one server",
+            ),
+            (
+                &format!(
                     "{open}{}",
                     "[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = { env = \"X\" }\n"
                         .repeat(2)

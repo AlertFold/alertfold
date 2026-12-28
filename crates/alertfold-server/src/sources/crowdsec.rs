@@ -162,13 +162,13 @@ impl Alert {
             details = details.about(SubjectKind::Site, site);
         }
         if address {
-            for server in servers {
-                details = details.about(SubjectKind::Server, server);
-            }
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
                 .about(SubjectKind::Address, &value)
                 .label("ip", value);
+            for server in servers {
+                details = details.about(SubjectKind::Server, server);
+            }
         }
         details.clamp()
     }
@@ -432,7 +432,7 @@ mod tests {
         let source = json!({"scope": "Ip", "value": " 198.51.100.23 "});
         let details = with(json!({"source": source}));
         let about: Vec<_> = details.about.iter().map(|one| &*one.value).collect();
-        assert_eq!(about, ["app-1", "app-2", "198.51.100.23"]);
+        assert_eq!(about, ["198.51.100.23", "app-1", "app-2"]);
         assert_eq!(details.labels["server"], "app-1, app-2");
         assert_eq!(details.labels["ip"], "198.51.100.23");
         assert!(details.links[0].url.ends_with("/198.51.100.23"));
