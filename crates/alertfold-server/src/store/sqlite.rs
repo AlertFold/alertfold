@@ -465,14 +465,18 @@ impl Store for Sqlite {
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
-            // Nothing joins one that was left out: it would not wait for others.
+            // Nothing joins one that was left out: it would not wait for others. One that has
+            // something for later, such as an end once it is calm, was not.
             let mut members = group.members.iter();
             let left_out = refs.is_empty()
-                && members.all(|member| member.incident.status == Status::Resolved);
+                && members.all(|member| {
+                    member.incident.status == Status::Resolved && member.tell_at.is_none()
+                });
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, again = again - ?3,
                         key = iif(NOT sent AND ?6, '', key), sent = 1,
-                        not_before = ?4, tried_early = 0, grown = ?5
+                        -- There is no message to change too often.
+                        not_before = iif(NOT sent AND ?6, 0, ?4), tried_early = 0, grown = ?5
                  WHERE id = ?1",
                 params![
                     group.id,

@@ -411,7 +411,8 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
         // The first times were left out, and nobody would hear of it while it goes on.
-        let unheard = rules.skip_brief && group.refs.is_empty() && !member.knows;
+        let unheard =
+            rules.skip_brief && rules.wait_seconds > 0 && group.refs.is_empty() && !member.knows;
         // It keeps coming back, so its end is told if it does not.
         let held = rules.unstable(member.incident.episode)
             && (now.0 == Status::Resolved || member.knows)
@@ -1534,6 +1535,51 @@ mod tests {
             story.arrive(0, vec![other("a", Warning)]).await;
             story.arrive(0, vec![Event::resolved("a")]).await;
             assert_eq!(story.at(2, Vec::new()).await, ["send resolved warning"]);
+        }
+    }
+
+    /// By email, two that are over each time before the worker looks. The third time, the
+    /// second of them comes a minute later.
+    async fn comes_and_goes(rules: &str) -> Vec<i64> {
+        let story = Story::new(false, rules);
+        let mut heard = Vec::new();
+        for minute in 0..=80 {
+            let both = [("a", [0, 10, 20]), ("b", [0, 10, 21])];
+            for (key, _) in both.iter().filter(|(_, at)| at.contains(&minute)) {
+                let events = vec![other(key, Severity::Warning), Event::resolved(*key)];
+                story.arrive(minute, events).await;
+            }
+            let log = story.at(minute, Vec::new()).await;
+            heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+        }
+        heard
+    }
+
+    #[tokio::test]
+    async fn what_waits_until_it_is_calm_is_told_once() {
+        let heard = comes_and_goes("").await;
+        assert_eq!(heard, [0, 10, 50]);
+        // Without a wait there is nothing to leave out.
+        assert_eq!(comes_and_goes("skip_brief = true").await, heard);
+    }
+
+    #[tokio::test]
+    async fn what_was_left_out_does_not_hold_what_was_silenced() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            let rules = "preset = \"quiet\"\nnatures.task.update_seconds = 300";
+            let story = Story::new(can_edit, rules);
+            let both = ["a", "b"].map(|key| other(key, Severity::Warning));
+            assert_eq!(story.at(0, both.into()).await, [""; 0]);
+            story.arrive(0, vec![Event::resolved("a")]).await;
+            // Once it is in the group, which is left out while it is silenced.
+            story.act(Action::Silence(Some(70))).await;
+            assert_eq!(story.at(1, Vec::new()).await, [""; 0]);
+            story.wait_until(70);
+            story.worker.store.wake(story.now()).await.unwrap();
+            let log = story.work().await;
+            let expected = ["send 1 open, 1 resolved, news warning"];
+            assert_eq!(log, expected, "{can_edit}");
         }
     }
 
