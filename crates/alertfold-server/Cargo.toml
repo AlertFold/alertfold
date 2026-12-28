@@ -21,7 +21,6 @@ path = "src/main.rs"
 testing = []
 
 [dependencies]
-askama.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true

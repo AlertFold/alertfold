@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use alertfold_sdk::{Link, Nature, Severity};
+use alertfold_sdk::{Nature, Severity};
 use async_trait::async_trait;
 use reqwest::{
     Method, StatusCode, Url,
@@ -16,19 +16,26 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::{Channel, ChannelError};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Node, Rules, WEB, plain},
+    standard,
+    template::{Dialect, Drawn, Format, Templates, Told, Wrong, one_line},
+};
 use crate::{
     incident::{Group, Incident, Status},
-    settings::DiscordConfig,
+    settings::{DiscordConfig, own},
     store::Store,
     web,
 };
 
 const AGENT: &str = concat!("alertfold/", env!("CARGO_PKG_VERSION"));
 const MAX_DESCRIPTION: usize = 4_096;
+/// Discord takes 2,000, and a test says that it is one.
+const MAX_CONTENT: usize = 1_980;
+const MAX_FOOTER: usize = 2_048;
 /// Before what has to be escaped, which can be twice as long.
 const MAX_TITLE: usize = 300;
-const MAX_SUMMARY: usize = 1_200;
 const MAX_REASON: usize = 300;
 const LONGEST_WAIT: f64 = 15.0 * 60.0;
 /// What gives format, or mentions somebody.
@@ -43,6 +50,49 @@ const UNKNOWN_MESSAGE: u64 = 10_008;
 const TOO_MANY_OLD_EDITS: u64 = 30_046;
 const ARCHIVED_THREAD: u64 = 50_083;
 const FORUM_NEEDS_THREAD: u64 = 220_001;
+/// Something in the message is not as it should be.
+const INVALID_FORM: u64 = 50_035;
+const EMPTY_MESSAGE: u64 = 50_006;
+
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "Discord",
+        tags: &[
+            "b",
+            "i",
+            "u",
+            "s",
+            "code",
+            "pre",
+            "blockquote",
+            "tg-spoiler",
+            "a",
+            "footer",
+        ],
+        also: |_| false,
+        addresses: WEB,
+    },
+    key: "template",
+    table: "discord",
+    format: Format::Message,
+    titled: true,
+    standard: standard::DISCORD,
+    standard_group: standard::LINKED_GROUP,
+    summary: 1_200,
+    check: |drawn| {
+        let parts = Parts::new(drawn)?;
+        for (length, most) in [
+            (length(&parts.title), MAX_CONTENT),
+            (length(&parts.text), MAX_DESCRIPTION),
+            (length(&parts.footer), MAX_FOOTER),
+        ] {
+            if length > most {
+                return Err(Wrong::too_long(length, most, "Discord"));
+            }
+        }
+        Ok(())
+    },
+};
 
 pub struct Discord {
     http: reqwest::Client,
@@ -52,18 +102,26 @@ pub struct Discord {
     id: String,
     threads: BTreeMap<Nature, u64>,
     sound_from: Severity,
+    templates: Templates,
     store: Arc<dyn Store>,
     destination: String,
 }
 
 struct Message {
     nature: Nature,
+    told: Told,
+    color: u32,
+    sound: bool,
+}
+
+/// The places of a message, in Markdown.
+#[derive(Default)]
+struct Parts {
     /// What a notification shows.
     title: String,
     text: String,
-    footer: Option<String>,
-    color: u32,
-    sound: bool,
+    /// It has no format.
+    footer: String,
 }
 
 enum Refusal {
@@ -103,6 +161,7 @@ impl Discord {
             id,
             threads: config.threads.clone(),
             sound_from: config.sound_from,
+            templates: Templates::new(&DIALECT, &destination, own!(config)),
             store,
             destination,
         })
@@ -152,26 +211,46 @@ impl Discord {
         ))
     }
 
+    /// The same with a message, or with the standard one if Discord does not take it.
+    async fn say(
+        &self,
+        method: Method,
+        name: Option<&str>,
+        query: &[(&str, &str)],
+        message: &Message,
+    ) -> Result<reqwest::Response, Refusal> {
+        let body = message.body(&message.told.message, name.is_none());
+        let said = self.call(method.clone(), name, query, Some(&body)).await;
+        match said {
+            Err(Refusal::Said(code @ (INVALID_FORM | EMPTY_MESSAGE), why)) => {
+                match self.templates.refused(&message.told, &why) {
+                    Some(standard) => {
+                        let body = message.body(standard, name.is_none());
+                        self.call(method, name, query, Some(&body)).await
+                    }
+                    None => Err(Refusal::Said(code, why)),
+                }
+            }
+            result => result,
+        }
+    }
+
     /// Sends it to its thread, if it has one. An alert in the wrong place is better
     /// than none.
     async fn deliver(&self, message: &Message) -> Result<String, ChannelError> {
         let nature = message.nature;
-        let mut body = message.body();
-        if !message.sound {
-            body["flags"] = SILENT.into();
-        }
         let key = format!("thread:{}:{nature}", self.id);
         let kept = self.store.channel_state(&self.destination, &key).await?;
         let own = self.threads.get(&nature).map(u64::to_string);
         for thread in [own, kept].into_iter().flatten() {
-            match self.post(&body, Some(&thread)).await {
+            match self.post(message, Some(&thread)).await {
                 Err(Refusal::Said(UNKNOWN_CHANNEL, why)) => {
                     warn!(destination = self.destination, %nature, thread, "{why}");
                 }
                 result => return Ok(name(Some(&thread), &result?.id)),
             }
         }
-        match self.post(&body, None).await {
+        match self.post(message, None).await {
             Err(Refusal::Said(FORUM_NEEDS_THREAD, _)) => {
                 // The message that opens a post stays at the top for good, also if it is
                 // deleted, so it is not an alert.
@@ -182,33 +261,30 @@ impl Discord {
                     "allowed_mentions": {"parse": []},
                     "flags": SILENT,
                 });
-                let thread = self.post(&first, None).await?.channel_id;
+                let first = self.call(Method::POST, None, WAIT, Some(&first)).await?;
+                let thread = sent(first).await?.channel_id;
                 let kept = Some(thread.clone());
                 self.store
                     .set_channel_state(&self.destination, &key, kept)
                     .await?;
-                let sent = self.post(&body, Some(&thread)).await?;
+                let sent = self.post(message, Some(&thread)).await?;
                 Ok(name(Some(&thread), &sent.id))
             }
             result => Ok(name(None, &result?.id)),
         }
     }
 
-    async fn post(&self, body: &Value, thread: Option<&str>) -> Result<Sent, Refusal> {
-        // Without `wait` it does not say which message it is, or if it was kept.
-        let mut query = vec![("wait", "true")];
+    async fn post(&self, message: &Message, thread: Option<&str>) -> Result<Sent, Refusal> {
+        let mut query = WAIT.to_vec();
         query.extend(thread.map(|thread| ("thread_id", thread)));
-        let answer = self.call(Method::POST, None, &query, Some(body)).await?;
-        answer.json().await.map_err(|_| {
-            ChannelError::Failed("Discord did not say which message it sent".to_owned()).into()
-        })
+        sent(self.say(Method::POST, None, &query, message).await?).await
     }
 
     async fn change(
         &self,
         method: Method,
         name: &str,
-        body: Option<&Value>,
+        message: Option<&Message>,
     ) -> Result<(), ChannelError> {
         let (thread, id) = name.split_once('/').ok_or(ChannelError::Gone)?;
         let query = [("thread_id", thread)];
@@ -217,7 +293,11 @@ impl Discord {
         } else {
             &query
         };
-        match self.call(method, Some(id), query, body).await {
+        let result = match message {
+            Some(message) => self.say(method, Some(id), query, message).await,
+            None => self.call(method, Some(id), query, None).await,
+        };
+        match result {
             Ok(_) => Ok(()),
             // A new message takes a thread out of the archive, and a change does not.
             Err(Refusal::Said(UNKNOWN_CHANNEL | UNKNOWN_MESSAGE | ARCHIVED_THREAD, _)) => {
@@ -228,11 +308,22 @@ impl Discord {
     }
 
     fn message(&self, incident: &Incident) -> Message {
-        message(incident, self.sound_from)
+        Message {
+            nature: incident.nature,
+            told: self.templates.message(incident),
+            color: incident.color(),
+            sound: incident.status != Status::Resolved && incident.severity >= self.sound_from,
+        }
     }
 
     fn group_message(&self, group: &Group) -> Message {
-        group_message(group, self.sound_from)
+        let over = group.count(Status::Resolved) == group.incidents.len();
+        Message {
+            nature: group.nature,
+            told: self.templates.group_message(group),
+            color: group.incidents.first().map_or(0, Incident::color),
+            sound: !over && group.news >= self.sound_from,
+        }
     }
 }
 
@@ -247,8 +338,8 @@ impl Channel for Discord {
     }
 
     async fn edit(&self, name: &str, incident: &Incident) -> Result<(), ChannelError> {
-        let body = self.message(incident).body();
-        self.change(Method::PATCH, name, Some(&body)).await
+        let message = self.message(incident);
+        self.change(Method::PATCH, name, Some(&message)).await
     }
 
     async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
@@ -256,33 +347,51 @@ impl Channel for Discord {
     }
 
     async fn edit_group(&self, name: &str, group: &Group) -> Result<(), ChannelError> {
-        let body = self.group_message(group).body();
-        self.change(Method::PATCH, name, Some(&body)).await
+        let message = self.group_message(group);
+        self.change(Method::PATCH, name, Some(&message)).await
     }
 
     async fn delete(&self, name: &str) -> Result<(), ChannelError> {
         self.change(Method::DELETE, name, None).await
     }
 
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        let message = self.message(incident);
-        let footer = message.footer.unwrap_or_default();
-        Ok(format!("{}\n\n{}\n{footer}", message.title, message.text))
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
+    }
+
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let drawn = self.templates.preview(incident, given.template);
+        let mut drawn = drawn.map_err(ChannelError::Failed)?;
+        drawn.title_nodes.insert(0, Node::Text("🧪 Test: ".into()));
+        let message = Message {
+            told: Told::only(drawn),
+            ..self.message(incident)
+        };
+        self.deliver(&message).await.map(|_| ())
     }
 }
 
 impl Message {
-    fn body(&self) -> Value {
-        let mut embed = json!({"description": self.text, "color": self.color});
-        if let Some(footer) = &self.footer {
-            embed["footer"] = json!({"text": footer});
+    /// `new` is if it is not to change another one.
+    fn body(&self, drawn: &Drawn, new: bool) -> Value {
+        // It was already read once, to know if it fits.
+        let parts = Parts::new(drawn).unwrap_or_default();
+        let mut embed = json!({"description": parts.text, "color": self.color});
+        if !parts.footer.is_empty() {
+            embed["footer"] = json!({"text": parts.footer});
         }
-        json!({
-            "content": self.title,
-            "embeds": [embed],
+        // Discord does not take one with nothing in it.
+        let empty = parts.text.is_empty() && parts.footer.is_empty();
+        let mut body = json!({
+            "content": parts.title,
+            "embeds": if empty { json!([]) } else { json!([embed]) },
             // No alert can call everybody.
             "allowed_mentions": {"parse": []},
-        })
+        });
+        if new && !self.sound {
+            body["flags"] = SILENT.into();
+        }
+        body
     }
 }
 
@@ -299,6 +408,47 @@ impl From<Refusal> for ChannelError {
             Refusal::Channel(error) => error,
         }
     }
+}
+
+impl Parts {
+    fn new(drawn: &Drawn) -> Result<Self, String> {
+        let is_footer = |node: &Node| matches!(node, Node::Tag { name, .. } if name == "footer");
+        let (text, footer) = match drawn.text_nodes.split_last() {
+            Some((last, others)) if is_footer(last) => (others, plain(inside_of(last))),
+            _ => (drawn.text_nodes.as_slice(), String::new()),
+        };
+        if drawn.title_nodes.iter().chain(text).any(has_footer) {
+            return Err("<footer> can only be once, at the end and outside other tags".to_owned());
+        }
+        Ok(Self {
+            title: markdown(&drawn.title_nodes),
+            text: markdown(text).trim().to_owned(),
+            footer: footer.trim().to_owned(),
+        })
+    }
+}
+
+fn inside_of(node: &Node) -> &[Node] {
+    match node {
+        Node::Text(_) => &[],
+        Node::Tag { inside, .. } => inside,
+    }
+}
+
+fn has_footer(node: &Node) -> bool {
+    match node {
+        Node::Text(_) => false,
+        Node::Tag { name, inside, .. } => name == "footer" || inside.iter().any(has_footer),
+    }
+}
+
+/// Without `wait` it does not say which message it is, or if it was kept.
+const WAIT: &[(&str, &str)] = &[("wait", "true")];
+
+async fn sent(answer: reqwest::Response) -> Result<Sent, Refusal> {
+    answer.json().await.map_err(|_| {
+        ChannelError::Failed("Discord did not say which message it sent".to_owned()).into()
+    })
 }
 
 /// The address of a webhook, without what may come after it, and its number.
@@ -324,134 +474,65 @@ fn name(thread: Option<&str>, id: &str) -> String {
     format!("{}/{id}", thread.unwrap_or_default())
 }
 
-fn message(incident: &Incident, sound_from: Severity) -> Message {
-    let mut lines = Vec::new();
-    if let Some(continuation) = incident.continuation() {
-        lines.push(continuation);
-    }
-    if let Some(quiet) = incident.quiet() {
-        lines.push(format!("Closed: no news of it for {quiet}"));
-    }
-    if let Some(duration) = incident.duration() {
-        lines.push(format!("Resolved after {duration}"));
-    }
-    if let Some(recurrence) = incident.recurrence() {
-        lines.push(format!("🔁 {recurrence}"));
-    }
-    if let Some(still_open) = incident.still_open() {
-        lines.push(format!("⏰ {still_open}"));
-    }
-    if !incident.summary.is_empty() {
-        lines.push(escape(&cut(&incident.summary, MAX_SUMMARY)));
-    }
-    if incident.status == Status::Open {
-        if let Some(who) = &incident.acknowledged_by {
-            lines.push(format!("✋ {} is on it", escape(who)));
+fn markdown(nodes: &[Node]) -> String {
+    let mut out = String::new();
+    // A quote or a block of code goes until the end of its line.
+    let mut full = false;
+    for node in nodes {
+        if std::mem::take(&mut full) && !plain(std::slice::from_ref(node)).starts_with('\n') {
+            out.push('\n');
         }
-        if let Some(silence) = &incident.silenced {
-            lines.push(format!("🔕 {}", escape(&silence.to_string())));
+        match node {
+            Node::Text(text) => out += &escape(text),
+            Node::Tag { name, url, inside } => match (name.as_str(), url) {
+                ("b", _) => around("**", &markdown(inside), &mut out),
+                ("i", _) => around("*", &markdown(inside), &mut out),
+                ("u", _) => around("__", &markdown(inside), &mut out),
+                ("s", _) => around("~~", &markdown(inside), &mut out),
+                ("tg-spoiler", _) => around("||", &markdown(inside), &mut out),
+                ("code", _) => around("`", &code(inside), &mut out),
+                ("pre", _) => {
+                    start_line(&mut out);
+                    out += &format!("```\n{}\n```", code(inside).trim_matches('\n'));
+                    full = true;
+                }
+                ("blockquote", _) => {
+                    start_line(&mut out);
+                    let inside = markdown(inside);
+                    let lines = inside.trim_matches('\n').lines();
+                    let lines: Vec<_> = lines.map(|line| format!("> {line}")).collect();
+                    out += &lines.join("\n");
+                    full = true;
+                }
+                ("a", Some(url)) => out += &link(&one_line(&plain(inside)), url),
+                _ => out += &markdown(inside),
+            },
         }
     }
-    let text = lines.join("\n");
-    let links = links(&incident.links, MAX_DESCRIPTION - length(&text) - 1);
-    let footer = match &incident.service {
-        Some(service) => format!("{service} · {}", incident.source),
-        None => incident.source.clone(),
-    };
-    let title = escape(&cut(&one_line(&incident.title), MAX_TITLE));
-    Message {
-        nature: incident.nature,
-        title: format!("{} **{title}**", incident.icon()),
-        text: format!("{text}\n{links}").trim().to_owned(),
-        footer: Some(cut(&footer, MAX_TITLE)),
-        color: color(incident),
-        sound: incident.status != Status::Resolved && incident.severity >= sound_from,
-    }
+    out
 }
 
-fn group_message(group: &Group, sound_from: Severity) -> Message {
-    let mut text = String::new();
-    let mut named = 0;
-    for incident in group.listed() {
-        let title = one_line(&incident.title);
-        let title = match group.url(incident) {
-            Some(url) => link(&title, &url),
-            None => escape(&cut(&title, MAX_TITLE)),
-        };
-        let mut line = format!("{} {title}", incident.icon());
-        if let Some(service) = &incident.service {
-            line += &format!(" · {}", escape(&cut(&one_line(service), MAX_TITLE)));
-        }
-        if let Some(recurrence) = incident.recurrence() {
-            line += &format!(" 🔁 {recurrence}");
-        }
-        if let Some(still_open) = incident.still_open() {
-            line += &format!(" ⏰ {still_open}");
-        }
-        if incident.status == Status::Open {
-            if let Some(who) = &incident.acknowledged_by {
-                line += &format!(" ✋ {}", escape(who));
-            }
-            if incident.silenced.is_some() {
-                line += " 🔕";
-            }
-        }
-        // With room to say how many more there are.
-        if length(&text) + length(&line) > MAX_DESCRIPTION - 50 {
-            break;
-        }
-        text += &line;
-        text.push('\n');
-        named += 1;
+/// Discord does not see marks next to a space, or without anything inside.
+fn around(marks: &str, inside: &str, out: &mut String) {
+    let text = inside.trim();
+    if text.is_empty() {
+        *out += inside;
+        return;
     }
-    let more = group.incidents.len() - named;
-    if more > 0 {
-        text += &format!("and {more} more");
-    }
-    let worst = group.incidents.first();
-    let over = group.count(Status::Resolved) == group.incidents.len();
-    Message {
-        nature: group.nature,
-        title: format!(
-            "{} **{}: {}**",
-            worst.map_or("", Incident::icon),
-            web::title(group.nature),
-            group.state()
-        ),
-        text: text.trim_end().to_owned(),
-        footer: None,
-        color: worst.map_or(0, color),
-        sound: !over && group.news >= sound_from,
-    }
+    let before = &inside[..inside.len() - inside.trim_start().len()];
+    let after = &inside[inside.trim_end().len()..];
+    *out += &format!("{before}{marks}{text}{marks}{after}");
 }
 
-fn color(incident: &Incident) -> u32 {
-    match (incident.status, incident.severity) {
-        (Status::Resolved, _) if incident.quiet().or(incident.continuation()).is_some() => {
-            0x57_60_6a
-        }
-        (Status::Resolved, _) => 0x1a_7f_37,
-        (_, Severity::Critical) => 0xcf_22_2e,
-        (_, Severity::Warning) => 0xbc_4c_00,
-        (_, Severity::Info) => 0x09_69_da,
-    }
+/// There nothing is a mark, except what ends it.
+fn code(nodes: &[Node]) -> String {
+    plain(nodes).replace('`', "ˋ")
 }
 
-/// As many as fit. The last one is the page of the alert, which matters most.
-fn links(links: &[Link], most: usize) -> String {
-    const BETWEEN: &str = " · ";
-    let mut left = most;
-    let mut fit = Vec::new();
-    for one in links.iter().rev() {
-        let text = link(&one_line(&one.title), &one.url);
-        let Some(rest) = left.checked_sub(length(&text) + length(BETWEEN)) else {
-            break;
-        };
-        left = rest;
-        fit.push(text);
+fn start_line(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
     }
-    fit.reverse();
-    fit.join(BETWEEN)
 }
 
 /// In the text of a link Discord shows the escapes, and what looks like a mention or
@@ -512,10 +593,6 @@ fn escape_words(line: &str, out: &mut String) {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// In UTF-16, which is never less than what Discord counts.
 fn length(text: &str) -> usize {
     text.encode_utf16().count()
@@ -543,11 +620,12 @@ mod tests {
     use jiff::Timestamp;
     use wiremock::{
         Mock, MockServer, Request, ResponseTemplate,
-        matchers::{method, query_param, query_param_is_missing},
+        matchers::{body_partial_json, method, query_param, query_param_is_missing},
     };
 
     use super::*;
     use crate::{channels::http_client, store::Sqlite};
+    use alertfold_sdk::Link;
 
     const MAX_CONTENT: usize = 2_000;
 
@@ -605,13 +683,36 @@ mod tests {
         }
     }
 
+    fn message(incident: &Incident, sound_from: Severity) -> (Parts, bool) {
+        let message = with("http://a", BTreeMap::new(), sound_from, None).message(incident);
+        (Parts::new(&message.told.message).unwrap(), message.sound)
+    }
+
+    fn group_message(group: &Group, sound_from: Severity) -> (Parts, bool) {
+        let message = with("http://a", BTreeMap::new(), sound_from, None).group_message(group);
+        (Parts::new(&message.told.message).unwrap(), message.sound)
+    }
+
     fn discord(url: &str, threads: BTreeMap<Nature, u64>) -> Discord {
+        with(url, threads, Severity::Critical, None)
+    }
+
+    fn with(
+        url: &str,
+        threads: BTreeMap<Nature, u64>,
+        sound_from: Severity,
+        template: Option<&str>,
+    ) -> Discord {
         let config = DiscordConfig {
             webhook_url: format!("{url}/api/webhooks/12/secret-token")
                 .as_str()
                 .into(),
             threads,
-            sound_from: Severity::Critical,
+            sound_from,
+            template: template.map(|source| source.to_owned().try_into().unwrap()),
+            templates: BTreeMap::new(),
+            group_template: None,
+            group_templates: BTreeMap::new(),
         };
         let store = Arc::new(Sqlite::in_memory().unwrap());
         Discord::new(http_client().unwrap(), &config, store, "team".into()).unwrap()
@@ -830,12 +931,12 @@ mod tests {
             link.url = format!("https://a.example/{}", "(".repeat(1_900));
         }
         long.links.extend(incident().links.pop());
-        let one = message(&long, Severity::Info);
+        let (one, _) = message(&long, Severity::Info);
         assert!(length(&one.title) <= MAX_CONTENT);
         assert!(length(&one.text) <= MAX_DESCRIPTION);
         assert!(one.text.ends_with("(https://alerts.example.com/alerts/7)"));
 
-        let many = group_message(&group(vec![long; 50]), Severity::Info);
+        let (many, _) = group_message(&group(vec![long; 50]), Severity::Info);
         assert!(length(&many.text) <= MAX_DESCRIPTION);
         assert!(many.text.ends_with(" more"), "{}", many.text);
     }
@@ -844,11 +945,11 @@ mod tests {
     fn several_share_a_message() {
         let mut mine = incident();
         mine.acknowledged_by = Some("Mira".into());
-        let message = group_message(&group(vec![mine, resolved()]), Severity::Critical);
+        let (message, sound) = group_message(&group(vec![mine, resolved()]), Severity::Critical);
         assert_eq!(message.title, "🔴 **Outages: 1 open, 1 resolved**");
         let link = "The shop is \\*down\\* ([open](https://alerts.example.com/alerts/7)) · app-1";
         assert_eq!(message.text, format!("🔴 {link} ✋ Mira\n✅ {link}"));
-        assert!(message.sound);
+        assert!(sound);
     }
 
     #[test]
@@ -857,10 +958,81 @@ mod tests {
             severity: Severity::Warning,
             ..incident()
         };
-        assert!(message(&incident(), Severity::Critical).sound);
-        assert!(!message(&warning, Severity::Critical).sound);
-        assert!(message(&warning, Severity::Warning).sound);
-        assert!(!message(&resolved(), Severity::Info).sound);
-        assert!(!group_message(&group(vec![resolved()]), Severity::Info).sound);
+        assert!(message(&incident(), Severity::Critical).1);
+        assert!(!message(&warning, Severity::Critical).1);
+        assert!(message(&warning, Severity::Warning).1);
+        assert!(!message(&resolved(), Severity::Info).1);
+        assert!(!group_message(&group(vec![resolved()]), Severity::Info).1);
+    }
+
+    #[test]
+    fn a_template_becomes_markdown() {
+        for (source, title, text, footer) in [
+            (
+                "<b>{{ title }}</b>\n**{{ service }}** <i> a </i><u>b</u><s>c</s><b></b>",
+                "**The shop is \\*down\\***",
+                "\\*\\*app-1\\*\\*  *a* __b__~~c~~",
+                "",
+            ),
+            (
+                "x\n<blockquote>a\nb</blockquote>\nc<pre>`d*`</pre>e<code>f_`</code>",
+                "x",
+                "> a\n> b\nc\n```\nˋd*ˋ\n```\ne`f_ˋ`",
+                "",
+            ),
+            (
+                "x\n<tg-spoiler>{{ count }}</tg-spoiler> <a href=\"https://a/(b)\">c</a>\n\
+                 <footer>{{ source }} *</footer>",
+                "x",
+                "||1|| [c](https://a/%28b%29)",
+                "gatus *",
+            ),
+            ("only {{ count }}", "only 1", "", ""),
+        ] {
+            let discord = with("http://a", BTreeMap::new(), Severity::Info, Some(source));
+            assert_eq!(discord.problem(), None);
+            let message = discord.message(&incident());
+            let parts = Parts::new(&message.told.message).unwrap();
+            assert_eq!(
+                (&*parts.title, &*parts.text, &*parts.footer),
+                (title, text, footer)
+            );
+        }
+        let discord = discord("http://a", BTreeMap::new());
+        let mut message = discord.message(&incident());
+        message.sound = false;
+        let drawn = discord
+            .templates
+            .preview(&incident(), Some("only"))
+            .unwrap();
+        assert_eq!(message.body(&drawn, false)["embeds"], json!([]));
+        assert_eq!(message.body(&drawn, false)["flags"], Value::Null);
+        assert_eq!(message.body(&drawn, true)["flags"], SILENT);
+    }
+
+    #[tokio::test]
+    async fn a_template_that_discord_refuses_does_not_lose_the_alert() {
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(json!({"content": "mine"})))
+            .respond_with(refused(400, INVALID_FORM))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(sent("34", "5"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(sent("34", "5"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let source = Some("mine\ntext");
+        let discord = with(&server.uri(), BTreeMap::new(), Severity::Info, source);
+        assert_eq!(discord.send(&incident()).await.unwrap(), "/34");
+        discord.edit("/34", &incident()).await.unwrap();
+        let problem = discord.problem().unwrap();
+        assert!(problem.contains("template for outage: Discord answered 400"));
     }
 }

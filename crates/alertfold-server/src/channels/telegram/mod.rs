@@ -4,28 +4,72 @@
 mod api;
 pub mod buttons;
 pub mod onboarding;
-pub mod template;
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use alertfold_sdk::{Nature, Severity};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use self::{
-    api::{Bot, Refusal},
-    template::{GroupTemplate, Template},
+use self::api::{Bot, Refusal};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Rules, Tag, plain},
+    standard,
+    template::{Dialect, Drawn, Format, Templates, Told, Wrong},
 };
-use super::{Channel, ChannelError};
 use crate::{
     incident::{Group, Incident},
-    settings::{Secret, TelegramConfig},
+    settings::{Secret, TelegramConfig, own},
     store::{Store, StoreError},
 };
+
+/// Telegram counts after reading the HTML, in UTF-16.
+const MAX_MESSAGE: usize = 4_096;
+
+/// The HTML that Telegram reads: https://core.telegram.org/bots/api#html-style
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "Telegram",
+        tags: &[
+            "b",
+            "i",
+            "u",
+            "s",
+            "code",
+            "pre",
+            "blockquote",
+            "tg-spoiler",
+            "a",
+        ],
+        also: is_of_telegram,
+        addresses: &[],
+    },
+    key: "template",
+    table: "telegram",
+    format: Format::Message,
+    titled: false,
+    standard: standard::TELEGRAM,
+    standard_group: standard::LINKED_GROUP,
+    summary: 2_500,
+    check: |drawn| {
+        let length = plain(&drawn.text_nodes).encode_utf16().count();
+        if length > MAX_MESSAGE {
+            return Err(Wrong::too_long(length, MAX_MESSAGE, "Telegram"));
+        }
+        Ok(())
+    },
+};
+
+fn is_of_telegram(tag: &Tag<'_>) -> bool {
+    match (tag.name, tag.attributes.as_slice()) {
+        ("code", [("class", Some(_))]) | ("tg-emoji", [("emoji-id", Some(_))]) => true,
+        ("blockquote", [("expandable", None)]) => true,
+        ("span", [("class", Some(class))]) => *class == "tg-spoiler",
+        _ => false,
+    }
+}
 
 pub struct Telegram {
     bot: Bot,
@@ -37,18 +81,10 @@ pub struct Telegram {
     create_topics: bool,
     topics: BTreeMap<Nature, i64>,
     sound_from: Severity,
-    template: Option<Template>,
-    templates: BTreeMap<Nature, Template>,
-    group_template: Option<GroupTemplate>,
-    group_templates: BTreeMap<Nature, GroupTemplate>,
-    /// Why the last message about a nature could not use its template.
-    problems: Mutex<BTreeMap<Own, String>>,
+    templates: Templates,
     store: Arc<dyn Store>,
     destination: String,
 }
-
-/// The template of a message: for one alert or for several, and the nature.
-type Own = (&'static str, Nature);
 
 /// What the store remembers.
 const CHAT: &str = "chat";
@@ -76,11 +112,7 @@ impl Telegram {
             create_topics: config.create_topics,
             topics: config.topics.clone(),
             sound_from: config.sound_from,
-            template: config.template.clone(),
-            templates: config.templates.clone(),
-            group_template: config.group_template.clone(),
-            group_templates: config.group_templates.clone(),
-            problems: Mutex::default(),
+            templates: Templates::new(&DIALECT, &destination, own!(config)),
             store,
             destination,
         }
@@ -169,101 +201,48 @@ impl Telegram {
         }
     }
 
-    /// The template of the configuration for a nature.
-    fn own_template(&self, nature: Nature) -> Option<&Template> {
-        self.templates.get(&nature).or(self.template.as_ref())
-    }
-
     fn message(&self, incident: &Incident) -> Message {
-        let own = self.own_template(incident.nature).map(|template| {
-            let text = template.render(incident);
-            text.map(|text| buttons::with_state(text, incident))
-        });
         let keyboard = self.buttons.then(|| buttons::keyboard(incident)).flatten();
-        self.choose(
-            ("template", incident.nature),
-            own,
-            standard(incident),
-            keyboard,
-            incident.severity,
-        )
-    }
-
-    fn group_message(&self, group: &Group) -> Message {
-        let own = self.group_templates.get(&group.nature);
-        let own = own.or(self.group_template.as_ref());
-        let keyboard = self.buttons.then(|| buttons::group_keyboard(group));
-        self.choose(
-            ("group_template", group.nature),
-            own.map(|template| template.render(group)),
-            template::standard_group(group),
-            keyboard.flatten(),
-            group.news,
-        )
-    }
-
-    /// Uses its own template, if there is one and it works.
-    fn choose(
-        &self,
-        name: Own,
-        own: Option<Result<String, String>>,
-        standard: String,
-        keyboard: Option<Value>,
-        severity: Severity,
-    ) -> Message {
-        let own = own.and_then(|text| text.map_err(|why| self.blame(name, Some(why))).ok());
-        let (text, instead) = match own {
-            Some(own) => (own, Some((name, standard))),
-            None => (standard, None),
-        };
         Message {
-            text,
-            instead,
+            told: self.templates.message(incident),
+            before: "",
+            after: buttons::state(incident),
             keyboard,
-            nature: name.1,
-            sound: severity >= self.sound_from,
+            nature: incident.nature,
+            sound: incident.severity >= self.sound_from,
         }
     }
 
-    /// Writes down what is wrong with a template, if anything.
-    fn blame(&self, own: Own, why: Option<String>) {
-        let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
-        match why {
-            Some(why) => {
-                let (name, nature) = own;
-                warn!(destination = self.destination, %nature, "cannot use the {name}: {why}");
-                problems.insert(own, why);
-            }
-            None => {
-                problems.remove(&own);
-            }
+    fn group_message(&self, group: &Group) -> Message {
+        let keyboard = self.buttons.then(|| buttons::group_keyboard(group));
+        Message {
+            told: self.templates.group_message(group),
+            before: "",
+            after: String::new(),
+            keyboard: keyboard.flatten(),
+            nature: group.nature,
+            sound: group.news >= self.sound_from,
         }
     }
 
     /// Sends or edits a message. One that Telegram does not understand because
     /// of its template goes with the standard one: no alert is lost to a typo.
     async fn say(&self, call: &str, body: &mut Value, message: &Message) -> Result<Value, Refusal> {
-        body["text"] = message.text.as_str().into();
+        body["text"] = message.text(&message.told.message).into();
         // Without it, the ones there were go away.
         if let Some(keyboard) = &message.keyboard {
             body["reply_markup"] = keyboard.clone();
         }
         let result = self.bot.call(call, body).await;
-        let Some((own, standard)) = &message.instead else {
-            return result;
-        };
         match result {
             Err(Refusal::Said(why)) if is_about_the_text(&why) => {
-                self.blame(*own, Some(why));
-                body["text"] = standard.as_str().into();
+                let Some(standard) = self.templates.refused(&message.told, &why) else {
+                    return Err(Refusal::Said(why));
+                };
+                body["text"] = message.text(standard).into();
                 self.bot.call(call, body).await
             }
-            result => {
-                if result.is_ok() {
-                    self.blame(*own, None);
-                }
-                result
-            }
+            result => result,
         }
     }
 
@@ -372,42 +351,16 @@ impl Channel for Telegram {
         }
     }
 
-    fn problem(&self) -> Option<String> {
-        let problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
-        let ((name, nature), why) = problems.first_key_value()?;
-        Some(format!("cannot use the {name} for {nature}: {why}"))
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
     }
 
-    fn template(&self, nature: Nature) -> Option<&str> {
-        Some(
-            self.own_template(nature)
-                .map_or(template::STANDARD, Template::source),
-        )
-    }
-
-    fn preview(&self, incident: &Incident, template: Option<&str>) -> Result<String, String> {
-        match template {
-            Some(template) => Template::try_from(template.to_owned())?.render(incident),
-            None => match self.own_template(incident.nature) {
-                Some(template) => template.render(incident),
-                None => Ok(template::standard(incident)),
-            },
-        }
-    }
-
-    async fn send_test(
-        &self,
-        incident: &Incident,
-        template: Option<&str>,
-    ) -> Result<(), ChannelError> {
-        let text = self
-            .preview(incident, template)
-            .map_err(ChannelError::Failed)?;
-        // Whoever tries a template wants to know what is wrong, not to get
-        // another message.
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let drawn = self.templates.preview(incident, given.template);
         let message = Message {
-            text: format!("🧪 <i>Test</i>\n{text}"),
-            instead: None,
+            told: Told::only(drawn.map_err(ChannelError::Failed)?),
+            before: "🧪 <i>Test</i>\n",
+            after: String::new(),
             keyboard: None,
             nature: incident.nature,
             sound: incident.severity >= self.sound_from,
@@ -417,23 +370,25 @@ impl Channel for Telegram {
 }
 
 struct Message {
-    text: String,
-    /// The standard text, if this one is made with a template of the
-    /// configuration, and which.
-    instead: Option<(Own, String)>,
+    told: Told,
+    before: &'static str,
+    /// What is said whatever the template.
+    after: String,
     keyboard: Option<Value>,
     nature: Nature,
     sound: bool,
+}
+
+impl Message {
+    fn text(&self, drawn: &Drawn) -> String {
+        format!("{}{}{}", self.before, drawn.text, self.after)
+    }
 }
 
 /// The chat and the message.
 fn ids(message: &str) -> Option<(i64, i64)> {
     let (chat, message) = message.split_once(':')?;
     Some((chat.parse().ok()?, message.parse().ok()?))
-}
-
-fn standard(incident: &Incident) -> String {
-    buttons::with_state(template::standard(incident), incident)
 }
 
 fn is_about_the_text(why: &str) -> bool {
@@ -494,6 +449,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::channels::template::Own;
     use crate::incident::Status;
 
     const TOKEN: &str = "123:very-secret";
@@ -539,6 +495,14 @@ mod tests {
         )
     }
 
+    fn said(message: &Message) -> String {
+        message.text(&message.told.message)
+    }
+
+    fn standard() -> Templates {
+        Templates::new(&DIALECT, "a", Own::default())
+    }
+
     #[test]
     fn buttons_and_who_did_what_are_in_the_message() {
         let mut incident = incident();
@@ -570,13 +534,13 @@ mod tests {
         });
         assert_eq!(texts(&incident), ["↩️ Release", "🔔 Unsilence"]);
         assert_eq!(
-            telegram.message(&incident).text,
+            said(&telegram.message(&incident)),
             "Shop &lt;1&gt; is failing\n✋ Mira &lt;Gil&gt; is on it\n\
              🔕 Silenced by Teo until Jan 1, 00:00 UTC"
         );
         incident.status = Status::Resolved;
         assert_eq!(
-            telegram.message(&incident).text,
+            said(&telegram.message(&incident)),
             "Shop &lt;1&gt; is failing"
         );
         assert!(texts(&incident).is_empty());
@@ -644,7 +608,7 @@ mod tests {
                 let no = refused("Bad Request: can't parse entities: whatever");
                 answer(&server, "sendMessage", json!({}), 400, no, refusals).await;
             }
-            let body = json!({"text": template::standard(&incident())});
+            let body = json!({"text": standard().standard(&incident()).text});
             answer(&server, "sendMessage", body, 200, sent(1), 1).await;
             let extra = format!("create_topics = false\ntemplate = \"{template}\"");
             let telegram = telegram(&server.uri(), &extra);
@@ -858,7 +822,7 @@ mod tests {
         .await;
         let button = json!({"text": "✋ I'm on it", "callback_data": "ack:g9"});
         let body = json!({
-            "text": template::standard_group(&group()),
+            "text": standard().standard_group(&group()).text,
             // What is new is only a warning.
             "disable_notification": true,
         });

@@ -8,21 +8,107 @@ mod smtp;
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Nature, Severity};
-use askama::Template;
+use alertfold_sdk::Nature;
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 
 use self::{resend::Resend, smtp::Smtp};
-use super::{Channel, ChannelError};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Node, Rules, Tag, escape, plain},
+    standard,
+    template::{BLOCKS, Dialect, Drawn, Format, GroupTemplate, Own, Template, Templates, one_line},
+};
 use crate::{
     incident::{Group, Incident, Status},
-    settings::{EmailConfig, People},
+    settings::{EmailConfig, People, own},
     web,
 };
 
 /// Longer ones are cut in every inbox.
 const MAX_SUBJECT: usize = 150;
+
+/// Only what goes inside its body: the rest is in [`page`].
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "an email",
+        tags: &["b", "i", "u", "s", "code", "pre", "blockquote", "a"],
+        also: is_of_email,
+        addresses: &["https://", "http://", "mailto:"],
+    },
+    key: "template",
+    table: "email",
+    format: Format::Email,
+    titled: false,
+    standard: standard::EMAIL,
+    standard_group: standard::EMAIL_GROUP,
+    summary: usize::MAX,
+    check: |_| Ok(()),
+};
+
+static SUBJECT: Dialect = Dialect {
+    rules: Rules {
+        name: "a subject",
+        tags: &[],
+        also: |_| false,
+        addresses: &[],
+    },
+    key: "subject",
+    table: "email",
+    format: Format::Message,
+    titled: false,
+    standard: standard::SUBJECT,
+    standard_group: "",
+    summary: MAX_SUBJECT,
+    check: |_| Ok(()),
+};
+
+/// Any tag of a text can have style, as emails have nowhere else to put it. Nothing
+/// here can load or run something.
+fn is_of_email(tag: &Tag<'_>) -> bool {
+    let known = [
+        "a",
+        "b",
+        "blockquote",
+        "br",
+        "code",
+        "del",
+        "div",
+        "em",
+        "h1",
+        "h2",
+        "h3",
+        "hr",
+        "i",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "s",
+        "small",
+        "span",
+        "strong",
+        "table",
+        "tbody",
+        "td",
+        "th",
+        "thead",
+        "tr",
+        "u",
+        "ul",
+    ];
+    let good = |(name, value): &(&str, Option<&str>)| match *name {
+        "style" => value.is_some(),
+        "href" => tag.name == "a" && value.is_some(),
+        "align" | "valign" | "width" | "colspan" => {
+            ["table", "td", "th", "tr"].contains(&tag.name) && value.is_some()
+        }
+        _ => false,
+    };
+    known.contains(&tag.name)
+        && tag.attributes.iter().all(good)
+        && (tag.name != "a" || tag.value("href").is_some())
+}
 
 /// Whoever takes the emails to where they go. Another one is a file in this
 /// folder, its settings, and a line in [`Email::new`].
@@ -60,47 +146,12 @@ pub struct Email {
     /// The same for all the emails of an incident, also if its nature changes.
     domain: String,
     sender: Box<dyn Sender>,
+    templates: Templates,
+    subjects: Templates,
 }
-
-#[derive(Template)]
-#[template(path = "email.html")]
-struct Html<'a> {
-    incident: &'a Incident,
-    state: &'a str,
-    color: &'static str,
-    since: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "email.md")]
-struct Text<'a> {
-    incident: &'a Incident,
-    state: &'a str,
-    since: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "email_group.html")]
-struct GroupHtml<'a> {
-    title: &'a str,
-    color: &'static str,
-    incidents: &'a [Line<'a>],
-    more: usize,
-}
-
-#[derive(Template)]
-#[template(path = "email_group.md")]
-struct GroupText<'a> {
-    title: &'a str,
-    incidents: &'a [Line<'a>],
-    more: usize,
-}
-
-/// An incident, how it is and its page.
-type Line<'a> = (&'a Incident, String, Option<String>);
 
 impl Email {
-    pub fn new(http: reqwest::Client, config: &EmailConfig) -> Result<Self, String> {
+    pub fn new(http: reqwest::Client, config: &EmailConfig, name: &str) -> Result<Self, String> {
         let sender: Box<dyn Sender> = match (&config.smtp, &config.resend) {
             (Some(smtp), None) => Box::new(Smtp::new(smtp)?),
             (None, Some(resend)) => Box::new(Resend::new(http, resend)),
@@ -113,57 +164,54 @@ impl Email {
                 .collect(),
             domain: config.from.email.domain().to_owned(),
             sender,
+            templates: Templates::new(&DIALECT, name, own!(config)),
+            subjects: Templates::new(
+                &SUBJECT,
+                name,
+                Own {
+                    template: config.subject.clone(),
+                    templates: config.subjects.clone(),
+                    ..Own::default()
+                },
+            ),
         })
     }
 
     fn letter(&self, incident: &Incident) -> Result<Letter, String> {
-        let state = state(incident);
-        let since = incident
-            .first_seen
-            .strftime("%Y-%m-%d %H:%M UTC")
-            .to_string();
-        let html = Html {
-            incident,
-            state: &state,
-            color: color(incident),
-            since: &since,
+        let drawn = self.templates.message(incident).message;
+        let text = match self.templates.is_standard(incident.nature) {
+            true => standard_text(incident).unwrap_or_else(|_| text(&drawn.text_nodes)),
+            false => text(&drawn.text_nodes),
         };
-        let text = Text {
+        let html = page(&incident.title, &drawn);
+        self.write(
+            incident.nature,
             incident,
-            state: &state,
-            since: &since,
-        };
-        let html = html.render().map_err(|error| error.to_string())?;
-        let text = text.render().map_err(|error| error.to_string())?;
-        self.write(incident.nature, incident, subject(incident), text, html)
+            self.subject(incident),
+            text,
+            html,
+        )
     }
 
     fn group_letter(&self, group: &Group) -> Result<Letter, String> {
         // They are the same conversation as the email about the first one.
         let first = group.incidents.iter().min_by_key(|incident| incident.id);
-        let (Some(first), Some(worst)) = (first, group.incidents.first()) else {
-            return Err("there is nothing to tell".to_owned());
+        let first = first.ok_or("there is nothing to tell")?;
+        let drawn = self.templates.group_message(group).message;
+        let text = match self.templates.is_standard_group(group.nature) {
+            true => standard_group_text(group).unwrap_or_else(|_| text(&drawn.text_nodes)),
+            false => text(&drawn.text_nodes),
         };
-        let line = |incident| (incident, state(incident), group.url(incident));
-        let named: Vec<Line<'_>> = group.listed().into_iter().map(line).collect();
-        let more = group.incidents.len() - named.len();
         let title = format!("{}: {}", web::title(group.nature), group.state());
-        let html = GroupHtml {
-            title: &title,
-            color: color(worst),
-            incidents: &named,
-            more,
-        };
-        let text = GroupText {
-            title: &title,
-            incidents: &named,
-            more,
-        };
-        let html = html.render().map_err(|error| error.to_string())?;
-        let text = text.render().map_err(|error| error.to_string())?;
+        let html = page(&title, &drawn);
         // The same in all of them, or some programs start another conversation.
-        let subject = format!("Re: {}", subject(first).trim_start_matches("Re: "));
+        let subject = self.subject(first);
+        let subject = format!("Re: {}", subject.trim_start_matches("Re: "));
         self.write(group.nature, first, subject, text, html)
+    }
+
+    fn subject(&self, incident: &Incident) -> String {
+        subject(incident, &self.subjects.message(incident).message)
     }
 
     /// `incident` is the one that started the conversation.
@@ -242,58 +290,159 @@ impl Channel for Email {
         Err(ChannelError::Gone)
     }
 
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        let letter = self.letter(incident)?;
-        Ok(format!("Subject: {}\n\n{}", letter.subject, letter.text))
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
+    }
+
+    fn subjects(&self) -> Option<&Templates> {
+        Some(&self.subjects)
+    }
+
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let wrong = ChannelError::Failed;
+        let title = self.subjects.preview(incident, given.subject);
+        let drawn = self.templates.preview(incident, given.template);
+        let title = subject(incident, &title.map_err(wrong)?);
+        let drawn = drawn.map_err(wrong)?;
+        let letter = self.write(
+            incident.nature,
+            incident,
+            format!("🧪 Test: {title}"),
+            text(&drawn.text_nodes),
+            page(&incident.title, &drawn),
+        );
+        self.sender.send(&letter.map_err(wrong)?).await
     }
 }
 
-/// It does not say how bad it is or if it is over: some programs start another
-/// conversation when it changes.
-fn subject(incident: &Incident) -> String {
+/// What a template says, in one line and with the mark of an answer when it ends.
+fn subject(incident: &Incident, drawn: &Drawn) -> String {
     let again = match incident.status {
         Status::Resolved => "Re: ",
         Status::Open | Status::Notice => "",
     };
-    let subject = format!("{again}[{}] {}", incident.nature, incident.title);
-    // In one line, whatever the title has.
-    let clean = |c: char| if c.is_control() { ' ' } else { c };
-    let subject: String = subject.chars().map(clean).collect();
-    let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+    let subject = one_line(&format!("{again}{}", plain(&drawn.text_nodes)));
     match subject.char_indices().nth(MAX_SUBJECT) {
         Some((end, _)) => format!("{}…", &subject[..end]),
         None => subject,
     }
 }
 
-fn state(incident: &Incident) -> String {
-    let state = match (incident.status, incident.severity) {
-        (Status::Resolved, _) if let Some(continuation) = incident.continuation() => {
-            format!("{} {continuation}", incident.icon())
-        }
-        (Status::Resolved, _) => match (incident.quiet(), incident.duration()) {
-            (Some(quiet), _) => format!("⚪ Closed: no news of it for {quiet}"),
-            (None, Some(duration)) => format!("✅ Resolved after {duration}"),
-            (None, None) => "✅ Resolved".to_owned(),
-        },
-        (_, Severity::Critical) => "🔴 Critical".to_owned(),
-        (_, Severity::Warning) => "🟠 Warning".to_owned(),
-        (_, Severity::Info) => "🔵 Info".to_owned(),
-    };
-    let again = incident.recurrence().map(|text| format!(" · 🔁 {text}"));
-    let lasts = incident.still_open().map(|text| format!(" · ⏰ {text}"));
-    state + &again.unwrap_or_default() + &lasts.unwrap_or_default()
+/// The rest of the HTML of an email.
+fn page(title: &str, drawn: &Drawn) -> String {
+    let title = escape(title);
+    let body = &drawn.text;
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>{title}</title>
+</head>
+<body style="margin:0;padding:16px;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
+{body}
+</body>
+</html>"#
+    )
 }
 
-fn color(incident: &Incident) -> &'static str {
-    match (incident.status, incident.severity) {
-        (Status::Resolved, _) if incident.quiet().or(incident.continuation()).is_some() => {
-            "#57606a"
+fn standard_text(incident: &Incident) -> Result<String, String> {
+    let template = Template::try_from(standard::EMAIL_TEXT.to_owned())?;
+    unescape(&template.write_one(incident)?)
+}
+
+fn standard_group_text(group: &Group) -> Result<String, String> {
+    let template = GroupTemplate::try_from(standard::EMAIL_GROUP_TEXT.to_owned())?;
+    unescape(&template.write(group)?)
+}
+
+/// What a template without tags wrote, as text.
+fn unescape(written: &str) -> Result<String, String> {
+    Ok(plain(&SUBJECT.rules.parse(written)?))
+}
+
+/// The same for programs that show no HTML.
+fn text(nodes: &[Node]) -> String {
+    let mut out = String::new();
+    add_text(nodes, false, &mut out);
+    let mut text = String::new();
+    // One empty line at most.
+    for line in out.trim().lines().map(str::trim_end) {
+        if !(line.is_empty() && text.ends_with("\n\n")) {
+            text += line;
+            text.push('\n');
         }
-        (Status::Resolved, _) => "#1a7f37",
-        (_, Severity::Critical) => "#cf222e",
-        (_, Severity::Warning) => "#bc4c00",
-        (_, Severity::Info) => "#0969da",
+    }
+    text
+}
+
+/// `kept` is if the spaces and the lines are as they are written.
+fn add_text(nodes: &[Node], kept: bool, out: &mut String) {
+    for node in nodes {
+        match node {
+            Node::Text(text) if kept => *out += text,
+            Node::Text(text) => {
+                for c in text.chars() {
+                    if !c.is_ascii_whitespace() {
+                        out.push(c);
+                    } else if !out.is_empty() && !out.ends_with([' ', '\n']) {
+                        out.push(' ');
+                    }
+                }
+            }
+            Node::Tag { name, url, inside } => {
+                let name = name.as_str();
+                let apart = [
+                    "p",
+                    "h1",
+                    "h2",
+                    "h3",
+                    "blockquote",
+                    "pre",
+                    "table",
+                    "ul",
+                    "ol",
+                ];
+                let block = BLOCKS.contains(&name) && name != "br";
+                if block {
+                    end_line(out, if apart.contains(&name) { 2 } else { 1 });
+                }
+                match name {
+                    "br" => out.push('\n'),
+                    "hr" => *out += "---",
+                    "li" => *out += "- ",
+                    _ => {}
+                }
+                match url {
+                    Some(url) => {
+                        let title = plain(inside);
+                        let same = title.trim() == url || title.trim().is_empty();
+                        *out += &if same {
+                            url.clone()
+                        } else {
+                            format!("{title} ({url})")
+                        };
+                    }
+                    None => add_text(inside, kept || name == "pre", out),
+                }
+                match name {
+                    "td" | "th" => out.push(' '),
+                    _ if block => end_line(out, if apart.contains(&name) { 2 } else { 1 }),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// So that what comes next is after so many line breaks.
+fn end_line(out: &mut String, breaks: usize) {
+    out.truncate(out.trim_end_matches(' ').len());
+    let there = out.len() - out.trim_end_matches('\n').len();
+    if !out.is_empty() {
+        *out += &"\n".repeat(breaks.saturating_sub(there));
     }
 }
 
@@ -301,7 +450,7 @@ fn color(incident: &Incident) -> &'static str {
 mod tests {
     use std::str::FromStr;
 
-    use alertfold_sdk::Link;
+    use alertfold_sdk::{Link, Severity};
     use jiff::Timestamp;
     use lettre::message::Mailbox;
 
@@ -368,6 +517,8 @@ mod tests {
             domain: people.from.email.domain().to_owned(),
             people: [(nature, people)].into(),
             sender: Box::new(Nobody),
+            templates: Templates::new(&DIALECT, "mail", Own::default()),
+            subjects: Templates::new(&SUBJECT, "mail", Own::default()),
         }
     }
 
@@ -383,7 +534,7 @@ mod tests {
     fn what_comes_from_the_alert_is_only_text() {
         let letter = letter(&incident());
         assert!(
-            letter.html.contains("Shop is &#60;down&#62;"),
+            letter.html.contains("Shop is &lt;down&gt;"),
             "{}",
             letter.html
         );
@@ -391,7 +542,7 @@ mod tests {
         assert!(
             letter
                 .html
-                .contains("href=\"https://logs.example.com/?a=1&#38;b=2\"")
+                .contains("href=\"https://logs.example.com/?a=1&amp;b=2\"")
         );
         assert!(letter.text.contains("Shop is <down>"));
         assert!(
@@ -503,6 +654,7 @@ mod tests {
             &config
                 .try_map(|secret| Ok::<_, String>(secret.as_str().into()))
                 .unwrap(),
+            "mail",
         )
         .unwrap();
         let mut incident = incident();
@@ -523,5 +675,78 @@ mod tests {
         let mut others = people();
         others.cc.append(&mut others.bcc);
         assert_ne!(letter_to(others, &first).key, letter(&first).key);
+    }
+
+    fn with(config: &str) -> Email {
+        let config = format!("template = '''{config}\nsmtp = {{ host = \"a.example\" }}");
+        let config = format!("from = \"a@example.com\"\nto = [\"b@example.com\"]\n{config}");
+        let config: EmailConfig<String> = toml::from_str(&config).unwrap();
+        let config = config.try_map(|secret| Ok::<_, String>(secret.as_str().into()));
+        let http = crate::channels::http_client().unwrap();
+        Email::new(http, &config.unwrap(), "mail").unwrap()
+    }
+
+    #[test]
+    fn a_template_makes_the_html_and_the_text() {
+        let email = with(
+            "<h1 style=\"color:{{ color }}\">{{ title }}</h1>\n<p>{{ summary }}<br>now</p>\n\
+             <ul>\n<li>One</li>\n<li><a href=\"{{ links[0].url }}\">Logs</a></li>\n</ul>'''\n\
+             subject = \"{{ service }}: {{ title }}\"\nsubjects.task = \"task\"",
+        );
+        assert_eq!(email.problem(), None);
+        let letter = email.letter(&incident()).unwrap();
+        assert_eq!(letter.subject, "shop: Shop is <down>");
+        assert_eq!(
+            letter.text,
+            "Shop is <down>\n\nIt answered 502 & then nothing\nnow\n\n- One\n\
+             - Logs (https://logs.example.com/?a=1&b=2)\n"
+        );
+        let html =
+            "<h1 style=\"color:#cf222e\">Shop is &lt;down&gt;</h1>\n<p>It answered 502 &amp; then";
+        assert!(letter.html.contains(html), "{}", letter.html);
+        assert!(letter.html.ends_with("</ul>\n</body>\n</html>"));
+        let task = Incident {
+            nature: Nature::Task,
+            status: Status::Resolved,
+            ..incident()
+        };
+        assert_eq!(email.letter(&task).unwrap().subject, "Re: task");
+    }
+
+    #[test]
+    fn the_lines_of_a_simple_template_are_kept() {
+        let letter = with("<b>{{ title }}</b>\n{{ source }}'''")
+            .letter(&incident())
+            .unwrap();
+        assert!(letter.html.contains("</b><br>\ngatus\n</body>"));
+        assert_eq!(letter.text, "Shop is <down>\ngatus\n");
+    }
+
+    #[test]
+    fn nothing_that_loads_or_runs_is_taken() {
+        let templates = Templates::new(&DIALECT, "mail", Own::default());
+        for (source, expected) in [
+            ("<script>x</script>", "an email does not take <script>"),
+            (
+                "<img src=\"https://a.example/x.png\">",
+                "does not take <img",
+            ),
+            ("<p onclick=\"x\">x</p>", "does not take <p onclick"),
+            ("<a style=\"x\">x</a>", "does not take <a style"),
+            (
+                "<a href=\"javascript:x\">x</a>",
+                "has to start with https://",
+            ),
+            ("<style>x</style>", "does not take <style>"),
+        ] {
+            let error = templates.preview(&incident(), Some(source)).unwrap_err();
+            assert!(error.contains(expected), "{source}\n{error}");
+        }
+        for source in [
+            "<a href=\"mailto:a@example.com\" style=\"color:red\">x</a>",
+            "<table><tr><td align=\"right\">x</td></tr></table><hr>",
+        ] {
+            templates.preview(&incident(), Some(source)).unwrap();
+        }
     }
 }

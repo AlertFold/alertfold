@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, fmt};
 
-use alertfold_sdk::{Link, Nature, Severity, Subject};
-use jiff::Timestamp;
+use alertfold_sdk::{Link, Nature, Severity, Subject, SubjectKind};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +294,60 @@ pub struct Span {
 }
 
 impl Incident {
+    /// An invented one, open for a while, to try messages.
+    pub fn example(nature: Nature, severity: Severity) -> Self {
+        let (service, title, summary) = match nature {
+            Nature::Outage => (
+                "shop",
+                "Shop is failing",
+                "The page answered 502 three times",
+            ),
+            Nature::Degradation => ("api", "API is slow", "Half of the requests take over 2 s"),
+            Nature::Security => (
+                "edge-1",
+                "Many failed sign-ins",
+                "120 in 5 minutes from 198.51.100.23",
+            ),
+            Nature::Vulnerability => ("shop", "CVE-2099-0001 in openssl", "Fixed in 3.0.99"),
+            Nature::Update => ("postgres", "postgres 99.1 is out", "You have 99.0"),
+            Nature::Task => (
+                "backup-1",
+                "Backup failed",
+                "The disk is full & nothing was <kept>",
+            ),
+        };
+        let now = Timestamp::now();
+        let first_seen = now
+            .checked_sub(SignedDuration::from_mins(12))
+            .unwrap_or(now);
+        Self {
+            id: 0,
+            source: "example".to_owned(),
+            status: Status::Open,
+            nature,
+            severity,
+            title: title.to_owned(),
+            summary: summary.to_owned(),
+            service: Some(service.to_owned()),
+            labels: [("team".to_owned(), "platform".to_owned())].into(),
+            links: Vec::new(),
+            about: vec![Subject {
+                kind: SubjectKind::Server,
+                value: "app-1".to_owned(),
+            }],
+            count: 3,
+            episode: 1,
+            reminder: None,
+            recurring_since: first_seen,
+            returned_as: None,
+            first_seen,
+            last_seen: now,
+            resolved_at: None,
+            acknowledged_by: None,
+            silenced: None,
+        }
+    }
+
     /// How it is, at a glance.
     pub fn icon(&self) -> &'static str {
         match (self.status, self.severity) {
@@ -304,6 +358,36 @@ impl Incident {
             (_, Severity::Critical) => "🔴",
             (_, Severity::Warning) => "🟠",
             (_, Severity::Info) => "🔵",
+        }
+    }
+
+    /// How it is in words, such as "🔴 Critical" or "✅ Resolved after 5m".
+    pub fn state(&self) -> String {
+        let state = match (self.status, self.severity) {
+            (Status::Resolved, _) if let Some(continuation) = self.continuation() => {
+                format!("{} {continuation}", self.icon())
+            }
+            (Status::Resolved, _) => match (self.quiet(), self.duration()) {
+                (Some(quiet), _) => format!("⚪ Closed: no news of it for {quiet}"),
+                (None, Some(duration)) => format!("✅ Resolved after {duration}"),
+                (None, None) => "✅ Resolved".to_owned(),
+            },
+            (_, Severity::Critical) => "🔴 Critical".to_owned(),
+            (_, Severity::Warning) => "🟠 Warning".to_owned(),
+            (_, Severity::Info) => "🔵 Info".to_owned(),
+        };
+        let again = self.recurrence().map(|text| format!(" · 🔁 {text}"));
+        let lasts = self.still_open().map(|text| format!(" · ⏰ {text}"));
+        state + &again.unwrap_or_default() + &lasts.unwrap_or_default()
+    }
+
+    pub fn color(&self) -> u32 {
+        match (self.status, self.severity) {
+            (Status::Resolved, _) if self.quiet().or(self.continuation()).is_some() => 0x57_60_6a,
+            (Status::Resolved, _) => 0x1a_7f_37,
+            (_, Severity::Critical) => 0xcf_22_2e,
+            (_, Severity::Warning) => 0xbc_4c_00,
+            (_, Severity::Info) => 0x09_69_da,
         }
     }
 

@@ -48,11 +48,15 @@ describe('the values of the playground', () => {
 })
 
 test('a variable is added in a way that works', () => {
-  expect(use('title', values)).toBe('{{ title }}')
-  expect(use('labels', values)).toBe('{{ labels.team }}')
-  expect(use('labels', { ...values, labels: { 'k8s/app': 'x' } })).toBe('{{ labels["k8s/app"] }}')
-  expect(use('about', values)).toContain('{% for thing in about %}')
-  expect(use('links', values)).toContain('{% for link in links %}')
+  expect(use('title', values, 'message', ['a'])).toBe('{{ title }}')
+  expect(use('labels', values, 'message', ['a'])).toBe('{{ labels.team }}')
+  expect(use('labels', { ...values, labels: { 'k8s/app': 'x' } }, 'message', ['a'])).toBe('{{ labels["k8s/app"] }}')
+  expect(use('about', values, 'message', ['a'])).toContain('{% for thing in about %}')
+  expect(use('links', values, 'message', ['a'])).toContain('{% for link in links %}')
+  expect(use('links', values, 'message', ['a'])).toContain('<a href="{{ link.url }}">')
+  // Where there is no format, and where a list is already what is wanted.
+  expect(use('links', values, 'message', [])).toContain('{{ link.title }}: {{ link.url }}')
+  expect(use('links', values, 'json', [])).toBe('{{ links }}')
 })
 
 test('an address cannot leave its tag, and keeps its variables', () => {
