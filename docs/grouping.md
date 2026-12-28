@@ -37,7 +37,7 @@ problem is spreading.
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
 | `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
-| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. `[]` to never do it |
+| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. At most `max_alerts`. `[]` to never do it |
 
 You can override any option for a specific nature:
 
@@ -62,13 +62,15 @@ window_seconds = 43200
   message is sent again, whatever its severity and `tell_from`.
 - Each number of `grow_at` notifies you once, whatever `tell_from` says, even if alerts of
   the group are resolved and others open. If many open together, you are notified once.
-  Silenced alerts don't count.
+  Silenced alerts don't count, nor do those that
+  [keep coming back](#alerts-that-keep-coming-back) once they no longer notify you.
 - Buttons apply to every open alert in the group.
 - Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
   receive fewer.
 - Alerts that couldn't be delivered, for example during a network outage, are grouped
-  when delivery resumes.
+  when delivery resumes. If an alert at or above `tell_from` joins them, Alertfold tries
+  again at once. If that fails too, later alerts wait for the next retry.
 - Webhook destinations don't support grouping and receive each alert separately.
 
 ## Alerts that keep coming back

@@ -243,10 +243,13 @@ impl Worker {
     }
 }
 
-/// How many are open that somebody wants to hear of.
+/// How many are open that somebody wants to hear of: not those that are silenced, nor
+/// those that they know that keep coming back.
 fn open(group: &PendingGroup) -> u32 {
     let open = group.members.iter().filter(|member| {
-        member.incident.status == Status::Open && member.incident.silenced.is_none()
+        member.incident.status == Status::Open
+            && member.incident.silenced.is_none()
+            && !member.knows
     });
     open.count() as u32
 }
@@ -333,10 +336,13 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
     let plan = plan_group(&group, rules, can_edit);
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
+    if over(&group) {
+        // What comes now is another problem, even if it is not told yet.
+        group.grown = 0;
+    }
     if !noticed.is_empty() {
         // The most there were, or some that come and go would be told each time.
-        let before = if over(&group) { 0 } else { group.grown };
-        group.grown = before.max(open(&group));
+        group.grown = group.grown.max(open(&group));
     }
     for member in &mut group.members {
         let incident = &member.incident;
@@ -921,6 +927,25 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(next, Some(Next::Group(group)) if group.members.len() == 2));
+    }
+
+    #[tokio::test]
+    async fn many_critical_alerts_try_a_failed_group_once() {
+        let fake = Fake::default();
+        let worker = grouping(&fake, "");
+        let broken = || ChannelError::Failed("offline".into());
+        // The third would not find an error, and be sent.
+        *fake.errors.lock().unwrap() = vec![broken(), broken()];
+        report(&worker, other("a", Severity::Warning)).await;
+        assert_eq!(fake.errors.lock().unwrap().len(), 1);
+        for key in ["b", "c", "d"] {
+            report(&worker, other(key, Severity::Critical)).await;
+            assert!(fake.errors.lock().unwrap().is_empty());
+        }
+        assert!(fake.log.lock().unwrap().is_empty());
+        worker.store.retry_now("ops").await.unwrap();
+        while worker.step().await.unwrap().is_none() {}
+        assert_eq!(*fake.log.lock().unwrap(), ["send 4 open, news critical"]);
     }
 
     #[tokio::test]
@@ -1833,6 +1858,45 @@ mod tests {
         let urgent = vec![other("db", Severity::Critical)];
         assert_eq!(sounds(&story.at(2, urgent).await), 1);
         assert_eq!(sounds(&grow(&story, 3, 5..9).await), 0);
+    }
+
+    /// These end, and open again in the same message.
+    async fn again(story: &Story, minute: i64, keys: std::ops::Range<usize>) -> Vec<String> {
+        let ended = keys.clone().map(|key| Event::resolved(format!("k{key}")));
+        story.at(minute, ended.collect()).await;
+        grow(story, minute + 1, keys).await
+    }
+
+    #[tokio::test]
+    async fn some_that_keep_coming_back_together_do_not_make_it_grow() {
+        let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
+        grow(&story, 0, 0..6).await;
+        again(&story, 2, 0..6).await;
+        assert_eq!(sounds(&again(&story, 4, 0..6).await), 1);
+        for minute in [6, 8, 10] {
+            assert_eq!(sounds(&again(&story, minute, 0..6).await), 0, "{minute}");
+        }
+        // Nor if they come one by one.
+        let ended = (0..6).map(|key| Event::resolved(format!("k{key}")));
+        story.at(12, ended.collect()).await;
+        for key in 0..6 {
+            assert_eq!(sounds(&grow(&story, 13, key..key + 1).await), 0, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_keeps_coming_back_does_not_hide_that_it_grows() {
+        let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
+        for minute in [0, 2, 4] {
+            again(&story, minute, 0..1).await;
+        }
+        assert_eq!(sounds(&grow(&story, 6, 1..6).await), 1);
+        let ended = (0..6).map(|key| Event::resolved(format!("k{key}")));
+        story.at(7, ended.collect()).await;
+        // It is over, and the first of the next problem is one that they know.
+        assert_eq!(sounds(&grow(&story, 8, 0..1).await), 0);
+        assert_eq!(sounds(&grow(&story, 9, 10..14).await), 0);
+        assert_eq!(sounds(&grow(&story, 10, 14..15).await), 1);
     }
 
     #[tokio::test]

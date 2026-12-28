@@ -196,6 +196,7 @@ impl GroupingConfig {
                 return Err(format!("`natures.{nature}` cannot have other natures"));
             }
         }
+        let standard = Rules::standard(true).max_alerts;
         for config in std::iter::once(self).chain(self.natures.values()) {
             for (name, value, least, most) in [
                 ("window_seconds", config.window_seconds, 1, 86_400),
@@ -216,6 +217,14 @@ impl GroupingConfig {
                 .any(|step| !(2..=MAX_ALERTS).contains(step))
             {
                 return Err(format!("each of `grow_at` goes from 2 to {MAX_ALERTS}"));
+            }
+            // The default ones may be more than what fits, but not what somebody asks for.
+            let most = config.max_alerts.or(self.max_alerts).unwrap_or(standard);
+            let mut steps = config.grow_at.iter().flatten();
+            if let Some(step) = steps.find(|step| **step > most) {
+                return Err(format!(
+                    "`grow_at` has {step}, but a group has at most {most} alerts: see `max_alerts`"
+                ));
             }
             if config.quiet_after == Some(1) {
                 return Err("`quiet_after` is 0, for never, or at least 2".to_owned());
@@ -267,6 +276,17 @@ mod tests {
     }
 
     #[test]
+    fn a_group_can_be_smaller_than_when_it_grows_by_default() {
+        for text in [
+            "max_alerts = 10",
+            "grow_at = [100]\nmax_alerts = 100",
+            "grow_at = [30]\nnatures.task.max_alerts = 10",
+        ] {
+            config(text).validate().unwrap();
+        }
+    }
+
+    #[test]
     fn can_be_only_for_some_natures() {
         let rules = config("enabled = false\nnatures.update.enabled = true").rules(true);
         assert_eq!(rules.keys().collect::<Vec<_>>(), [&Nature::Update]);
@@ -279,6 +299,11 @@ mod tests {
             ("natures.task.max_alerts = 1", "`max_alerts` goes from 2"),
             ("quiet_after = 1", "at least 2"),
             ("grow_at = [5, 1]", "`grow_at` goes from 2"),
+            ("grow_at = [51]", "at most 50 alerts"),
+            (
+                "max_alerts = 60\nnatures.task.grow_at = [70]",
+                "at most 60 alerts",
+            ),
             ("natures.task.natures.task.list = 2", "other natures"),
         ] {
             let error = config(text).validate().unwrap_err();

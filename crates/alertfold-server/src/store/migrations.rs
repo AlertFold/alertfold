@@ -59,14 +59,17 @@ const MIGRATIONS: &[&str] = &[
                AND n.status <> 'notice' AND o.destination = d.destination
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
-    // 7: groups that grow.
+    // 7: urgent alerts that join a group that failed.
+    "-- Whether one of them already skipped the wait, since something was last delivered.
+     ALTER TABLE shared_messages ADD COLUMN tried_early INTEGER NOT NULL DEFAULT 0;",
+    // 8: groups that grow.
     "-- How many were open, at most, when it was last told with a sound.
      ALTER TABLE shared_messages ADD COLUMN grown INTEGER NOT NULL DEFAULT 0;
      -- Nobody is told now of what they already saw grow.
      UPDATE shared_messages SET grown = (
          SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
          WHERE d.shared_id = shared_messages.id AND d.status = 'open'
-           AND i.status = 'open' AND i.silenced_by IS NULL);",
+           AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows);",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
@@ -336,11 +339,12 @@ mod tests {
     #[test]
     fn a_group_that_was_told_does_not_grow_with_an_update() {
         let mut connection = Connection::open_in_memory().unwrap();
-        migrate_with(&mut connection, None, &MIGRATIONS[..1]).unwrap();
+        migrate_with(&mut connection, None, &MIGRATIONS[..2]).unwrap();
         connection.execute_batch(ROWS).unwrap();
         // The status of each one, what was told of it, and if it is silenced.
         for (key, status, told, silenced) in [
             ("told", "open", Some("open"), false),
+            ("knows", "open", Some("open"), false),
             ("silenced", "open", Some("open"), true),
             ("new", "open", None, false),
             ("ended", "resolved", Some("open"), false),
@@ -371,7 +375,10 @@ mod tests {
                     .unwrap();
             }
         }
-        migrate_with(&mut connection, None, &MIGRATIONS[..2]).unwrap();
+        let knows = "UPDATE deliveries SET knows = 1
+            WHERE incident_id = (SELECT id FROM incidents WHERE key = 'knows')";
+        connection.execute(knows, []).unwrap();
+        migrate_with(&mut connection, None, &MIGRATIONS[..3]).unwrap();
         let grown = "SELECT group_concat(grown) FROM shared_messages";
         assert_eq!(text(&connection, grown), "2");
     }
