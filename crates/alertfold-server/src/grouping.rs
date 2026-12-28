@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use alertfold_sdk::{Nature, Severity, SubjectKind};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::incident::Incident;
 
@@ -159,11 +159,20 @@ impl Rules {
     /// Whether two keys are of the same, apart from how severe it is: a problem may come
     /// back more or less severe, but in another server it is another one.
     pub fn alike(&self, one: &str, other: &str) -> bool {
-        let read = |key| serde_json::from_str::<Vec<serde_json::Value>>(key).ok();
-        let (Some(a), Some(b)) = (read(one), read(other)) else {
-            return one == other;
+        // What they have in common, and which alert it is if it goes alone.
+        let read = |key| match serde_json::from_str(key).ok()? {
+            Value::Array(values) => Some((values, Value::Null)),
+            Value::Object(mut own) => match own.remove("by")? {
+                Value::Array(values) => Some((values, Value::Object(own))),
+                _ => None,
+            },
+            _ => None,
         };
-        a.len() == b.len()
+        let (Some((a, one)), Some((b, other))) = (read(one), read(other)) else {
+            return false;
+        };
+        one == other
+            && a.len() == b.len()
             && a.len() == self.by.len()
             && self
                 .by
@@ -172,10 +181,10 @@ impl Rules {
                 .all(|(by, (a, b))| matches!(by, By::Severity) || a == b)
     }
 
-    /// What an alert has of what they need in common. None if it is not known what it
-    /// is about: it has nothing in common with any other.
-    pub fn key(&self, incident: &Incident) -> Option<String> {
+    /// What an alert has of what they need in common.
+    pub fn key(&self, incident: &Incident) -> Key {
         let mut values = Vec::new();
+        let mut known = true;
         for by in &self.by {
             values.push(match by {
                 By::Source => json!(incident.source),
@@ -185,16 +194,26 @@ impl Rules {
                 By::Subject(kind) => {
                     let about = incident.about.iter().filter(|s| s.kind == *kind);
                     let mut about: Vec<_> = about.map(|subject| &subject.value).collect();
-                    if about.is_empty() {
-                        return None;
-                    }
+                    known &= !about.is_empty();
                     about.sort();
                     json!(about)
                 }
             });
         }
-        Some(json!(values).to_string())
+        let values = json!(values).to_string();
+        if known {
+            Key::Shared(values)
+        } else {
+            Key::Alone(values)
+        }
     }
+}
+
+/// What an alert has in common with others, as JSON.
+pub enum Key {
+    Shared(String),
+    /// It is not known all that it is about, so it goes with no other.
+    Alone(String),
 }
 
 impl GroupingConfig {

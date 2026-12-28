@@ -18,7 +18,7 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::{By, Grouping, Rules},
+    grouping::{By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
     subjects::Known,
 };
@@ -131,7 +131,7 @@ impl Store for Sqlite {
                 is_about(t, id, &new)?;
                 t.execute(
                     // One without a key is only there until its end is told.
-                    "UPDATE shared_messages SET renamed = 1
+                    "UPDATE shared_messages SET renamed = max(renamed, 1)
                      WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)
                        AND key <> ''",
                     params![id],
@@ -930,9 +930,7 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
-        // Nobody needs to know if this changes either.
-        t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
-        is_about(t, id, &details.about)?;
+        self.is_now_about(t, id, &details.about)?;
         let mut added = 0;
         for destination in destinations {
             added += t.execute(
@@ -945,6 +943,33 @@ impl Place<'_> {
             is_back(t, id)?;
         }
         self.revive(t, id)
+    }
+
+    /// Nobody needs to know if this changes, but it may not go in the same message.
+    fn is_now_about(&self, t: &Transaction<'_>, id: i64, about: &[Subject]) -> Result<()> {
+        let mut old = t
+            .prepare_cached("SELECT kind, value FROM subjects WHERE incident_id = ?1")?
+            .query_map(params![id], |row| {
+                let (kind, value) = (required(row, "kind", parse)?, row.get("value")?);
+                Ok(Subject { kind, value })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        old.sort();
+        let mut new = about.to_vec();
+        new.sort();
+        new.dedup();
+        if new == old {
+            return Ok(());
+        }
+        t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+        is_about(t, id, &new)?;
+        t.execute(
+            "UPDATE shared_messages SET renamed = 2
+             WHERE NOT sent AND key <> ''
+               AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
+            params![id],
+        )?;
+        Ok(())
     }
 
     fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
@@ -1160,15 +1185,7 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
-        let key = match rules.key(&incident) {
-            Some(key) => key,
-            // Only with itself, for when it comes back. The others are a list.
-            None => t.query_row(
-                "SELECT json_object('source', source, 'key', key) FROM incidents WHERE id = ?1",
-                params![incident.id],
-                |row| row.get(0),
-            )?,
-        };
+        let key = key_of(t, rules, &incident)?;
         let before = previous(t, destination, &incident)?;
         // What was heard of it in another server says nothing of this one.
         if let Some(before) = &before
@@ -1306,41 +1323,93 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// Updates the grouping key of messages whose members had their subjects renamed.
+/// What an alert has in common with the others of its message. If it is not known all
+/// that it is about, it is only like itself, for when it comes back.
+fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<String> {
+    Ok(match rules.key(incident) {
+        Key::Shared(key) => key,
+        Key::Alone(values) => t.query_row(
+            "SELECT json_object('by', json(?2), 'source', source, 'key', key)
+             FROM incidents WHERE id = ?1",
+            params![incident.id, values],
+            |row| row.get(0),
+        )?,
+    })
+}
+
+/// Looks again at the messages of what has another name, or is about something else.
 fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<()> {
     let stale = t
-        .prepare("SELECT id, nature FROM shared_messages WHERE destination = ?1 AND renamed = 1")?
+        .prepare(
+            "SELECT id, nature, key, sent, renamed = 1 AS renamed FROM shared_messages
+             WHERE destination = ?1 AND renamed <> 0",
+        )?
         .query_map(params![destination], |row| {
-            Ok((row.get::<_, i64>(0)?, required(row, "nature", parse)?))
+            Ok((
+                row.get::<_, i64>("id")?,
+                required(row, "nature", parse)?,
+                row.get::<_, String>("key")?,
+                row.get::<_, bool>("sent")?,
+                row.get::<_, bool>("renamed")?,
+            ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    for (id, nature) in stale {
+    for (id, nature, key, sent, renamed) in stale {
         // Without groups for now, it waits until there are again.
         let Some(rules) = grouping.get(&nature) else {
             continue;
         };
-        if rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
-            let members = t
-                .prepare(
-                    "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                     WHERE d.shared_id = ?1",
-                )?
-                .query_map(params![id], incident)?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let mut keys = members.iter().map(|member| rules.key(member));
-            if let Some(Some(key)) = keys.next()
-                && keys.all(|other| other.as_deref() == Some(key.as_str()))
-            {
-                t.execute(
-                    "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
-                    params![id, key],
-                )?;
-            }
-        }
         t.execute(
             "UPDATE shared_messages SET renamed = 0 WHERE id = ?1",
             params![id],
         )?;
+        // What was sent stays where it was told.
+        if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) || sent && !renamed {
+            continue;
+        }
+        let members = t
+            .prepare(
+                "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                 WHERE d.shared_id = ?1",
+            )?
+            .query_map(params![id], incident)?
+            .map(|member| {
+                let member = member?;
+                Ok((member.id, key_of(t, rules, &member)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let same = members
+            .first()
+            .map(|(_, first)| first)
+            .filter(|first| members.iter().all(|(_, other)| other == *first));
+        // The message goes with them, and still waits for as long as it had to.
+        let moves = match same {
+            Some(same) if renamed || !rules.alike(&key, same) => {
+                t.execute(
+                    "UPDATE shared_messages SET key = ?2
+                     WHERE id = ?1 AND (?3 OR NOT EXISTS (
+                         SELECT 1 FROM shared_messages
+                         WHERE destination = ?4 AND nature = ?5 AND key = ?2 AND NOT sent))",
+                    params![id, same, renamed, destination, nature.as_str()],
+                )? > 0
+            }
+            _ => false,
+        };
+        if renamed {
+            continue;
+        }
+        for (member, own) in &members {
+            if rules.alike(&key, own) {
+                continue;
+            }
+            // Of what it is about now nothing was heard. When to try again does not
+            // change: the destination may still be down.
+            t.execute(
+                "UPDATE deliveries SET heard = NULL, knows = 0, shared_id = iif(?3, shared_id, NULL)
+                 WHERE incident_id = ?1 AND destination = ?2",
+                params![member, destination, moves],
+            )?;
+        }
     }
     Ok(())
 }

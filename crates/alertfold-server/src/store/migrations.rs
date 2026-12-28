@@ -78,10 +78,11 @@ const MIGRATIONS: &[&str] = &[
      FROM incidents i LEFT JOIN silences s
          ON s.source = i.source AND s.key = i.key AND i.status = 'open'
          AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
-    // 9: shared messages whose members had their subjects renamed.
-    "ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+    // 9: messages of what is not about the same as before.
+    "-- 1 if something got another name, and 2 if an alert is now about something else.
+     ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
      -- Looked at each time that something may have to be sent.
-     CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed = 1;",
+     CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed <> 0;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

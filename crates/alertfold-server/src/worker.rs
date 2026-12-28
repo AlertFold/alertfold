@@ -1206,6 +1206,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn on_another_server_it_is_heard_even_if_its_website_is_not_known() {
+        let story = Story::new(true, "by = [\"server\", \"site\"]");
+        let on = |server: &str| {
+            let details = Details::new("a", Nature::Task, Severity::Warning, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10, 20] {
+            story.at(minute, on("db-1")).await;
+            story.ends(minute + 5).await;
+        }
+        assert_eq!(sounds(&story.at(30, on("db-1")).await), 0);
+        story.ends(35).await;
+        assert_eq!(sounds(&story.at(40, on("app-1")).await), 1);
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_does_not_go_with_one_that_changes_of_server_while_it_waits() {
+        let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        assert_eq!(
+            sounds(&story.at(20, on("db-1", Severity::Warning)).await),
+            0
+        );
+        let log = story.at(25, on("app-1", Severity::Warning)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+        let log = story.at(26, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
         let story = Story::new(true, "by = [\"severity\"]");
         for minute in [0, 10, 20] {

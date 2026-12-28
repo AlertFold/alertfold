@@ -79,6 +79,9 @@ macro_rules! store_suite {
             renaming_a_server_keeps_its_group_retry_backoff,
             a_quietly_closed_alert_stays_related_to_overlapping_ones,
             a_website_named_like_a_server_gets_its_server_on_rename,
+            one_that_changes_of_server_while_it_waits_changes_of_message,
+            one_that_changes_of_server_after_a_failure_still_waits,
+            one_that_waits_alone_takes_its_message_to_the_other_server,
         }
     };
     ($new:path => $($name:ident,)*) => {$(
@@ -1796,4 +1799,92 @@ pub async fn a_website_named_like_a_server_gets_its_server_on_rename<S: Store>(
             .iter()
             .any(|s| s.kind == Machine && s.value == "edge.example.com")
     );
+}
+
+/// The titles of each message that is sent at this time.
+async fn messages_at<S: Store>(store: &S, rules: &str, second: i64) -> Vec<Vec<String>> {
+    share(store, rules, second).await;
+    let mut messages = Vec::new();
+    while let Some(group) = next_group(store, second).await {
+        let titles = group.members.iter().map(|m| m.incident.title.clone());
+        messages.push(titles.collect());
+        let refs = vec![format!("m{}", group.id)];
+        let told = store.group_delivered("ops", group, refs, at(second));
+        told.await.unwrap();
+    }
+    messages.sort();
+    messages
+}
+
+pub async fn one_that_changes_of_server_while_it_waits_changes_of_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Image, Server};
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // Another image does not matter.
+    for (about, expected) in [
+        (
+            vec![(Server, "app-1")],
+            vec![vec!["a is down"], vec!["b is down", "c is down"]],
+        ),
+        (
+            vec![(Server, "db-1"), (Image, "nginx")],
+            vec![vec!["a is down", "b is down", "c is down"]],
+        ),
+    ] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Server, "db-1")]).await;
+        tell(&store, "b", 0, &[(Server, "db-1")]).await;
+        share(&store, rules, 0).await;
+        tell(&store, "a", 1, &about).await;
+        tell(&store, "c", 2, &[(Server, "db-1")]).await;
+        share(&store, rules, 2).await;
+        assert_eq!(messages_at(&store, rules, 60).await, expected);
+    }
+
+    // As it was alone, the message is now about the other one.
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    tell(&store, "b", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
+pub async fn one_that_changes_of_server_after_a_failure_still_waits<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    for key in ["a", "b"] {
+        tell(&store, key, 0, &[(Server, "db-1")]).await;
+    }
+    share(&store, rules, 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids = group.members.iter().map(|m| m.incident.id).collect();
+    let failed = store.failed("ops", ids, "down".into(), at(900));
+    failed.await.unwrap();
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    assert!(messages_at(&store, rules, 2).await.is_empty());
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 900).await, expected);
+}
+
+pub async fn one_that_waits_alone_takes_its_message_to_the_other_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let store = new().await;
+    // It changes all the time, and is told when it had to be.
+    for second in 0..10 {
+        let server = ["db-1", "app-1"][second as usize % 2];
+        tell(&store, "a", second, &[(Server, server)]).await;
+        assert!(messages_at(&store, rules, second).await.is_empty());
+    }
+    assert_eq!(messages_at(&store, rules, 10).await, [["a is down"]]);
 }
