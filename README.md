@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/AlertFold/alertfold/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AlertFold/alertfold/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/AlertFold/alertfold/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/AlertFold/alertfold/actions/workflows/codeql.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18915/badge)](https://www.bestpractices.dev/projects/18915)
 [![Release](https://img.shields.io/github/v/release/AlertFold/alertfold?include_prereleases&label=release)](https://github.com/AlertFold/alertfold/releases)
 [![crates.io](https://img.shields.io/crates/v/alertfold)](https://crates.io/crates/alertfold)
 [![alertfold-sdk](https://img.shields.io/crates/v/alertfold-sdk?label=alertfold-sdk)](https://crates.io/crates/alertfold-sdk)
