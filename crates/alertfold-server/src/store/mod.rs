@@ -77,7 +77,7 @@ pub struct Pending {
     /// it is told comes back without a sound.
     pub knows: bool,
     /// How many times somebody silenced it. If there is one more once it is told, what
-    /// it says of `knows` is old.
+    /// it says of `heard` and `knows` is old.
     pub silences: i64,
     /// When to tell what was left for later.
     pub tell_at: Option<Timestamp>,
