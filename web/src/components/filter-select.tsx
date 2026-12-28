@@ -3,7 +3,8 @@ import { Check, ChevronDown, ChevronUp, X } from 'lucide-react'
 import { Select } from 'radix-ui'
 import type { ReactNode } from 'react'
 
-const ALL = '__all__'
+// Source names only allow letters, digits, '-' and '_', so ':' cannot collide.
+const ALL = ':all:'
 
 export interface FilterOption {
   value: string
