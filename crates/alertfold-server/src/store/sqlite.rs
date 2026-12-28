@@ -228,7 +228,8 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as, d.shared_id
+                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision OR d.late_at <= ?2)
@@ -726,9 +727,17 @@ fn act(
                  SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
                 params![id, until, who],
             )?;
-            // If nobody heard that it is back, they will when the silence ends.
+            // They will hear of it when the silence ends, or if it gets worse than what is
+            // silenced, however bad it was before. So the severity they were told is at most
+            // the one that is silenced: any is more than info, and only critical is more
+            // than warning. One that was not told has none.
             t.execute(
-                "UPDATE deliveries SET knows = 0 WHERE incident_id = ?1 AND status IS NULL",
+                "UPDATE deliveries SET knows = 0, heard = NULL,
+                        severity = CASE
+                            WHEN i.severity = 'info' AND deliveries.severity IS NOT NULL
+                                OR deliveries.severity = 'critical' THEN i.severity
+                            ELSE deliveries.severity END
+                 FROM incidents i WHERE i.id = ?1 AND deliveries.incident_id = i.id",
                 params![id],
             )?;
         }
@@ -1018,14 +1027,22 @@ fn share(
             continue;
         }
         let before = previous(t, destination, &incident)?;
-        if let Some(before) = &before {
+        let silenced = match &before {
+            Some(before) => silenced_since(t, before.incident, incident.id)?,
+            None => false,
+        };
+        if let Some(before) = &before
+            && !silenced
+        {
             t.execute(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
                 params![incident.id, destination, before.heard.map(Severity::as_str)],
             )?;
         }
         if let Some(before) = &before
-            && before.quiet(t, &incident, rules)?
+            // Who silenced it is told when the silence ends.
+            && !silenced
+            && before.quiet(&incident, rules)
         {
             // However old it is: it is about the same.
             t.execute(
@@ -1193,25 +1210,29 @@ fn previous(
     .optional()?)
 }
 
+/// Whether somebody silenced it since the last time that the destination knows of, even
+/// if that is over. It may have come and gone in the silence, which nobody was told.
+fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
+    Ok(t.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM incidents i
+                 JOIN incidents n ON n.source = i.source AND n.key = i.key
+                     AND n.id > ?1 AND n.id <= i.id
+                 JOIN changes c ON c.incident_id = n.id
+             WHERE i.id = ?2 AND c.kind IN ('silenced', 'unsilenced', 'silence_ended'))",
+        params![before, id],
+        |row| row.get(0),
+    )?)
+}
+
 impl Previous {
     /// Whether now it does not have to make a sound: the destination knows that it
     /// keeps coming back, and heard of worse.
-    fn quiet(&self, t: &Transaction<'_>, incident: &Incident, rules: &Rules) -> Result<bool> {
-        if !(self.knows
+    fn quiet(&self, incident: &Incident, rules: &Rules) -> bool {
+        self.knows
             && rules.unstable(incident.episode)
             && self.nature == Some(incident.nature)
-            && self.heard >= Some(incident.severity))
-        {
-            return Ok(false);
-        }
-        // Who silenced it is told when the silence ends.
-        let silenced: bool = t.query_row(
-            "SELECT EXISTS (SELECT 1 FROM changes WHERE incident_id = ?1
-                                AND kind IN ('silenced', 'unsilenced', 'silence_ended'))",
-            params![incident.id],
-            |row| row.get(0),
-        )?;
-        Ok(!silenced)
+            && self.heard >= Some(incident.severity)
     }
 
     /// The message tells of the last time, and not of each.
@@ -1282,6 +1303,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         refs: json(row, "refs")?,
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
+        silences: row.get("silences")?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -1294,7 +1316,8 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
-                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as
+                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
@@ -1329,6 +1352,22 @@ fn told(
     shared: Option<i64>,
 ) -> Result<()> {
     let incident = &pending.incident;
+    // If somebody silenced it since, what it had heard before no longer counts, nor that
+    // it was worse than when they did.
+    let (silences, silenced) = t.query_row(
+        // With `max`, the severity is the one of that row.
+        "SELECT count(*) AS silences, max(id), severity FROM changes
+         WHERE incident_id = ?1 AND kind = 'silenced'",
+        params![incident.id],
+        |row| {
+            let severity: Option<Severity> = optional(row, "severity", parse)?;
+            Ok((row.get::<_, i64>("silences")?, severity))
+        },
+    )?;
+    let same = silences == pending.silences;
+    let heard = pending.heard.filter(|_| same);
+    let silenced = silenced.filter(|_| !same);
+    let severity = silenced.map_or(incident.severity, |at| incident.severity.min(at));
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
@@ -1344,11 +1383,11 @@ fn told(
             destination,
             pending.revision,
             incident.status.as_str(),
-            incident.severity.as_str(),
+            severity.as_str(),
             to_json(&refs)?,
             shared,
-            pending.heard.map(Severity::as_str),
-            pending.knows,
+            heard.map(Severity::as_str),
+            pending.knows && same,
             pending.tell_at.map(Timestamp::as_millisecond),
         ],
     )?;

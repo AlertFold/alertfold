@@ -7,6 +7,9 @@ use serde::Deserialize;
 
 use crate::settings::{Destination, Place, Route, Secret, Settings, Source};
 
+/// The token of a source cannot be shorter, and the password of the web should not.
+pub const MIN_SECRET_LENGTH: usize = 16;
+
 #[derive(Debug)]
 pub struct Config<S = Secret> {
     pub listen: SocketAddr,
@@ -23,6 +26,15 @@ pub struct Access<S = Secret> {
     pub password: Option<S>,
     /// Where the proxy says who it is. Without it, everybody is `username`.
     pub user_header: Option<HeaderName>,
+}
+
+impl Access {
+    /// Whether the password is easy to guess, as nothing limits how many can be
+    /// tried. It counts characters, and the check of the tokens counts bytes.
+    pub fn has_short_password(&self) -> bool {
+        let password = self.password.as_ref();
+        password.is_some_and(|password| password.expose().chars().count() < MIN_SECRET_LENGTH)
+    }
 }
 
 /// The file as it is written.
@@ -183,6 +195,20 @@ mod tests {
         let config = Config::parse(include_str!("../../../alertfold.example.toml")).unwrap();
         let settings = config.settings;
         assert!(!settings.sources.is_empty() && !settings.destinations.is_empty());
+    }
+
+    #[test]
+    fn a_short_password_is_noticed() {
+        let access = |password: Option<&str>| Access {
+            username: "admin".to_owned(),
+            password: password.map(Secret::from),
+            user_header: None,
+        };
+        assert!(access(Some("fifteen-letters")).has_short_password());
+        assert!(!access(Some("sixteen-letters!")).has_short_password());
+        // Bytes are not characters.
+        assert!(access(Some("ññññññññ")).has_short_password());
+        assert!(!access(None).has_short_password());
     }
 
     #[test]
