@@ -74,6 +74,7 @@ macro_rules! store_suite {
             what_becomes_urgent_on_its_way_gives_an_early_attempt,
             what_gets_worse_is_news_even_if_it_was_already_urgent,
             what_failed_before_a_silence_does_not_hide_that_it_got_worse,
+            the_end_of_a_silence_does_not_use_the_early_attempt,
             what_is_no_news_gives_no_early_attempt,
             what_happens_to_an_urgent_one_gives_no_other_early_attempt,
             one_that_comes_back_was_still_not_delivered,
@@ -1637,6 +1638,31 @@ pub async fn what_failed_before_a_silence_does_not_hide_that_it_got_worse<S: Sto
     send(&store, firing("a", critical), 5).await;
     share(&store, "", 5).await;
     assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(5)));
+}
+
+pub async fn the_end_of_a_silence_does_not_use_the_early_attempt<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let store = new().await;
+    send(&store, firing("a", Severity::Critical), 0).await;
+    send(&store, firing("b", Severity::Warning), 0).await;
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let a = group
+        .members
+        .iter()
+        .find(|m| m.incident.title == "a is down");
+    let a = a.unwrap().incident.id;
+    fail_group(&store, 0, 900).await;
+    assert!(act(&store, a, Action::Silence(Some(60)), 1).await);
+    assert_eq!(store.wake(at(61)).await.unwrap(), 1);
+    share(&store, "", 62).await;
+    // It had already failed as critical.
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    send(&store, firing("c", Severity::Critical), 70).await;
+    share(&store, "", 70).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(70)));
 }
 
 pub async fn what_is_no_news_gives_no_early_attempt<S: Store>(new: impl AsyncFn() -> S) {

@@ -93,8 +93,8 @@ alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own 
   receive fewer.
 - Alerts that couldn't be delivered, for example during a network outage, are grouped
   when delivery resumes. If an alert at or above `tell_from` joins them, or one of
-  them reaches it, Alertfold tries again at once. If that fails too, later alerts wait for
-  the next retry.
+  them becomes more severe and is now at or above it, Alertfold tries again at once. If
+  that fails too, later alerts wait for the next retry.
 - Webhook destinations don't support grouping and receive each alert separately.
 
 ## Alerts that keep coming back

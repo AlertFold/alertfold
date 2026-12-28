@@ -1821,7 +1821,11 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
         // What was already as severe when it was told, or when it failed, is not news. If
         // it is not known how severe it was then, it may have been.
         let known = |before: Severity| before >= severity;
-        let failed = row.get("failed")? && optional(row, "failed_as", parse)?.is_none_or(known);
+        // The end of a silence forgets the failures, but not `failed_as`.
+        let failed = match optional(row, "failed_as", parse)? {
+            Some(before) => known(before),
+            None => row.get("failed")?,
+        };
         let told = optional(row, "told", parse)?.is_some_and(known)
             || optional(row, "heard", parse)?.is_some_and(known);
         if !failed && !told {
