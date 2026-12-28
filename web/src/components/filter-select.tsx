@@ -46,7 +46,7 @@ export function FilterSelect(props: {
         <Select.Trigger
           aria-label={label}
           className={cn(
-            'narrow group inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-l-sm px-2.5 outline-none focus-visible:z-10',
+            'narrow group inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-l-sm px-2.5 focus-visible:z-10',
             active ? 'font-medium' : 'rounded-r-sm',
           )}
         >

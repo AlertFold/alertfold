@@ -160,7 +160,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
         ],
         flag,
       )}
-      {Object.keys(filter).length > 1 && (
+      {Object.keys(filter).length > 0 && (
         <Button variant="ghost" size="sm" asChild>
           <Link to="/alerts" search={{ status: status === 'open' ? undefined : status }}>
             Clear filters
