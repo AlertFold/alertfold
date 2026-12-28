@@ -311,12 +311,40 @@ impl Store for Sqlite {
         let destination = destination.to_owned();
         self.run(move |t| {
             // Cleanup may have deleted it while the message was on its way. It comes
-            // back only for its end: with these times, nothing else joins it.
+            // back only for its end, if an incident is still there: with these times,
+            // nothing else joins it.
+            let ids: Vec<i64> = group.members.iter().map(|m| m.incident.id).collect();
+            let alive: bool = t.query_row(
+                "SELECT EXISTS (SELECT 1 FROM incidents WHERE id IN (SELECT value FROM json_each(?1)))",
+                params![to_json(&ids)?],
+                |row| row.get(0),
+            )?;
+            if !alive {
+                t.execute(
+                    "DELETE FROM shared_messages WHERE id = ?1
+                         AND NOT EXISTS (SELECT 1 FROM deliveries WHERE shared_id = ?1)",
+                    params![group.id],
+                )?;
+                let still_there: bool = t.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM shared_messages WHERE id = ?1)",
+                    params![group.id],
+                    |row| row.get(0),
+                )?;
+                if !still_there {
+                    return Ok(());
+                }
+            }
             t.execute(
                 "INSERT INTO shared_messages
                      (id, destination, nature, key, created_at, joined_at, not_before, again)
-                 VALUES (?1, ?2, ?3, '', 0, 0, 0, ?4) ON CONFLICT DO NOTHING",
-                params![group.id, destination, group.nature.as_str(), group.again],
+                 VALUES (?1, ?2, ?3, '', ?5, ?5, 0, ?4) ON CONFLICT DO NOTHING",
+                params![
+                    group.id,
+                    destination,
+                    group.nature.as_str(),
+                    group.again,
+                    Timestamp::MIN.as_millisecond(),
+                ],
             )?;
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
@@ -1386,5 +1414,96 @@ mod tests {
         store.prune(at(10)).await.unwrap();
         let left: i64 = count().await;
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_group_whose_incidents_were_pruned_is_not_recreated() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db-1"), 1).await;
+        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(10))
+            .await
+            .unwrap();
+        let left: i64 = store
+            .run(|t| Ok(t.query_row("SELECT count(*) FROM shared_messages", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_group_keeps_its_receipt_when_a_new_member_replaces_a_pruned_one() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db-1"), 1).await;
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            2,
+        )
+        .await;
+        share(&store, "", 2).await;
+        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(10))
+            .await
+            .unwrap();
+        let next = crate::store::suite::next_group(&store, 10).await.unwrap();
+        assert_eq!(next.refs, ["m1"]);
+        assert_eq!(next.members.len(), 1);
+        assert_eq!(next.members[0].incident.title, "app-1 is down");
+    }
+
+    #[tokio::test]
+    async fn a_resurrected_group_rejects_joins_near_the_epoch() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let (group_id, id) = (group.id, group.members[0].incident.id);
+        assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        // Deletes the group (joined_at = 0) while keeping db-1 (resolved_at = 2).
+        assert_eq!(store.prune(at(1)).await.unwrap(), 0);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(3))
+            .await
+            .unwrap();
+        // Assert the stored times directly, and match `rules.key` (`"[]"`) so
+        // `share()` below exercises timestamp expiration rather than the empty key.
+        let times: (i64, i64) = store
+            .run(move |t| {
+                let times = t.query_row(
+                    "SELECT created_at, joined_at FROM shared_messages WHERE id = ?1",
+                    params![group_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                t.execute(
+                    "UPDATE shared_messages SET key = '[]' WHERE id = ?1",
+                    params![group_id],
+                )?;
+                Ok(times)
+            })
+            .await
+            .unwrap();
+        let min = Timestamp::MIN.as_millisecond();
+        assert_eq!(times, (min, min));
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            3,
+        )
+        .await;
+        share(&store, "", 3).await;
+        let end = crate::store::suite::next_group(&store, 3).await.unwrap();
+        assert_eq!(end.refs, ["m1"]);
+        assert_eq!(end.members.len(), 1);
+        assert_eq!(end.members[0].incident.status, Status::Resolved);
     }
 }
