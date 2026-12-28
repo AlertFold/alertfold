@@ -64,8 +64,9 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE shared_messages ADD COLUMN grown INTEGER NOT NULL DEFAULT 0;
      -- Nobody is told now of what they already saw grow.
      UPDATE shared_messages SET grown = (
-         SELECT count(*) FROM deliveries d JOIN incidents i ON i.id = d.incident_id
-         WHERE d.shared_id = shared_messages.id AND d.status = 'open' AND i.status = 'open');",
+         SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+         WHERE d.shared_id = shared_messages.id AND d.status = 'open'
+           AND i.status = 'open' AND i.silenced_by IS NULL);",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
@@ -330,6 +331,49 @@ mod tests {
             assert_eq!(version(&copy).unwrap(), 5);
             assert!(!schema(&copy).contains("episode"));
         }
+    }
+
+    #[test]
+    fn a_group_that_was_told_does_not_grow_with_an_update() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate_with(&mut connection, None, &MIGRATIONS[..1]).unwrap();
+        connection.execute_batch(ROWS).unwrap();
+        // The status of each one, what was told of it, and if it is silenced.
+        for (key, status, told, silenced) in [
+            ("told", "open", Some("open"), false),
+            ("silenced", "open", Some("open"), true),
+            ("new", "open", None, false),
+            ("ended", "resolved", Some("open"), false),
+            ("another", "open", Some("open"), false),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
+                                            labels, links, first_seen, last_seen)
+                     VALUES ('s', ?1, ?2, 'task', 'warning', 't', '', '{}', '[]', 1, 1)",
+                    [key, status],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO deliveries (incident_id, destination, status, next_attempt_at, shared_id)
+                     VALUES (last_insert_rowid(), 'ops', ?1, 1, 1)",
+                    [told],
+                )
+                .unwrap();
+            if silenced {
+                connection
+                    .execute(
+                        "INSERT INTO silences (source, key, severity, author)
+                         VALUES ('s', ?1, 'warning', 'Mira')",
+                        [key],
+                    )
+                    .unwrap();
+            }
+        }
+        migrate_with(&mut connection, None, &MIGRATIONS[..2]).unwrap();
+        let grown = "SELECT group_concat(grown) FROM shared_messages";
+        assert_eq!(text(&connection, grown), "2");
     }
 
     #[test]
