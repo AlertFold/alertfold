@@ -349,10 +349,21 @@ impl Store for Sqlite {
                 Next::One(one) => std::slice::from_mut(&mut **one),
                 Next::Group(group) => &mut group.members,
             };
-            // Only for those that may have a reminder, as it reads all their changes.
+            // Only for those that need it, as it reads all their changes.
             for member in members {
                 let incident = &member.incident;
                 let rules = grouping.get(&incident.nature);
+                if incident.status == Status::Resolved
+                    && member.told.is_none()
+                    && rules.is_some_and(|rules| rules.skip_brief)
+                {
+                    member.worst = worst(t, incident)?;
+                }
+                if incident.status == Status::Resolved
+                    && rules.is_some_and(|rules| rules.skip_brief)
+                {
+                    member.heard_before = heard_before(t, &destination, incident)?;
+                }
                 if incident.status == Status::Open
                     && incident.acknowledged_by.is_none()
                     && incident.silenced.is_none()
@@ -459,9 +470,18 @@ impl Store for Sqlite {
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
+            // Nothing joins one that was left out: it would not wait for others. One that has
+            // something for later, such as an end once it is calm, was not.
+            let mut members = group.members.iter();
+            let left_out = refs.is_empty()
+                && members.all(|member| {
+                    member.incident.status == Status::Resolved && member.tell_at.is_none()
+                });
             t.execute(
-                "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
-                        not_before = ?4, tried_early = 0, grown = ?5
+                "UPDATE shared_messages SET refs = ?2, again = again - ?3,
+                        key = iif(NOT sent AND ?6, '', key), sent = 1,
+                        -- There is no message to change too often.
+                        not_before = iif(NOT sent AND ?6, 0, ?4), tried_early = 0, grown = ?5
                  WHERE id = ?1",
                 params![
                     group.id,
@@ -469,6 +489,7 @@ impl Store for Sqlite {
                     group.again,
                     not_before.as_millisecond(),
                     group.grown,
+                    left_out,
                 ],
             )?;
             Ok(())
@@ -1756,6 +1777,34 @@ fn previous(
     .optional()?)
 }
 
+/// The worst that was heard of it the other times that it came back, wherever it was.
+/// What was heard before a silence does not count.
+fn heard_before(
+    t: &Transaction<'_>,
+    destination: &str,
+    incident: &Incident,
+) -> Result<Option<Severity>> {
+    if incident.episode < 2 {
+        return Ok(None);
+    }
+    let mut before = t.prepare(
+        "SELECT p.id, d.heard
+         FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
+             JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
+         WHERE i.id = ?1 AND p.first_seen >= i.recurring_since AND d.heard IS NOT NULL
+         ORDER BY p.id DESC",
+    )?;
+    let mut before = before.query(params![incident.id, destination])?;
+    let mut worst = None;
+    while let Some(row) = before.next()? {
+        if silenced_since(t, row.get("id")?, incident.id)? {
+            break;
+        }
+        worst = worst.max(optional(row, "heard", parse)?);
+    }
+    Ok(worst)
+}
+
 /// Whether somebody silenced it since the last time that the destination knows of, even
 /// if that is over. It may have come and gone in the silence, which nobody was told.
 fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
@@ -1869,6 +1918,8 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     incident.returned_as = optional(row, "back_as", parse)?.filter(|_| continued);
     Ok(Pending {
         since: incident.first_seen,
+        worst: incident.severity,
+        heard_before: None,
         incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
@@ -1884,6 +1935,18 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
             .transpose()?,
         due: row.get("due")?,
     })
+}
+
+/// The most severe that it was, even if nobody was told.
+fn worst(t: &Transaction<'_>, incident: &Incident) -> Result<Severity> {
+    let mut changes =
+        t.prepare_cached("SELECT DISTINCT severity FROM changes WHERE incident_id = ?1")?;
+    let mut changes = changes.query(params![incident.id])?;
+    let mut worst = incident.severity;
+    while let Some(change) = changes.next()? {
+        worst = worst.max(required(change, "severity", parse)?);
+    }
+    Ok(worst)
 }
 
 /// Since when it is as severe as now, or more, and nobody was on it and left it.

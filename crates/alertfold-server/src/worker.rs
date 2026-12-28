@@ -104,6 +104,11 @@ impl Worker {
             Next::Group(group) => match self.deliver_group(group).await {
                 Ok(refs) => {
                     let (id, incidents) = (group.id, group.members.len());
+                    let done = if refs.is_empty() && group.refs.is_empty() {
+                        "nothing to tell"
+                    } else {
+                        "delivered"
+                    };
                     let rules = self.rules(group);
                     let can_edit = self.channel.can_edit();
                     let settled = settle(group.clone(), &rules, can_edit, (self.clock)());
@@ -117,7 +122,7 @@ impl Worker {
                         destination = self.destination,
                         group = id,
                         incidents,
-                        "delivered"
+                        "{done}"
                     );
                     return Ok(None);
                 }
@@ -375,12 +380,48 @@ fn news(group: &PendingGroup, rules: &Rules) -> Option<Severity> {
     noticed.iter().map(|member| member.incident.severity).max()
 }
 
+/// Without a wait there is nothing to leave out.
+fn skips(rules: &Rules) -> bool {
+    rules.skip_brief && rules.wait_seconds > 0
+}
+
+/// Whether all that it would tell was over before it was time to. Not if there are so many
+/// that something happens, which is told as when a group grows.
+fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
+    let brief = |member: &Pending| {
+        let incident = &member.incident;
+        let lasted = |end: Timestamp| end.duration_since(incident.first_seen);
+        let wait = SignedDuration::from_secs(rules.wait_seconds.into());
+        incident.resolved_at.is_some_and(|end| lasted(end) < wait)
+            && incident.status == Status::Resolved
+            && member.worst < Severity::Critical
+            && !rules.tell_from.includes(member.worst)
+            // It was time to, and it could not be sent.
+            && member.attempts == 0
+            // One that comes back is a problem, however brief it is.
+            && incident.episode == 1
+            // It may come back once it was left out, and then its end is told again.
+            && member.told.is_none_or(|(status, _)| status == Status::Resolved)
+    };
+    // Or as many as there can be.
+    let few = rules.grow_at.iter().min();
+    let few = few.map(|&few| few.min(rules.max_alerts));
+    skips(rules)
+        && group.refs.is_empty()
+        && few.is_none_or(|few| group.members.len() < few as usize)
+        && group.members.iter().all(brief)
+}
+
 fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
+        // The first times were left out, and nobody would hear of it while it goes on.
+        let heard = member.heard.max(member.heard_before);
+        let unheard = skips(rules) && group.refs.is_empty() && heard < Some(now.1);
         // It keeps coming back, so its end is told if it does not.
-        let held =
-            rules.unstable(member.incident.episode) && (now.0 == Status::Resolved || member.knows);
+        let held = rules.unstable(member.incident.episode)
+            && (now.0 == Status::Resolved || member.knows)
+            && !unheard;
         // What was left for later may be that it was open, and not that it ended.
         let end = calm_at(&member.incident);
         let ended = member.due && end.is_some() && member.tell_at >= end;
@@ -390,7 +431,9 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     };
     if news(group, rules).is_some() {
         Plan::Send
-    } else if can_edit {
+    } else if skipped(group, rules) {
+        Plan::Nothing
+    } else if can_edit && !(skips(rules) && group.refs.is_empty()) {
         // If not, what was left for later no longer has to be told.
         let edit = group.members.iter().any(Pending::changed);
         if edit { Plan::Edit } else { Plan::Nothing }
@@ -413,10 +456,13 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
     group.grown = grown(&group);
+    // What was over by then makes a sound too if there was no message.
+    let first = skips(rules) && group.refs.is_empty() && plan != Plan::Nothing;
     for member in &mut group.members {
         let incident = &member.incident;
         let resolved = incident.status == Status::Resolved;
-        let sound = noticed.contains(&incident.id);
+        let brief = first && resolved && member.told.is_none() && incident.returned_as.is_none();
+        let sound = brief || noticed.contains(&incident.id);
         if sound {
             member.heard = member.heard.max(Some(incident.severity));
             member.knows |= rules.unstable(incident.episode);
@@ -1376,6 +1422,282 @@ mod tests {
             let worse = vec![other("a", Severity::Critical)];
             let log = story.at(0, worse).await;
             assert_eq!(log, ["send 2 open, news critical"]);
+        }
+    }
+
+    /// What is sent of what happens in these seconds, when the worker looks each ten.
+    async fn seconds(can_edit: bool, rules: &str, events: &[(i64, Event)]) -> Vec<String> {
+        let story = Story::new(can_edit, rules);
+        let mut sent = Vec::new();
+        for second in (0..=300).step_by(10) {
+            story.wait_until(second);
+            let now = events.iter().filter(|(at, _)| *at == second);
+            let now = now.map(|(_, event)| Routed {
+                hosts: Default::default(),
+                event: event.clone(),
+                destinations: vec!["ops".into()],
+            });
+            let store = &story.worker.store;
+            store
+                .ingest("test", now.collect(), story.now())
+                .await
+                .unwrap();
+            let log = story.work().await.into_iter();
+            sent.extend(log.map(|line| format!("{second}: {line}")));
+        }
+        assert_eq!(story.worker.store.health("ops").await.unwrap().waiting, 0);
+        sent
+    }
+
+    #[tokio::test]
+    async fn what_is_over_before_it_is_told_is_not_told() {
+        use Severity::{Critical, Warning};
+        let opens = |second, key: &str| (second, other(key, Warning));
+        let ends = |second, key: &str| (second, Event::resolved(key));
+        let blip = |second, key: &str| [opens(second, key), ends(second + 30, key)];
+        let wave: Vec<_> = (0..10).flat_map(|n| blip(0, &format!("w{n}"))).collect();
+        for can_edit in [true, false] {
+            for (name, events, expected) in [
+                ("one", blip(0, "a").to_vec(), vec![]),
+                ("some", [blip(0, "a"), blip(10, "b")].concat(), vec![]),
+                // The next one waits as any other, and its message is only its own.
+                (
+                    "and then another",
+                    [&blip(0, "a")[..], &[opens(100, "b")]].concat(),
+                    vec!["160: send open warning"],
+                ),
+                (
+                    "and then another that is brief too",
+                    [blip(0, "a"), blip(100, "b")].concat(),
+                    vec![],
+                ),
+                (
+                    "with one that goes on",
+                    [&blip(0, "a")[..], &[opens(10, "b")]].concat(),
+                    vec!["60: send 1 open, 1 resolved, news warning"],
+                ),
+                // It is what matters, or may be.
+                (
+                    "critical",
+                    vec![(0, other("a", Critical)), ends(0, "a")],
+                    vec!["60: send resolved critical"],
+                ),
+                (
+                    "it comes back",
+                    [blip(0, "a"), blip(100, "a")].concat(),
+                    vec!["160: send resolved warning"],
+                ),
+                (
+                    "many at once",
+                    wave.clone(),
+                    vec!["60: send all 10 resolved, news info"],
+                ),
+                (
+                    "not so brief",
+                    vec![opens(0, "a"), ends(70, "a")],
+                    if can_edit {
+                        vec!["60: send open warning", "70: edit m1 resolved warning"]
+                    } else {
+                        vec!["60: send open warning", "70: send resolved warning"]
+                    },
+                ),
+            ] {
+                let sent = seconds(can_edit, "preset = \"quiet\"", &events).await;
+                assert_eq!(sent, expected, "{name}, {can_edit}");
+            }
+            // Only if somebody asks for it.
+            let rules = "wait_seconds = 60";
+            let sent = seconds(can_edit, rules, &blip(0, "a")).await;
+            assert_eq!(sent, ["60: send resolved warning"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_critical_or_could_not_be_sent_is_not_brief() {
+        use Severity::{Critical, Warning};
+        for can_edit in [true, false] {
+            // Before the worker looks, it was critical for a moment.
+            let events = [
+                (0, other("a", Critical)),
+                (0, other("a", Warning)),
+                (30, Event::resolved("a")),
+            ];
+            let sent = seconds(can_edit, "preset = \"quiet\"", &events).await;
+            assert_eq!(sent, ["60: send resolved warning"], "{can_edit}");
+
+            // As many as fit is as many as there can be.
+            let wave: Vec<_> = (0..4)
+                .flat_map(|n| {
+                    let key = format!("w{n}");
+                    [(0, other(&key, Warning)), (30, Event::resolved(key))]
+                })
+                .collect();
+            let sent = seconds(can_edit, "preset = \"quiet\"\nmax_alerts = 4", &wave).await;
+            assert_eq!(sent, ["60: send all 4 resolved, news info"], "{can_edit}");
+
+            // It had to be sent, so its end is told when it can.
+            let story = Story::new(can_edit, "preset = \"quiet\"");
+            let broken = ChannelError::Failed("broken".into());
+            *story.fake.errors.lock().unwrap() = vec![broken];
+            assert_eq!(story.at(0, vec![other("a", Critical)]).await, [""; 0]);
+            story.arrive(0, vec![other("a", Warning)]).await;
+            story.arrive(0, vec![Event::resolved("a")]).await;
+            assert_eq!(story.at(2, Vec::new()).await, ["send resolved warning"]);
+        }
+    }
+
+    /// By email, two that are over each time before the worker looks. The third time, the
+    /// second of them comes a minute later.
+    async fn comes_and_goes(rules: &str) -> Vec<i64> {
+        let story = Story::new(false, rules);
+        let mut heard = Vec::new();
+        for minute in 0..=80 {
+            let both = [("a", [0, 10, 20]), ("b", [0, 10, 21])];
+            for (key, _) in both.iter().filter(|(_, at)| at.contains(&minute)) {
+                let events = vec![other(key, Severity::Warning), Event::resolved(*key)];
+                story.arrive(minute, events).await;
+            }
+            let log = story.at(minute, Vec::new()).await;
+            heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+        }
+        heard
+    }
+
+    #[tokio::test]
+    async fn what_waits_until_it_is_calm_is_told_once() {
+        let heard = comes_and_goes("").await;
+        assert_eq!(heard, [0, 10, 50]);
+        // Without a wait there is nothing to leave out.
+        assert_eq!(comes_and_goes("skip_brief = true").await, heard);
+    }
+
+    #[tokio::test]
+    async fn a_brief_critical_one_that_comes_back_less_severe_is_no_news() {
+        let story = Story::new(false, "preset = \"quiet\"");
+        let mut heard = Vec::new();
+        for minute in 0..=80 {
+            let severity = match minute {
+                0 | 24 => Some(Severity::Critical),
+                12 | 36 => Some(Severity::Warning),
+                _ => None,
+            };
+            if let Some(severity) = severity {
+                let events = vec![other("a", severity), Event::resolved("a")];
+                story.arrive(minute, events).await;
+            }
+            let log = story.at(minute, Vec::new()).await;
+            heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+        }
+        // The first time, and that it ended once it is calm.
+        assert_eq!(heard, [1, 66]);
+    }
+
+    #[tokio::test]
+    async fn what_is_brief_and_goes_from_server_to_server_is_heard_once() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            // Each time has its own message.
+            let rules = "preset = \"quiet\"\nby = [\"server\"]\nwindow_seconds = 1";
+            let story = Story::new(can_edit, rules);
+            let on = |minute: i64, severity| {
+                let server = ["db-1", "app-1", "web-1"][minute as usize / 5 % 3];
+                let details = Details::new("a", Nature::Task, severity, "t");
+                Event::Firing(details.about(SubjectKind::Server, server))
+            };
+            let mut heard = Vec::new();
+            for minute in 0..=140 {
+                if minute % 5 == 0 && minute <= 65 {
+                    let severity = match minute {
+                        30 => Severity::Critical,
+                        _ => Severity::Warning,
+                    };
+                    story.arrive(minute, vec![on(minute, severity)]).await;
+                    if minute == 45 {
+                        story.act(Action::Silence(None)).await;
+                        story.act(Action::Unsilence).await;
+                    }
+                    story.arrive(minute, vec![Event::resolved("a")]).await;
+                }
+                let log = story.at(minute, Vec::new()).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            // The second time, when it is worse, after somebody silenced it, and that it
+            // ended once it is calm.
+            assert_eq!(heard, [6, 31, 46, 95], "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_goes_on_in_another_server_is_heard_even_if_it_was_brief_before() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "preset = \"quiet\"\nby = [\"server\"]");
+            let on = |server: &str| {
+                let details = Details::new("a", Nature::Task, Severity::Warning, "t");
+                Event::Firing(details.about(SubjectKind::Server, server))
+            };
+            let mut heard = Vec::new();
+            for minute in 0..=12 {
+                let events = match minute {
+                    0 | 5 => vec![on("db-1"), Event::resolved("a")],
+                    10 => vec![on("app-1")],
+                    _ => Vec::new(),
+                };
+                let log = story.at(minute, events).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            assert_eq!(heard, [6, 11], "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_left_out_does_not_hold_what_was_silenced() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            let rules = "preset = \"quiet\"\nnatures.task.update_seconds = 300";
+            let story = Story::new(can_edit, rules);
+            let both = ["a", "b"].map(|key| other(key, Severity::Warning));
+            assert_eq!(story.at(0, both.into()).await, [""; 0]);
+            story.arrive(0, vec![Event::resolved("a")]).await;
+            // Once it is in the group, which is left out while it is silenced.
+            story.act(Action::Silence(Some(70))).await;
+            assert_eq!(story.at(1, Vec::new()).await, [""; 0]);
+            story.wait_until(70);
+            story.worker.store.wake(story.now()).await.unwrap();
+            let log = story.work().await;
+            let expected = ["send 1 open, 1 resolved, news warning"];
+            assert_eq!(log, expected, "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_brief_and_keeps_coming_back_is_heard() {
+        // Every five minutes for two hours, and never more than half a minute.
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "preset = \"quiet\"");
+            let mut heard = Vec::new();
+            for minute in 0..=120 {
+                if minute % 5 == 0 {
+                    story
+                        .arrive(minute, vec![other("a", Severity::Warning)])
+                        .await;
+                    story.wait_until(minute * 60 + 30);
+                    let end = vec![Routed {
+                        hosts: Default::default(),
+                        event: Event::resolved("a"),
+                        destinations: vec!["ops".into()],
+                    }];
+                    let store = &story.worker.store;
+                    store.ingest("test", end, story.now()).await.unwrap();
+                }
+                let log = story.at(minute, Vec::new()).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            // The second time. Then they know, as of any other that keeps coming back.
+            assert_eq!(heard, [6], "{can_edit}");
+            // But not that it is worse, however brief that is.
+            let worse = vec![other("a", Severity::Critical)];
+            let log = story.at(125, worse).await;
+            assert_eq!(sounds(&log), 1, "{can_edit}: {log:?}");
         }
     }
 
