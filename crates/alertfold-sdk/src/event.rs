@@ -145,7 +145,6 @@ const MAX_LABELS: usize = 64;
 const MAX_LABEL: usize = 1_000;
 const MAX_LINKS: usize = 10;
 const MAX_URL: usize = 2_000;
-const MAX_ABOUT: usize = 100;
 const MAX_SUBJECT: usize = 300;
 
 impl Event {
@@ -171,6 +170,9 @@ impl Event {
 }
 
 impl Details {
+    /// The most things that it can be about.
+    pub const MAX_ABOUT: usize = 100;
+
     pub fn new(
         key: impl Into<String>,
         nature: Nature,
@@ -246,7 +248,7 @@ impl Details {
         self.links.truncate(MAX_LINKS);
         // Half a name would be another name.
         self.about.retain(|subject| subject.validate().is_ok());
-        self.about.truncate(MAX_ABOUT);
+        self.about.truncate(Self::MAX_ABOUT);
         self
     }
 
@@ -270,8 +272,9 @@ impl Details {
             return Err(Invalid(format!("more than {MAX_LINKS} links")));
         }
         self.links.iter().try_for_each(Link::validate)?;
-        if self.about.len() > MAX_ABOUT {
-            return Err(Invalid(format!("about more than {MAX_ABOUT} things")));
+        if self.about.len() > Self::MAX_ABOUT {
+            let most = Self::MAX_ABOUT;
+            return Err(Invalid(format!("about more than {most} things")));
         }
         self.about.iter().try_for_each(Subject::validate)
     }

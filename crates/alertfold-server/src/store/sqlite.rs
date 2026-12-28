@@ -1,6 +1,7 @@
 //! Keeps everything in a file, with nothing to install.
 
 use std::{
+    collections::BTreeMap,
     path::Path,
     str::FromStr,
     sync::{Arc, Mutex, PoisonError},
@@ -98,25 +99,31 @@ impl Store for Sqlite {
     }
 
     async fn rename(&self, known: Known) -> Result<()> {
+        if known.is_empty() {
+            return Ok(());
+        }
         self.run(move |t| {
+            let mut all = BTreeMap::<i64, Vec<Subject>>::new();
             let mut rows = t.prepare(
                 "SELECT incident_id, kind, value FROM subjects WHERE kind IN ('server', 'site')",
             )?;
-            let all = rows
-                .query_map([], |row| {
-                    let kind = required(row, "kind", parse)?;
-                    let value = row.get("value")?;
-                    Ok((row.get(0)?, Subject { kind, value }))
-                })?
-                .collect::<std::result::Result<Vec<(i64, Subject)>, _>>()?;
-            for (id, old) in all {
-                let new = known.settle(vec![old.clone()]);
-                if new == [old.clone()] {
+            let mut rows = rows.query([])?;
+            while let Some(row) = rows.next()? {
+                let kind = required(row, "kind", parse)?;
+                let value = row.get("value")?;
+                let about = all.entry(row.get("incident_id")?).or_default();
+                about.push(Subject { kind, value });
+            }
+            for (id, mut old) in all {
+                old.sort();
+                let new = known.settle(old.clone());
+                // Nearly always, because it is done each time that it starts.
+                if new == old {
                     continue;
                 }
                 t.execute(
-                    "DELETE FROM subjects WHERE incident_id = ?1 AND kind = ?2 AND value = ?3",
-                    params![id, old.kind.as_str(), old.value],
+                    "DELETE FROM subjects WHERE incident_id = ?1 AND kind IN ('server', 'site')",
+                    params![id],
                 )?;
                 is_about(t, id, &new)?;
             }

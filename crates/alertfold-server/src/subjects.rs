@@ -2,9 +2,12 @@
 //! know that two of them talk about the same thing. It never guesses. Two names are
 //! one server only if the configuration says so.
 
-use std::{collections::HashMap, net::IpAddr};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
 
-use alertfold_sdk::{Event, Subject, SubjectKind};
+use alertfold_sdk::{Details, Event, Subject, SubjectKind};
 
 use crate::settings::Server;
 
@@ -19,7 +22,9 @@ impl Known {
     pub fn new(servers: &[Server]) -> Result<Self, String> {
         let mut known = Self::default();
         for server in servers {
-            let name = server.name.trim();
+            // As every other name, or it would change when nobody says it here anymore.
+            let name = &host(&server.name)
+                .ok_or_else(|| format!("{:?} is not the name of only one server", server.name))?;
             let own = std::iter::once(&server.name).chain(&server.aliases);
             for (texts, all, what) in [
                 (own.collect::<Vec<_>>(), &mut known.names, "name or address"),
@@ -38,13 +43,15 @@ impl Known {
                 }
             }
         }
-        if known
-            .names
-            .values()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            < servers.len()
-        {
+        // A domain cannot be another name of one, and a website of the other.
+        for (host, name) in &known.sites {
+            if let Some(other) = known.names.get(host).filter(|other| *other != name) {
+                return Err(format!(
+                    "{host:?} is in `servers` for both {other:?} and {name:?}"
+                ));
+            }
+        }
+        if known.names.values().collect::<HashSet<_>>().len() < servers.len() {
             return Err("two `servers` have the same name".to_owned());
         }
         Ok(known)
@@ -56,6 +63,11 @@ impl Known {
             details.about = self.settle(std::mem::take(&mut details.about));
         }
         event
+    }
+
+    /// Whether there is nothing in the configuration.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
     }
 
     /// Each one once. What says nothing, such as "localhost", is left out.
@@ -91,6 +103,8 @@ impl Known {
         }
         settled.sort();
         settled.dedup();
+        // A website may have added its server.
+        settled.truncate(Details::MAX_ABOUT);
         settled
     }
 
@@ -162,10 +176,18 @@ fn image(text: &str) -> Option<String> {
 /// one.
 fn repository(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
+    let text = text.split(['?', '#']).next().unwrap_or_default();
     let name = match (text.split_once("://"), text.strip_prefix("git@")) {
-        (Some((_, rest)), _) => rest.to_owned(),
+        // Without who signs in, which goes before the site.
+        (Some((_, rest)), _) => match rest.split_once('/') {
+            Some((site, path)) => {
+                let site = site.rsplit('@').next().unwrap_or_default();
+                format!("{site}/{path}")
+            }
+            None => rest.to_owned(),
+        },
         (None, Some(rest)) => rest.replacen(':', "/", 1),
-        (None, None) => text,
+        (None, None) => text.to_owned(),
     };
     let name = match name.strip_prefix("github.com/") {
         // It may be the address of a folder of it.
@@ -308,6 +330,45 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_is_the_same_however_it_is_cloned() {
+        for text in [
+            "ssh://git@github.com/acme/shop.git",
+            "https://user:token@github.com/acme/shop",
+            "https://github.com/acme/shop.git?ref=main",
+            "https://github.com/acme/shop#readme",
+        ] {
+            assert_eq!(settled(Repository, text), "repository acme/shop", "{text}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_server_is_written_as_the_others() {
+        let known = Known::new(&[server("Edge-1", &["10.20.0.11"], &[])]).unwrap();
+        for value in ["edge-1", "EDGE-1", "10.20.0.11"] {
+            let (kind, value) = (Machine, value.to_owned());
+            assert_eq!(
+                known.settle(vec![Subject { kind, value }])[0].value,
+                "edge-1"
+            );
+        }
+    }
+
+    #[test]
+    fn there_are_never_more_than_an_alert_may_have() {
+        let sites: Vec<_> = (0..100).map(|n| format!("s{n}.example.com")).collect();
+        let servers: Vec<_> = sites
+            .iter()
+            .enumerate()
+            .map(|(n, site)| server(&format!("app-{n}"), &[], &[site]))
+            .collect();
+        let known = Known::new(&servers).unwrap();
+        let about = sites.into_iter().map(|value| Subject { kind: Site, value });
+        let once = known.settle(about.collect());
+        assert_eq!(once.len(), Details::MAX_ABOUT);
+        assert_eq!(known.settle(once.clone()), once);
+    }
+
+    #[test]
     fn settling_twice_changes_nothing() {
         let known = known();
         let about = [(Machine, "10.20.0.11"), (Site, "shop.example.com")];
@@ -333,10 +394,17 @@ mod tests {
                 ],
                 "both",
             ),
+            (
+                vec![
+                    server("a", &["x.example.com"], &[]),
+                    server("b", &[], &["x.example.com"]),
+                ],
+                "both \"a\" and \"b\"",
+            ),
             (vec![server("a", &["localhost"], &[])], "only one server"),
             (vec![server("", &[], &[])], "only one server"),
             (
-                vec![server("a", &[], &[]), server("a", &[], &[])],
+                vec![server("a", &[], &[]), server("A", &[], &[])],
                 "same name",
             ),
         ] {

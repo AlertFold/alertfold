@@ -5,7 +5,7 @@
 
 use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 
-use super::SourceError;
+use super::{SourceError, about_host};
 
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let body = String::from_utf8_lossy(body);
@@ -47,7 +47,12 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             .link("Endpoint", field("url").unwrap_or_default());
             // That of a DNS endpoint is only who it asks, and has no scheme.
             if let Some(url) = field("url").filter(|url| url.contains("://")) {
-                details = details.about(SubjectKind::Site, url);
+                let is_page = ["http", "ws"].iter().any(|kind| url.starts_with(kind));
+                details = if is_page {
+                    details.about(SubjectKind::Site, url)
+                } else {
+                    about_host(details, url)
+                };
             }
             for label in ["group", "probe"] {
                 if let Some(value) = field(label) {
@@ -63,6 +68,27 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_answers_without_a_page_is_also_a_server() {
+        for (url, expected) in [
+            ("https://shop.example.com", vec![SubjectKind::Site]),
+            ("wss://shop.example.com", vec![SubjectKind::Site]),
+            (
+                "tcp://db-1.example.com:5432",
+                vec![SubjectKind::Server, SubjectKind::Site],
+            ),
+            ("1.1.1.1", vec![]),
+        ] {
+            let body = format!("status=TRIGGERED\nname=a\nurl={url}\nerrors=");
+            let events = parse(body.as_bytes(), None).unwrap();
+            let [Event::Firing(details)] = &events[..] else {
+                panic!("{events:?}")
+            };
+            let kinds: Vec<_> = details.about.iter().map(|about| about.kind).collect();
+            assert_eq!(kinds, expected, "{url}");
+        }
+    }
 
     #[test]
     fn reads_a_failure_with_awkward_errors() {

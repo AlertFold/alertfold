@@ -75,7 +75,8 @@ an alert uses them to list the related ones, and you can
 
 Ports, image tags, uppercase letters and the like are ignored: `Edge-1:9100` is `edge-1`,
 and `docker.io/library/nginx:1.30` is `nginx`. A website with an IP address, or with a name
-without dots, is a server.
+without dots, is a server. A host that Gatus or Uptime Kuma checks without HTTP, such as
+with a ping or a TCP port, is both a server and a website.
 
 Custom events can say what they are about:
 

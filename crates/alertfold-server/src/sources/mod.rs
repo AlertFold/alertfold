@@ -13,7 +13,7 @@ mod trivy;
 mod uptimekuma;
 mod watchtower;
 
-use alertfold_sdk::{Event, Nature};
+use alertfold_sdk::{Details, Event, Nature, SubjectKind};
 
 use crate::settings::{Source, SourceKind};
 
@@ -74,6 +74,14 @@ fn events(body: &[u8]) -> Result<Vec<Event>, SourceError> {
     } else {
         Ok(vec![serde_json::from_slice(body)?])
     }
+}
+
+/// About what answers in an address that is not of a page, such as "db-1.example.com".
+/// It is a server, but others may ask the same name for its website.
+fn about_host(details: Details, address: &str) -> Details {
+    details
+        .about(SubjectKind::Server, address)
+        .about(SubjectKind::Site, address)
 }
 
 /// "docker.io/library/nginx:1.30" is "nginx" and "1.30".

@@ -5,7 +5,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, about_host};
 
 #[derive(Deserialize)]
 struct Payload {
@@ -111,7 +111,7 @@ fn down(key: String, monitor: Monitor, why: String, default: Option<Nature>) -> 
     if matches!(&*monitor.kind, "port" | "ping")
         && let Some(host) = monitor.hostname
     {
-        details = details.about(SubjectKind::Site, host);
+        details = about_host(details, &host);
     }
     details.clamp()
 }
