@@ -3,38 +3,40 @@ import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayout
 import { flushSync } from 'react-dom'
 import { Button } from '@/components/ui/button'
 import { type Editor, editor } from '@/lib/editor'
+import { useI18n } from '@/lib/i18n-react'
 import { read } from '@/lib/markup'
 import { address } from '@/lib/playground'
 import type { Nature } from '@/lib/types'
 import { tab } from './area'
 import { FIELD } from './playground-values'
 
+/** `title` and `short` are the names of their texts. */
 const FORMATS = [
-  { open: '<b>', name: 'b', title: 'Bold', text: <b>B</b> },
-  { open: '<i>', name: 'i', title: 'Italic', text: <i>I</i> },
-  { open: '<u>', name: 'u', title: 'Underline', text: <u>U</u> },
-  { open: '<s>', name: 's', title: 'Strikethrough', text: <s>S</s> },
-  { open: '<code>', name: 'code', title: 'Fixed width', text: <code>Code</code> },
-  { open: '<blockquote>', name: 'blockquote', title: 'Quote', text: 'Quote' },
-  { open: '<tg-spoiler>', name: 'span', title: 'Spoiler, hidden until it is touched', text: 'Spoiler' },
+  { open: '<b>', name: 'b', title: 'playground-bold', text: <b>B</b> },
+  { open: '<i>', name: 'i', title: 'playground-italic', text: <i>I</i> },
+  { open: '<u>', name: 'u', title: 'playground-underline', text: <u>U</u> },
+  { open: '<s>', name: 's', title: 'playground-strikethrough', text: <s>S</s> },
+  { open: '<code>', name: 'code', title: 'playground-code', short: 'playground-code-short' },
+  { open: '<blockquote>', name: 'blockquote', title: 'playground-quote', short: 'playground-quote' },
+  { open: '<tg-spoiler>', name: 'span', title: 'playground-spoiler', short: 'playground-spoiler-short' },
 ]
 const NAMES = [...FORMATS.map(({ name }) => name), 'a']
 const CONDITIONS = [
-  ['summary', 'there is a summary'],
-  ['service', 'there is a service'],
-  ['links', 'there are links'],
-  ['duration', 'it was resolved'],
-  ['continuation', 'it ended and came back'],
-  ['quiet', 'it was closed without news'],
-  ['acknowledged_by', 'somebody is on it'],
-  ['silenced', 'it is silenced'],
-  ['recurrence', 'it keeps coming back'],
-  ['still_open', 'it is a reminder'],
-  ['count > 1', 'it was reported more than once'],
-  ["severity == 'critical'", 'it is critical'],
+  ['summary', 'playground-when-summary'],
+  ['service', 'playground-when-service'],
+  ['links', 'playground-when-links'],
+  ['duration', 'playground-when-resolved'],
+  ['continuation', 'playground-when-continuation'],
+  ['quiet', 'playground-when-quiet'],
+  ['acknowledged_by', 'playground-when-acknowledged'],
+  ['silenced', 'playground-when-silenced'],
+  ['recurrence', 'playground-when-recurrence'],
+  ['still_open', 'playground-when-reminder'],
+  ['count > 1', 'playground-when-repeated'],
+  ["severity == 'critical'", 'playground-when-critical'],
 ]
-const TABS = { visual: 'Visual', code: 'Code', configuration: 'Configuration' }
-type Tab = keyof typeof TABS
+const TABS = ['visual', 'code', 'configuration'] as const
+type Tab = (typeof TABS)[number]
 
 const parses = (source: string) => {
   try {
@@ -66,6 +68,7 @@ export function TemplateEditor(props: {
   onReset: () => void
 }) {
   const { ref, source, changed, destination, nature, config, onWrite, onReset } = props
+  const { t } = useI18n()
   const box = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const writer = useRef<Editor>(null)
@@ -133,9 +136,9 @@ export function TemplateEditor(props: {
   return (
     <section className="min-w-0">
       <div className="mb-2.5 flex min-h-9 flex-wrap items-center justify-between gap-x-4">
-        <h2 id="template">Template</h2>
+        <h2 id="template">{t('playground-template')}</h2>
         <div role="tablist" aria-labelledby="template" className="flex gap-4">
-          {(Object.keys(TABS) as Tab[]).map((name) => (
+          {TABS.map((name) => (
             <button
               key={name}
               type="button"
@@ -154,7 +157,7 @@ export function TemplateEditor(props: {
               }}
               className={cn(tab(name === open).className, 'cursor-pointer disabled:cursor-default disabled:opacity-50')}
             >
-              {TABS[name]}
+              {t(`playground-tab-${name}`)}
             </button>
           ))}
         </div>
@@ -188,10 +191,10 @@ export function TemplateEditor(props: {
           className={cn(FIELD, 'block font-mono text-sm')}
         />
         {!visible && (
-          <p className="mt-2 text-muted-foreground">This template can only be written as code.</p>
+          <p className="mt-2 text-muted-foreground">{t('playground-only-code')}</p>
         )}
         <Button size="sm" className="mt-3" disabled={!changed} onClick={onReset}>
-          Back to the one in use
+          {t('playground-reset')}
         </Button>
       </div>
 
@@ -205,6 +208,7 @@ export function TemplateEditor(props: {
 const TOOL = 'min-w-9 cursor-pointer rounded-sm border bg-card px-2 py-1 text-sm hover:border-foreground'
 
 function Tools({ writer, pressed }: { writer: { current: Editor | null }; pressed: string[] }) {
+  const { t } = useI18n()
   const [asking, setAsking] = useState(false)
   const [url, setUrl] = useState('')
   const field = useRef<HTMLInputElement>(null)
@@ -228,10 +232,16 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
   }
   return (
     <>
-      <div role="group" aria-label="Format" className="mb-2 flex flex-wrap gap-1">
-        {FORMATS.map(({ open, name, title, text }) => (
-          <button key={name} {...tool(name)} title={title} aria-label={title} onClick={() => writer.current!.format(open)}>
-            {text}
+      <div role="group" aria-label={t('playground-format')} className="mb-2 flex flex-wrap gap-1">
+        {FORMATS.map(({ open, name, title, text, short }) => (
+          <button
+            key={name}
+            {...tool(name)}
+            title={t(title)}
+            aria-label={t(title)}
+            onClick={() => writer.current!.format(open)}
+          >
+            {short ? name === 'code' ? <code>{t(short)}</code> : t(short) : text}
           </button>
         ))}
         <button
@@ -245,20 +255,20 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
             else ask()
           }}
         >
-          Link
+          {t('playground-link')}
         </button>
         <select
-          aria-label="Show the selection, or its line, only if there is a value"
+          aria-label={t('playground-when-about')}
           value=""
           onChange={(event) => {
             if (event.target.value) writer.current!.when(event.target.value)
           }}
           className={cn(TOOL, 'max-w-28')}
         >
-          <option value="">Only if…</option>
+          <option value="">{t('playground-when')}</option>
           {CONDITIONS.map(([condition, title]) => (
             <option key={condition} value={condition}>
-              {title}
+              {t(title)}
             </option>
           ))}
         </select>
@@ -267,8 +277,8 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
         <input
           ref={field}
           inputMode="url"
-          placeholder="https://example.com or {{ links[0].url }}"
-          aria-label="Address of the link"
+          placeholder={t('playground-link-placeholder', { variable: '{{ links[0].url }}' })}
+          aria-label={t('playground-link-address')}
           value={url}
           onChange={(event) => setUrl(event.target.value)}
           onKeyDown={(event) => {
@@ -282,15 +292,16 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
           }}
           className={FIELD}
         />
-        <Button onClick={add}>Add link</Button>
+        <Button onClick={add}>{t('playground-link-add')}</Button>
       </div>
     </>
   )
 }
 
 function Keep({ destination, nature, config }: { destination: string; nature: Nature; config: string }) {
+  const { t } = useI18n()
   const [only, setOnly] = useState(false)
-  const [copied, setCopied] = useState('Copy')
+  const [copied, setCopied] = useState<'copy' | 'copied' | 'selected'>('copy')
   const text = useRef<HTMLPreElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -299,35 +310,35 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
     clearTimeout(timer.current)
     try {
       await navigator.clipboard.writeText(text.current!.textContent)
-      setCopied('Copied')
+      setCopied('copied')
     } catch {
       if (!text.current) return
       // Without HTTPS there is no clipboard.
       getSelection()?.selectAllChildren(text.current)
-      setCopied('Selected')
+      setCopied('selected')
     }
     // It may have been closed while the browser asked.
-    if (text.current) timer.current = setTimeout(() => setCopied('Copy'), 1_500)
+    if (text.current) timer.current = setTimeout(() => setCopied('copy'), 1_500)
   }
   return (
     <>
       <p className="text-muted-foreground">
-        Nothing is saved here. To keep it, copy this to the <code>[destinations.telegram]</code> of{' '}
-        <code>{destination}</code> and restart Alertfold.
+        {t('playground-keep-before')} <code>[destinations.telegram]</code> {t('playground-keep-of')}{' '}
+        <code>{destination}</code> {t('playground-keep-after')}
       </p>
       <label className="my-2 flex w-fit items-center gap-2">
         <input type="checkbox" checked={only} onChange={(event) => setOnly(event.target.checked)} />
-        Only for this kind of alert
+        {t('playground-keep-only')}
       </label>
       <pre
         ref={text}
-        aria-label="For the configuration"
+        aria-label={t('playground-keep-text')}
         className="mb-3 rounded-sm border bg-card px-4 py-3 text-sm whitespace-pre-wrap wrap-anywhere"
       >
         {`${only ? `templates.${nature}` : 'template'} = ${config}`}
       </pre>
       <Button size="sm" onClick={copy}>
-        {copied}
+        {t(`playground-${copied}`)}
       </Button>
     </>
   )

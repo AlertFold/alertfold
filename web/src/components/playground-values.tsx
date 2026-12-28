@@ -1,5 +1,6 @@
 import { cn } from 'cn'
 import type { ReactNode } from 'react'
+import { useI18n } from '@/lib/i18n-react'
 import { type Field, original, type Written } from '@/lib/playground'
 import type { Variables } from '@/lib/types'
 
@@ -11,10 +12,13 @@ interface Row {
   /** What is added to the template, if it is not only its name. */
   insert?: string
   field: Field
+  /** The names of its texts. */
   title?: string
   rows?: number
   number?: boolean
   placeholder?: string
+  /** A placeholder that is the same in any language. */
+  example?: string
 }
 
 const MAIN: Row[] = [
@@ -26,22 +30,22 @@ const MAIN: Row[] = [
     name: 'labels',
     field: 'labels',
     rows: 3,
-    title: 'labels, one in each line: name = value',
-    placeholder: 'team = platform',
+    title: 'playground-labels',
+    example: 'team = platform',
   },
   {
     name: 'links',
     field: 'links',
     rows: 3,
-    title: 'links, one in each line: title and address',
-    placeholder: 'Graph https://example.com',
+    title: 'playground-links',
+    placeholder: 'playground-links-example',
   },
   {
     name: 'about',
     field: 'about',
     rows: 2,
-    title: 'about, one in each line: kind and value',
-    placeholder: 'server app-1',
+    title: 'playground-about',
+    example: 'server app-1',
   },
 ]
 const MORE: Row[] = [
@@ -51,9 +55,9 @@ const MORE: Row[] = [
   { name: 'recurring_since', field: 'recurring_since' },
   { name: 'last_seen', field: 'last_seen' },
   { name: 'resolved_at', field: 'resolved_at' },
-  { name: 'acknowledged_by', field: 'acknowledged_by', placeholder: 'Nobody' },
-  { name: 'silenced', insert: 'silenced.by', field: 'silenced_by', title: 'silenced by', placeholder: 'By nobody' },
-  { name: 'silenced.until', field: 'silenced_until', title: 'silenced until', placeholder: 'Until it ends' },
+  { name: 'acknowledged_by', field: 'acknowledged_by', placeholder: 'playground-nobody' },
+  { name: 'silenced', insert: 'silenced.by', field: 'silenced_by', title: 'playground-silenced-by', placeholder: 'playground-by-nobody' },
+  { name: 'silenced.until', field: 'silenced_until', title: 'playground-silenced-until', placeholder: 'playground-until-it-ends' },
 ]
 const MADE = [
   'icon',
@@ -78,10 +82,11 @@ export function PlaygroundValues(props: {
   onInsert?: (name: string) => void
 }) {
   const { values, written, onWrite, onInsert } = props
+  const { t } = useI18n()
   const chip = (name: string, insert = name) => (
     <button
       type="button"
-      title="Add it to the template"
+      title={t('playground-values-add')}
       disabled={!onInsert}
       // The place in the template would be lost.
       onMouseDown={(event) => event.preventDefault()}
@@ -91,10 +96,10 @@ export function PlaygroundValues(props: {
       {name}
     </button>
   )
-  const row = ({ name, insert, field, title = name, rows, number, placeholder }: Row) => {
+  const row = ({ name, insert, field, title, rows, number, placeholder, example }: Row) => {
     const common = {
-      'aria-label': title,
-      placeholder,
+      'aria-label': title ? t(title) : name,
+      placeholder: placeholder ? t(placeholder) : example,
       spellCheck: field === 'title' || field === 'summary',
       value: written[field] ?? original(values, field),
       onChange: (event: { target: { value: string } }) => onWrite({ ...written, [field]: event.target.value }),
@@ -118,27 +123,27 @@ export function PlaygroundValues(props: {
   return (
     <section>
       <div className="mt-8 mb-2.5 flex min-h-9 items-center justify-between gap-4">
-        <h2>Values</h2>
+        <h2>{t('playground-values')}</h2>
         {Object.keys(written).length > 0 && (
           <button type="button" onClick={() => onWrite({})} className="cursor-pointer underline underline-offset-4">
-            Back to those of the alert
+            {t('playground-values-reset')}
           </button>
         )}
       </div>
       <p className="text-muted-foreground">
-        Change them to try other alerts: the real one stays as it is. Choose a name to add it to the template.
+        {t('playground-values-about')}
       </p>
       <div className="mt-3 grid gap-2">{MAIN.map(row)}</div>
-      <More title="Source, times and people">
+      <More title={t('playground-values-more')}>
         <div className="grid gap-2">{MORE.map(row)}</div>
       </More>
-      <More title="Worked out from the rest">
+      <More title={t('playground-values-made')}>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-4 gap-y-2">
           {MADE.map((name) => (
             <div key={name} className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
               {chip(name)}
               <output className={cn('pt-1 wrap-anywhere', values[name] === null && 'text-muted-foreground')}>
-                {values[name] ?? 'empty now'}
+                {values[name] ?? t('playground-values-empty')}
               </output>
             </div>
           ))}

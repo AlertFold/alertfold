@@ -7,22 +7,23 @@ import { TemplateEditor, type TemplateHandle } from '@/components/template-edito
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { preview, samplesQuery, sendTest } from '@/lib/api'
-import { keys, NATURES, SEVERITIES } from '@/lib/filter'
+import { keys, natureLabel, NATURES, SEVERITIES, severityLabel } from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import { readValues, use, type Written } from '@/lib/playground'
 import type { Nature, Preview, Severity, Status, Try } from '@/lib/types'
 import { ConfigArea } from './config'
 
-/** Of one alert, and not of a list of them. */
-const STATUSES: Record<Status, string> = { open: 'Open', resolved: 'Resolved', notice: 'Notice' }
+const STATUSES: Status[] = ['open', 'resolved', 'notice']
 /** To not ask for each letter. */
 const PAUSE = 150
 
 export function Playground() {
+  const { t } = useI18n()
   return (
     <ConfigArea page="playground">
       {({ destinations }) =>
         destinations.length === 0 ? (
-          <Empty>Add a destination to the configuration to try its messages.</Empty>
+          <Empty>{t('playground-empty')}</Empty>
         ) : (
           <Bench destinations={destinations.map(({ name }) => name)} />
         )
@@ -32,6 +33,7 @@ export function Playground() {
 }
 
 function Bench({ destinations }: { destinations: string[] }) {
+  const { t } = useI18n()
   const { data: samples = [] } = useQuery(samplesQuery)
   const [wanted, setWanted] = useState(destinations[0])
   // It may have gone, or have another name, since Alertfold was started again.
@@ -67,15 +69,15 @@ function Bench({ destinations }: { destinations: string[] }) {
   return (
     <>
       <div className="mb-8 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-3">
-        <Choice title="Destination" value={destination} onChange={setWanted}>
+        <Choice title={t('playground-destination')} value={destination} onChange={setWanted}>
           {destinations.map((name) => (
             <option key={name}>{name}</option>
           ))}
         </Choice>
-        <Choice title="Alert" value={String(incident ?? '')} onChange={choose}>
-          <option value="">An example</option>
+        <Choice title={t('playground-alert')} value={String(incident ?? '')} onChange={choose}>
+          <option value="">{t('playground-example')}</option>
           {samples.length > 0 && (
-            <optgroup label="Real ones">
+            <optgroup label={t('playground-real')}>
               {samples.map(({ id, title }) => (
                 <option key={id} value={id}>
                   {title}
@@ -85,7 +87,7 @@ function Bench({ destinations }: { destinations: string[] }) {
           )}
         </Choice>
         <Choice
-          title="Kind"
+          title={t('playground-kind')}
           value={shown.nature}
           disabled={incident !== null}
           onChange={(value) => {
@@ -93,18 +95,19 @@ function Bench({ destinations }: { destinations: string[] }) {
             setWritten({})
           }}
         >
-          {options(NATURES)}
+          {options(keys(NATURES), (value) => natureLabel(value, t))}
         </Choice>
         <Choice
-          title="Severity"
+          title={t('playground-severity')}
           value={shown.severity}
           disabled={incident !== null}
           onChange={(value) => setSeverity(value as Severity)}
         >
-          {options(SEVERITIES)}
+          {options(keys(SEVERITIES), (value) => severityLabel(value, t))}
         </Choice>
-        <Choice title="Status" value={status} onChange={(value) => setStatus(value as Status)}>
-          {options(STATUSES)}
+        <Choice title={t('playground-status')} value={status} onChange={(value) => setStatus(value as Status)}>
+          {/* Of one alert, and not of a list of them. */}
+          {options(STATUSES, (value) => t(`playground-status-${value}`))}
         </Choice>
       </div>
 
@@ -122,7 +125,7 @@ function Bench({ destinations }: { destinations: string[] }) {
           />
         )}
         <div className="min-w-0">
-          <h2 className="mb-2.5 flex min-h-9 items-center">Message</h2>
+          <h2 className="mb-2.5 flex min-h-9 items-center">{t('playground-message')}</h2>
           {!answer && !problem && <Skeleton className="h-24" />}
           <div aria-live="polite">{message && <Message {...message} old={Boolean(problem)} />}</div>
           <p id="problem" role="alert" className="mt-3 text-critical-text wrap-anywhere empty:hidden">
@@ -130,7 +133,7 @@ function Bench({ destinations }: { destinations: string[] }) {
           </p>
           {answer && !editable && (
             <p className="mt-3 text-muted-foreground">
-              Only Telegram has templates: the messages of this destination are always like this.
+              {t('playground-no-templates')}
             </p>
           )}
           <Send asked={asked} disabled={!settled || Boolean(problem)} />
@@ -194,36 +197,37 @@ function Message({ text, html, old }: { text: string; html: boolean; old: boolea
 }
 
 function Send({ asked, disabled }: { asked: Try; disabled: boolean }) {
+  const { t } = useI18n()
   const [sending, setSending] = useState(false)
   // Of what it was sent, as it says nothing about what comes after.
-  const [result, setResult] = useState<{ of: Try; text: string }>()
+  const [result, setResult] = useState<{ of: Try; is: 'sending' | 'sent' | 'not-sent'; error?: string }>()
   const send = async () => {
     setSending(true)
-    setResult({ of: asked, text: 'Sending…' })
+    setResult({ of: asked, is: 'sending' })
     try {
       await sendTest(asked)
-      setResult({ of: asked, text: 'Sent' })
+      setResult({ of: asked, is: 'sent' })
     } catch (error) {
-      setResult({ of: asked, text: `Not sent: ${(error as Error).message}` })
+      setResult({ of: asked, is: 'not-sent', error: (error as Error).message })
     }
     setSending(false)
   }
   return (
     <div className="mt-3 flex flex-wrap items-center gap-3">
       <Button variant="solid" disabled={disabled || sending} onClick={send}>
-        Send a test
+        {t('playground-send')}
       </Button>
       <span role="status" className="wrap-anywhere">
-        {result?.of === asked && result.text}
+        {result?.of === asked && t(`playground-${result.is}`, { error: result.error ?? '' })}
       </span>
     </div>
   )
 }
 
-const options = <K extends string>(titles: Record<K, string>) =>
-  keys(titles).map((value) => (
+const options = <K extends string>(values: K[], title: (value: K) => string) =>
+  values.map((value) => (
     <option key={value} value={value}>
-      {titles[value]}
+      {title(value)}
     </option>
   ))
 
