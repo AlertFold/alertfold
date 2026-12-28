@@ -43,7 +43,11 @@ export function readAttackFilter(search: Record<string, unknown>): AttackFilter 
   return Object.fromEntries(
     names
       .map((name) => [name, search[name]] as const)
-      .filter(([name, value]) => value && (name !== 'outcome' || String(value) in OUTCOMES))
+      .filter((entry): entry is readonly [keyof AttackFilter, string | number] => {
+        const [name, value] = entry
+        return ((typeof value === 'string' && value !== '') || (typeof value === 'number' && value !== 0))
+          && (name !== 'outcome' || String(value) in OUTCOMES)
+      })
       .map(([name, value]) => [name, String(value)]),
   )
 }

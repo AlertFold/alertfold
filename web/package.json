@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "check": "tsc -b",
-    "lint": "oxlint",
+    "lint": "oxlint --type-aware",
     "map": "bun scripts/map.ts",
     "test": "bun test tests",
     "build": "tsc -b && vite build"
@@ -39,6 +39,7 @@
     "oxlint": "1.99.0",
     "tailwindcss": "4.3.5",
     "topojson-client": "3.1.0",
+    "tsrs": "7.1.0",
     "typescript": "7.1.2",
     "vite": "8.4.6",
     "world-atlas": "2.0.2"
