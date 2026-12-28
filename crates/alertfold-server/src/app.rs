@@ -81,7 +81,8 @@ impl App {
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
         settings.validate().map_err(ConfigError::Invalid)?;
-        let tokens = tokens(&access, &settings)?;
+        long_secrets(&access, &settings)?;
+        let tokens = tokens(&settings.sources)?;
         let password = access.password.as_ref();
         let password = password.map(|password| hash(password.expose()));
 
@@ -263,7 +264,8 @@ impl App {
 /// What can be wrong with a configuration once its secrets are read.
 pub fn check(config: &Config) -> Result<(), StartError> {
     let settings = &config.settings;
-    tokens(&config.access, settings)?;
+    long_secrets(&config.access, settings)?;
+    tokens(&settings.sources)?;
     let http = http_client()?;
     let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory()?);
     let mut telegrams = Vec::new();
@@ -276,9 +278,9 @@ pub fn check(config: &Config) -> Result<(), StartError> {
     Ok(())
 }
 
-/// The hash of the token of each source, if no secret is easy to guess. It says all
-/// that is wrong, so that it can be fixed at once.
-fn tokens(access: &Access, settings: &Settings) -> Result<Vec<Hash>, ConfigError> {
+/// Fails if a secret is easy to guess, and says all that are, so that they can be
+/// changed at once.
+fn long_secrets(access: &Access, settings: &Settings) -> Result<(), ConfigError> {
     let mut problems = Vec::new();
     let mut measure = |what: String, secret: &Secret, least: usize| {
         // Bytes are not characters.
@@ -308,8 +310,13 @@ fn tokens(access: &Access, settings: &Settings) -> Result<Vec<Hash>, ConfigError
         problems.push("make long random ones, such as with: openssl rand -hex 32".to_owned());
         return Err(ConfigError::Invalid(problems.join("; ")));
     }
+    Ok(())
+}
+
+/// The hash of the token of each source, which no other can have.
+fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
     let mut hashes = Vec::new();
-    for source in &settings.sources {
+    for source in sources {
         let token = hash(source.token.expose());
         if hashes.contains(&token) {
             return Err(ConfigError::Invalid(format!(

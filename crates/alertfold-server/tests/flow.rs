@@ -944,3 +944,36 @@ async fn secrets_that_are_easy_to_guess_do_not_start() {
         }
     }
 }
+
+/// The version before could not open it again.
+#[test]
+fn what_is_refused_leaves_the_database_as_it_was() {
+    let database = TempFile::new("untouched-database", "");
+    std::fs::remove_file(&database.0).unwrap();
+    let token = TempFile::new("untouched-token", "short");
+    let config = TempFile::new(
+        "untouched-config",
+        &format!(
+            "listen = \"127.0.0.1:0\"\ndatabase = '{}'\n[web]\nno_password = true\n\
+             [[sources]]\nname = \"script\"\nkind = \"events\"\ntoken = {{ file = '{}' }}\n",
+            database.0.display(),
+            token.0.display(),
+        ),
+    );
+    for (arguments, problem) in [
+        (vec![], "shorter than 32 characters"),
+        // Nor a name with a mistake.
+        (vec!["unlink", "nobody"], "is not a Telegram destination"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_alertfold"))
+            .args(arguments)
+            .arg("--config")
+            .arg(&config.0)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains(problem), "{said}");
+        assert!(!database.0.exists());
+    }
+}

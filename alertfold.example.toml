@@ -107,6 +107,7 @@ sound_from = "critical"
 name = "archive"
 [destinations.webhook]
 url = "https://example.com/hooks/alertfold"
+# At least 32 characters.
 secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }
 
 # Slack, with the bot token of an app that has the chat:write scope.

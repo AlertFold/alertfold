@@ -95,7 +95,6 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
     }
 
     if let Command::Unlink(name) = arguments.command {
-        let store = Sqlite::open(&config.database)?;
         let linkable =
             |d: &Destination<_>| d.telegram.as_ref().is_some_and(|t| t.chat_id.is_none());
         if !config
@@ -106,6 +105,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         {
             return Err(format!("{name:?} is not a Telegram destination without chat_id").into());
         }
+        let store = Sqlite::open(&config.database)?;
         onboarding::unlink(&store, &name).await?;
         println!("Forgotten. Alertfold shows a new link in less than a minute, or when it starts");
         return Ok(());
