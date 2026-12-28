@@ -30,13 +30,23 @@ const LOADERS: Record<Locale, () => Promise<string[]>> = {
 }
 
 const CACHE = new Map<Locale, string[]>([[DEFAULT_LOCALE, EN_SOURCES]])
+const IN_FLIGHT = new Map<Locale, Promise<string[]>>()
 
-export async function preloadLocale(locale: Locale): Promise<string[]> {
+export function preloadLocale(locale: Locale): Promise<string[]> {
   const cached = CACHE.get(locale)
-  if (cached) return cached
-  const sources = await LOADERS[locale]()
-  CACHE.set(locale, sources)
-  return sources
+  if (cached) return Promise.resolve(cached)
+  const pending = IN_FLIGHT.get(locale)
+  if (pending) return pending
+  const request = LOADERS[locale]()
+    .then((sources) => {
+      CACHE.set(locale, sources)
+      return sources
+    })
+    .finally(() => {
+      IN_FLIGHT.delete(locale)
+    })
+  IN_FLIGHT.set(locale, request)
+  return request
 }
 
 export function loadInitialLocale(locale: Locale) {
@@ -52,21 +62,28 @@ interface I18nValue {
   locale: Locale
   t: Translate
   setLocale: (next: Locale) => void
+  loadError: boolean
+  clearLoadError: () => void
 }
 
 const I18nContext = createContext<I18nValue>({
   locale: DEFAULT_LOCALE,
   t: createTranslator(DEFAULT_LOCALE, EN_SOURCES),
   setLocale: () => {},
+  loadError: false,
+  clearLoadError: () => {},
 })
 
 export function I18nProvider({
   initial = DEFAULT_LOCALE,
+  requested = initial,
   initialSources,
   initialSaved,
   children,
 }: {
   initial?: Locale
+  /** What was asked for at startup. If it was too slow it is not `initial`, and it is tried again. */
+  requested?: Locale
   initialSources?: string[]
   initialSaved?: string | null
   children: ReactNode
@@ -79,15 +96,20 @@ export function I18nProvider({
     if (cached) return { locale: initial, sources: cached }
     return { locale: DEFAULT_LOCALE, sources: EN_SOURCES }
   })
+  const [loadError, setLoadError] = useState(false)
 
   const controller = useMemo(
     () =>
       createLocaleController({
         getCached: (code) => CACHE.get(code),
         load: preloadLocale,
-        apply: (locale, sources) => setState({ locale, sources }),
+        apply: (locale, sources) => {
+          setLoadError(false)
+          setState({ locale, sources })
+        },
         persist: saveLocale,
         onError: (code, error) => {
+          setLoadError(true)
           if (import.meta.env?.DEV) {
             console.warn(`Failed to load locale "${code}":`, error)
           }
@@ -104,7 +126,14 @@ export function I18nProvider({
     }
   }, [controller, initial, initialSources])
 
-  const setLocale = useCallback((next: Locale) => controller.select(next, true), [controller])
+  const setLocale = useCallback(
+    (next: Locale) => {
+      setLoadError(false)
+      controller.select(next, true)
+    },
+    [controller],
+  )
+  const clearLoadError = useCallback(() => setLoadError(false), [])
 
   useEffect(() => {
     document.documentElement.lang = state.locale
@@ -116,23 +145,26 @@ export function I18nProvider({
       if (next) controller.select(next, false)
     }
     window.addEventListener('storage', onStorage)
-    const next = shouldResyncLocale({
+    const changed = shouldResyncLocale({
       startupSaved,
       currentSaved: readSavedLocale(),
-      activeLocale: initial,
+      activeLocale: requested,
       languages: browserLanguages(),
     })
-    if (next) controller.select(next, false)
+    const next = changed ?? requested
+    if (next !== initial) controller.select(next, false)
     return () => window.removeEventListener('storage', onStorage)
-  }, [controller, initial, startupSaved])
+  }, [controller, initial, requested, startupSaved])
 
   const value = useMemo<I18nValue>(
     () => ({
       locale: state.locale,
       t: createTranslator(state.locale, state.sources, EN_SOURCES),
       setLocale,
+      loadError,
+      clearLoadError,
     }),
-    [state.locale, state.sources, setLocale],
+    [state.locale, state.sources, setLocale, loadError, clearLoadError],
   )
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>

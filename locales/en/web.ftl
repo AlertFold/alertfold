@@ -10,6 +10,8 @@ nav-open-notice = { $count } open
 nav-module-unhealthy = It does not work well
 shell-theme-toggle = Switch between light and dark
 shell-language = Language
+shell-language-error = Could not switch language. Reload the page and try again.
+shell-dismiss = Dismiss
 shell-demo-banner = This is a demo: the alerts are invented, nothing is sent, and it starts over every 30 minutes.
 shell-offline-banner = Alertfold does not answer, or your session is over.
 shell-offline-snapshot = This is how things were on { $at }.
@@ -84,7 +86,10 @@ timeline-what-went-wrong = What went wrong
 timeline-nothing-went-wrong = Nothing went wrong.
 timeline-show-fewer = Show fewer
 timeline-show-more = Show { $count } more
-timeline-not-shown = { $count } are not here
+timeline-not-shown = { $count ->
+    [one] { $count } is not here
+   *[other] { $count } are not here
+}
 timeline-notices = Notices
 timeline-none-of = No { $items }.
 timeline-still-open = It is still open
@@ -93,12 +98,12 @@ timeline-severity-for = { $severity } for { $duration }
 timeline-quiet = Nobody said that it ended
 
 ## Alerts list
-alerts-empty-open = Nothing is open
-alerts-empty-resolved = Nothing has been resolved yet
-alerts-empty-notice = There are no notices
-alerts-empty-open-filtered = Nothing is open with these filters
-alerts-empty-resolved-filtered = Nothing has been resolved yet with these filters
-alerts-empty-notice-filtered = There are no notices with these filters
+alerts-empty-open = Nothing is open.
+alerts-empty-resolved = Nothing has been resolved yet.
+alerts-empty-notice = There are no notices.
+alerts-empty-open-filtered = Nothing is open with these filters.
+alerts-empty-resolved-filtered = Nothing has been resolved yet with these filters.
+alerts-empty-notice-filtered = There are no notices with these filters.
 alerts-filter-nature = All categories
 alerts-filter-severity = All severities
 alerts-filter-source = All sources
@@ -108,7 +113,7 @@ alerts-filter-acknowledged = Someone is on it
 alerts-filter-silenced = Silenced or not
 alerts-filter-not-silenced = Not silenced
 alerts-filter-muted = Silenced
-alerts-filter-remove = Remove { $label } filter
+alerts-filter-remove = Remove filter: { $label }
 alerts-filter-remove-title = Remove this filter
 alerts-latest-of = The latest { $shown } of { $total }
 alerts-show-more = Show more

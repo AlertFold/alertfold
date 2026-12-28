@@ -1,29 +1,23 @@
-import type { Translate } from './i18n'
+import { type Locale, regionalTag, type Translate } from './i18n'
 
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
 
 /** "3d 4h", "2h 5m", "12m", "40s", as in the messages. */
-export function duration(ms: number, t?: Translate) {
+export function duration(ms: number, t: Translate) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   const [minutes, hours, days] = [60, 3600, 86_400].map((size) => Math.floor(seconds / size))
-  if (seconds < 60) return t ? t('duration-seconds', { s: seconds }) : `${seconds}s`
-  if (seconds < 3600) return t ? t('duration-minutes', { m: minutes }) : `${minutes}m`
-  if (seconds < 86_400) {
-    const m = minutes % 60
-    return t ? t('duration-hours-minutes', { h: hours, m }) : `${hours}h ${m}m`
-  }
-  const h = hours % 24
-  return t ? t('duration-days-hours', { d: days, h }) : `${days}d ${h}h`
+  if (seconds < 60) return t('duration-seconds', { s: seconds })
+  if (seconds < 3600) return t('duration-minutes', { m: minutes })
+  if (seconds < 86_400) return t('duration-hours-minutes', { h: hours, m: minutes % 60 })
+  return t('duration-days-hours', { d: days, h: hours % 24 })
 }
 
-export const ago = (at: string, now = Date.now(), t?: Translate) => {
-  const dur = duration(now - Date.parse(at), t)
-  return t ? t('time-ago', { duration: dur }) : `${dur} ago`
-}
+export const ago = (at: string, now = Date.now(), t: Translate) =>
+  t('time-ago', { duration: duration(now - Date.parse(at), t) })
 
-export const left = (until: string, now = Date.now(), t?: Translate) =>
+export const left = (until: string, now = Date.now(), t: Translate) =>
   duration(Date.parse(until) - now, t)
 
 interface DateFormatters {
@@ -35,32 +29,32 @@ interface DateFormatters {
 
 const FORMATTERS = new Map<string, DateFormatters>()
 
-function formattersFor(locale?: string): DateFormatters {
-  const key = locale ?? ''
-  const cached = FORMATTERS.get(key)
+function formattersFor(locale: Locale): DateFormatters {
+  const tag = regionalTag(locale)
+  const cached = FORMATTERS.get(tag)
   if (cached) return cached
   const created: DateFormatters = {
-    exact: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }),
-    short: new Intl.DateTimeFormat(locale, {
+    exact: new Intl.DateTimeFormat(tag, { dateStyle: 'medium', timeStyle: 'medium' }),
+    short: new Intl.DateTimeFormat(tag, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
     }),
-    date: new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }),
-    clock: new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }),
+    date: new Intl.DateTimeFormat(tag, { month: 'short', day: 'numeric' }),
+    clock: new Intl.DateTimeFormat(tag, { hour: '2-digit', minute: '2-digit' }),
   }
-  FORMATTERS.set(key, created)
+  FORMATTERS.set(tag, created)
   return created
 }
 
-export const exact = (at: string | number, locale?: string) =>
+export const exact = (at: string | number, locale: Locale) =>
   formattersFor(locale).exact.format(new Date(at))
-export const short = (at: string | number, locale?: string) =>
+export const short = (at: string | number, locale: Locale) =>
   formattersFor(locale).short.format(new Date(at))
-export const date = (at: number, locale?: string) =>
+export const date = (at: number, locale: Locale) =>
   formattersFor(locale).date.format(new Date(at))
-export const clock = (at: string | number | Date, locale?: string) =>
+export const clock = (at: string | number | Date, locale: Locale) =>
   formattersFor(locale).clock.format(at instanceof Date ? at : new Date(at))
 
 /** The last `count` days where the reader is, the oldest first. Not all have 24 hours. */
@@ -83,7 +77,7 @@ export interface Slot {
 }
 
 /** The hours, the quarters of a day or the days that touch the last `count` days. */
-export function slots(count: number, to: number, locale?: string, t?: Translate): Slot[] {
+export function slots(count: number, to: number, locale: Locale, t: Translate): Slot[] {
   const from = to - count * DAY
   const hours = count <= 1 ? 1 : count <= 7 ? 6 : 24
   const found: Slot[] = []
@@ -100,9 +94,7 @@ export function slots(count: number, to: number, locale?: string, t?: Translate)
     const title =
       hours === 24
         ? date(start, locale)
-        : t
-          ? t('time-range-to', { start: startText, end: endText })
-          : `${startText} to ${endText}`
+        : t('time-range-to', { start: startText, end: endText })
     const label =
       hours === 1
         ? hour % 3 === 0
@@ -143,7 +135,7 @@ export function cells(from: number, to: number): Cells {
 }
 
 /** Where to put the marks of a time axis, at round hours or days. */
-export function ticks(from: number, to: number, locale?: string) {
+export function ticks(from: number, to: number, locale: Locale) {
   const length = to - from
   const found: { at: number; label: string }[] = []
   if (length <= 2 * DAY) {

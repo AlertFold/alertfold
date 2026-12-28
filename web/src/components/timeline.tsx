@@ -2,10 +2,10 @@ import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { type CSSProperties, type PointerEvent, useMemo, useRef, useState } from 'react'
 import { keys, natureLabel, naturePluralLabel, NATURES, severityLabel } from '@/lib/filter'
-import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
+import { formatNumber, listFormat, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { endOf, type Problem, problems, type Run, runs } from '@/lib/spans'
-import { listed, shortDigests } from '@/lib/text'
+import { shortDigests } from '@/lib/text'
 import { type Cells, cells, duration, short, ticks } from '@/lib/time'
 import type { History, Severity, Span } from '@/lib/types'
 import { FILL, Mark } from './severity'
@@ -120,7 +120,7 @@ export function Timeline({ history }: { history: History }) {
       {never.length > 0 && (
         <p className="narrow pt-4 text-muted-foreground">
           {t('timeline-none-of', {
-            items: listed(never.map((nature) => naturePluralLabel(nature, t)), locale, 'disjunction'),
+            items: listFormat(locale, never.map((nature) => naturePluralLabel(nature, t)), 'disjunction'),
           })}
         </p>
       )}

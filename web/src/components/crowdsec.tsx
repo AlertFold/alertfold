@@ -8,7 +8,7 @@ import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { crowdsecQuery, healthQuery } from '@/lib/api'
-import { type AttackFilter, countryName, outcomeAbout, outcomeLabel, seriesFor, totalOf } from '@/lib/crowdsec'
+import { type AttackFilter, countryName, OUTCOMES, outcomeAbout, outcomeLabel, seriesFor, totalOf } from '@/lib/crowdsec'
 import { failing } from '@/lib/health'
 import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
@@ -17,7 +17,7 @@ import { ago, exact, left, short, slotOf, slots } from '@/lib/time'
 import type { Attacker, AttackRow, Counts, Crowdsec, Outcome, Share } from '@/lib/types'
 
 /** The attacks of each part of the days, for a chart. */
-export function overTime(data: Crowdsec, days: number, locale?: Locale, t?: Translate) {
+export function overTime(data: Crowdsec, days: number, locale: Locale, t: Translate) {
   const found = slots(days, Date.parse(data.to), locale, t)
   const counts = found.map((): Counts => ({ blocked: 0, simulated: 0, allowed: 0 }))
   const keys: Outcome[] = ['blocked', 'simulated', 'allowed']
@@ -250,7 +250,7 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
     [
       t('crowdsec-now'),
       range
-        ? blockedNow(data.blocked_now, t, locale)
+        ? blockedNow(data.blocked_now, t)
         : one.blocked_until
           ? t('crowdsec-blocked-until', { at: short(one.blocked_until, locale) })
           : t('crowdsec-not-blocked'),
@@ -286,8 +286,6 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
 
 export function Attacks({ rows }: { rows: AttackRow[] }) {
   const { locale, t } = useI18n()
-  const series = seriesFor(t)
-  const fills = Object.fromEntries(series.map((s) => [s.key, s.fill])) as Record<Outcome, string>
   return (
     <Table className="table-fixed" aria-label={t('crowdsec-tab-attacks')}>
       <TableHeader>
@@ -324,11 +322,11 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
             </TableCell>
             <TableCell className={CELL}>
               <span className="flex items-center gap-1.5">
-                <span className={cn('size-2 rounded-xs', fills[row.outcome])} aria-hidden />
+                <span className={cn('size-2 rounded-xs', OUTCOMES[row.outcome])} aria-hidden />
                 {outcomeLabel(row.outcome, t)}
               </span>
             </TableCell>
-            <TableCell className={cn(CELL, RIGHT, 'max-lg:hidden')}>{row.events ?? '–'}</TableCell>
+            <TableCell className={cn(CELL, RIGHT, 'max-lg:hidden')}>{row.events == null ? '–' : formatNumber(locale, row.events)}</TableCell>
             <TableCell className={cn(CELL, RIGHT)} title={exact(row.at, locale)}>
               {ago(row.at, undefined, t)}
             </TableCell>
@@ -377,7 +375,7 @@ export function CrowdsecBand({ days }: { days: number }) {
               </>
             )}
           </p>
-          <p className="text-muted-foreground">{blockedNow(data.blocked_now, t, locale)}</p>
+          <p className="text-muted-foreground">{blockedNow(data.blocked_now, t)}</p>
           {wrong.length > 0 && (
             <Link to="/crowdsec/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
               <Mark severity="warning" />

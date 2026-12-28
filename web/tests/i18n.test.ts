@@ -3,25 +3,28 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { FluentBundle, FluentResource } from '@fluent/bundle'
 import { countryName } from '../src/lib/crowdsec'
-import { adviceOf, originName } from '../src/lib/health'
+import { adviceOf, failing, isFailing, originName } from '../src/lib/health'
 import {
   browserLanguages,
   createLocaleController,
   createTranslator,
+  formatNumber,
   formatPercent,
+  listFormat,
   loadLocaleWithFallback,
   LOCALES,
   matchLocale,
   readCookieLocale,
   readSavedLocale,
+  regionalTag,
   resolveLocale,
   resolveStorageChange,
   saveLocale,
   shouldResyncLocale,
 } from '../src/lib/i18n'
-import { blockedNow, listed, natureCount, silencedText, state } from '../src/lib/text'
-import { ago, duration, HOUR, slots } from '../src/lib/time'
-import type { Incident } from '../src/lib/types'
+import { blockedNow, natureCount, silencedText, state } from '../src/lib/text'
+import { ago, duration, HOUR, short, slots } from '../src/lib/time'
+import type { EngineHealth, Incident } from '../src/lib/types'
 
 const LOCALES_DIR = resolve(import.meta.dir, '../../locales')
 const FILES = ['common.ftl', 'web.ftl'] as const
@@ -165,8 +168,8 @@ describe('localized formatting', () => {
   test('formats durations, relative time, lists and states in Spanish', () => {
     expect(duration(2 * HOUR + 5 * 60_000, es)).toBe('2 h 5 min')
     expect(ago(at(0), T0 + 3 * HOUR, es)).toBe('hace 3 h 0 min')
-    expect(state(base, T0 + 3 * HOUR, es)).toBe('Abierta desde hace 3 h 0 min')
-    expect(state({ ...base, status: 'resolved', resolved_at: at(2) }, T0 + 3 * HOUR, es)).toBe(
+    expect(state(base, T0 + 3 * HOUR, es, 'es')).toBe('Abierta desde hace 3 h 0 min')
+    expect(state({ ...base, status: 'resolved', resolved_at: at(2) }, T0 + 3 * HOUR, es, 'es')).toBe(
       'Resuelta tras 2 h 0 min',
     )
     expect(
@@ -174,17 +177,20 @@ describe('localized formatting', () => {
         { ...base, status: 'resolved', severity: 'warning', resolved_at: at(2), returned_as: 'critical' },
         T0 + 3 * HOUR,
         es,
+        'es',
       ),
     ).toBe('Escalada: volvió como crítica')
     expect(silencedText({ by: 'Mira', until: null }, es, 'es')).toBe(
       'Silenciada por Mira hasta que termine',
     )
-    expect(blockedNow(0, es, 'es')).toBe('Ninguna dirección bloqueada ahora')
-    expect(blockedNow(1, es, 'es')).toBe('1 dirección bloqueada ahora')
+    expect(blockedNow(0, es)).toBe('Ninguna dirección bloqueada ahora')
+    expect(blockedNow(1, es)).toBe('1 dirección bloqueada ahora')
     expect(natureCount('update', 1, es)).toBe('1 actualización')
     expect(natureCount('update', 2, es)).toBe('2 actualizaciones')
-    expect(listed(['a', 'b', 'c'], 'es', 'conjunction')).toBe('a, b y c')
-    expect(listed(['a', 'b', 'c'], 'es', 'disjunction')).toBe('a, b o c')
+    expect(listFormat('es', ['a', 'b', 'c'], 'conjunction')).toBe('a, b y c')
+    expect(listFormat('es', ['a', 'b', 'c'], 'disjunction')).toBe('a, b o c')
+    expect(listFormat('en', ['a', 'b', 'c'])).toBe('a, b and c')
+    expect(listFormat('en', ['a', 'b', 'c'], 'disjunction')).toBe('a, b or c')
     expect(countryName('FR', 'es')).toBe('Francia')
     expect(countryName('FR', 'en')).toBe('France')
     expect(formatPercent('en', 0.99)).toBe('99%')
@@ -208,6 +214,18 @@ describe('localized formatting', () => {
     expect(found[1].title).toBe('2 alertas solo están en CrowdSec')
     expect(originName('CAPI', es)).toBe('Lista comunitaria')
     expect(originName('CAPI', en)).toBe('Community blocklist')
+  })
+
+  test('what is only good to know is not a failure', () => {
+    const engine = (...problems: EngineHealth['problems']) => [{ problems } as EngineHealth]
+    for (const engines of [
+      engine(),
+      engine({ kind: 'untold', rule: 'ssh-bf', alerts: 2 }),
+      engine({ kind: 'untold', rule: 'ssh-bf', alerts: 2 }, { kind: 'no_servers' }),
+    ]) {
+      expect(isFailing(engines)).toBe(failing(engines, en, 'en').length > 0)
+    }
+    expect(isFailing(undefined)).toBe(false)
   })
 
   test('formats chart slots with locale labels', () => {
@@ -271,6 +289,10 @@ describe('localized formatting', () => {
         addresses: en('crowdsec-address-count', { count: 3 }),
       }),
     ).toBe('It caught 3 addresses that nothing else blocked. If they are all attackers, it can start to block.')
+  })
+
+  test('a warning is not called the same as a notice', () => {
+    for (const t of [en, es]) expect(t('severity-warning')).not.toBe(t('state-notice'))
   })
 
   test('fallback returns English when a key is missing in the primary bundle', () => {
@@ -368,6 +390,33 @@ describe('resilience regressions', () => {
     }
   })
 
+  test('dates and numbers follow the regional variant of the reader', () => {
+    const hadNavigator = 'navigator' in globalThis
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const afternoon = new Date(2030, 0, 10, 15, 5).getTime()
+    const prefer = (...languages: string[]) =>
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { languages } })
+    try {
+      prefer('en-GB', 'es-MX')
+      expect(regionalTag('en')).toBe('en-GB')
+      expect(short(afternoon, 'en')).toContain('15:05')
+      expect(formatNumber('es', 12345)).toBe('12,345')
+      const es = createTranslator('es', esSources, enSources)
+      expect(es('crowdsec-attack-count', { count: 12345 })).toBe('12,345 ataques')
+
+      prefer('en-US')
+      expect(short(afternoon, 'en')).toContain('PM')
+      expect(regionalTag('es')).toBe('es')
+      expect(formatNumber('es', 12345)).toBe('12.345')
+    } finally {
+      if (hadNavigator && previous) {
+        Object.defineProperty(globalThis, 'navigator', previous)
+      } else {
+        Reflect.deleteProperty(globalThis, 'navigator')
+      }
+    }
+  })
+
   test('browserLanguages falls back to navigator.language when navigator.languages is empty', () => {
     const hadNavigator = 'navigator' in globalThis
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
@@ -420,7 +469,12 @@ describe('resilience regressions', () => {
           },
           set cookie(value: string) {
             writtenCookies.push(value)
-            if (value.includes('Max-Age=0')) currentCookie = ''
+            if (value.includes('Max-Age=0')) {
+              currentCookie = ''
+            } else {
+              const pair = value.split(';', 1)[0]
+              if (pair) currentCookie = pair
+            }
           },
         },
       })
@@ -449,6 +503,10 @@ describe('resilience regressions', () => {
       currentCookie = 'locale=es'
       expect(resolveStorageChange({ key: 'locale', newValue: 'fr' }, ['en-US'])).toBe('en')
       expect(currentCookie).toBe('')
+
+      currentCookie = 'locale=en'
+      expect(resolveStorageChange({ key: 'locale', newValue: 'es-ES' }, ['en-US'])).toBe('es')
+      expect(currentCookie).toBe('locale=es')
 
       expect(resolveStorageChange({ key: 'locale', newValue: 'es' }, ['en-US'])).toBe('es')
     } finally {

@@ -152,10 +152,10 @@ export function CrowdsecOverview() {
                   search={(before) => ({ ...before, blocked: true })}
                   className="underline underline-offset-4"
                 >
-                  {blockedNow(data.blocked_now, t, locale)}
+                  {blockedNow(data.blocked_now, t)}
                 </Link>
               ) : (
-                blockedNow(0, t, locale)
+                blockedNow(0, t)
               )}
               .
               {data.counts.simulated > 0 &&

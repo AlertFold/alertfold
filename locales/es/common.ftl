@@ -49,7 +49,7 @@ nature-task-plural = alertas de tarea
 
 ## Severities
 severity-critical = Crítica
-severity-warning = Aviso
+severity-warning = Advertencia
 severity-info = Info
 
 ## Durations and relative time
@@ -59,9 +59,9 @@ duration-hours-minutes = { $h } h { $m } min
 duration-days-hours = { $d } d { $h } h
 time-ago = hace { $duration }
 time-range-to = { $start } a { $end }
-time-range-to-now = { $start } a ahora
-time-since = Desde { $at }
-time-until = Hasta { $at }
+time-range-to-now = { $start } hasta ahora
+time-since = Desde el { $at }
+time-until = Hasta el { $at }
 
 ## Incident state phrases
 state-notice = Aviso
@@ -69,16 +69,12 @@ state-open-for = Abierta desde hace { $duration }
 state-closed-quiet = Cerrada: sin noticias durante { $duration }
 state-resolved-after = Resuelta tras { $duration }
 state-acknowledged-by = { $who } está en ello
-state-silenced-until = Silenciada por { $by } hasta { $at }
+state-silenced-until = Silenciada por { $by } hasta el { $at }
 state-silenced-end = Silenciada por { $by } hasta que termine
 state-escalated-as = Escalada: volvió como { $severity }
 state-continued-as = Continuó: volvió como { $severity }
 
 ## Time windows
-period-last-days = { $days ->
-    [one] 24 horas
-   *[other] { $days } días
-}
 range-24h = 24 horas
 range-7d = 7 días
 range-30d = 30 días

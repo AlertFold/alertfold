@@ -12,8 +12,8 @@ import { modulesOf } from '@/lib/modules'
 import { ago, exact } from '@/lib/time'
 import type { Overview, SourceKind } from '@/lib/types'
 
-const KINDS: Record<SourceKind, string> = {
-  events: 'Alertfold’s own format',
+/** The names of tools, which are the same in every language. */
+const KINDS: Record<Exclude<SourceKind, 'events' | 'jobs'>, string> = {
   alertmanager: 'Alertmanager',
   gatus: 'Gatus',
   diun: 'Diun',
@@ -24,7 +24,6 @@ const KINDS: Record<SourceKind, string> = {
   beszel: 'Beszel',
   healthchecks: 'Healthchecks',
   uptimekuma: 'Uptime Kuma',
-  jobs: 'Jobs that report',
   github: 'GitHub',
 }
 

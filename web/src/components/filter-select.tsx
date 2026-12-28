@@ -93,7 +93,7 @@ export function FilterSelect(props: {
         <button
           type="button"
           onClick={() => onChange(undefined)}
-          aria-label={t('alerts-filter-remove', { label })}
+          aria-label={t('alerts-filter-remove', { label: selected?.label ?? value })}
           title={t('alerts-filter-remove-title')}
           className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-r-sm border-l border-current/25 px-1.5 opacity-80 hover:opacity-100 focus-visible:z-10"
         >

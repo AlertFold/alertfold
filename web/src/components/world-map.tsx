@@ -4,9 +4,9 @@ import { cn } from 'cn'
 import { useState } from 'react'
 import { healthQuery, overviewQuery } from '@/lib/api'
 import { totalOf } from '@/lib/crowdsec'
+import { listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { type Pin, pins } from '@/lib/map'
-import { listed } from '@/lib/text'
 import type { Place, Share } from '@/lib/types'
 import world from '@/lib/world.json'
 import { Country } from './country'
@@ -147,7 +147,7 @@ function PinName({ pin: { x, y, places } }: { pin: Pin }) {
       className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
       style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
     >
-      <span className="font-medium">{listed(places.map(({ name }) => name), locale)}</span>,{' '}
+      <span className="font-medium">{listFormat(locale, places.map(({ name }) => name))}</span>,{' '}
       {t('map-pin-servers-count', { count })}
     </p>
   )

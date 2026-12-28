@@ -75,10 +75,6 @@ state-escalated-as = Escalated: it came back as { $severity }
 state-continued-as = Continued: it came back as { $severity }
 
 ## Time windows
-period-last-days = { $days ->
-    [one] 24 hours
-   *[other] { $days } days
-}
 range-24h = 24 hours
 range-7d = 7 days
 range-30d = 30 days

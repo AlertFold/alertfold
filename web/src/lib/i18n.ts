@@ -45,8 +45,13 @@ export function browserLanguages(): readonly string[] {
   return navigator.language ? [navigator.language] : []
 }
 
+/** The reader's own variant of a language, such as en-GB: it has its own dates, clock and numbers. */
+export function regionalTag(locale: Locale): string {
+  return browserLanguages().find((tag) => matchLocale(tag) === locale) ?? locale
+}
+
 function buildBundle(locale: Locale, sources: string[]): FluentBundle {
-  const bundle = new FluentBundle(locale, { useIsolating: false })
+  const bundle = new FluentBundle([regionalTag(locale), locale], { useIsolating: false })
   for (const source of sources) {
     const errors = bundle.addResource(new FluentResource(source))
     if (errors.length > 0 && import.meta.env?.DEV) {
@@ -54,6 +59,24 @@ function buildBundle(locale: Locale, sources: string[]): FluentBundle {
     }
   }
   return bundle
+}
+
+function formatMessage(
+  bundle: FluentBundle,
+  code: Locale,
+  id: string,
+  value: NonNullable<NonNullable<ReturnType<FluentBundle['getMessage']>>['value']>,
+  args?: Record<string, FluentVariable>,
+): string {
+  if (!import.meta.env?.DEV) {
+    return bundle.formatPattern(value, args)
+  }
+  const errors: Error[] = []
+  const formatted = bundle.formatPattern(value, args, errors)
+  if (errors.length > 0) {
+    console.warn(`Fluent format errors for "${id}" (${code}):`, errors)
+  }
+  return formatted
 }
 
 /** Build a translator with English fallback for any missing key. */
@@ -68,11 +91,11 @@ export function createTranslator(
   return (id, args) => {
     const message = primary.getMessage(id)
     if (message?.value) {
-      return primary.formatPattern(message.value, args)
+      return formatMessage(primary, locale, id, message.value, args)
     }
     const fallbackMessage = fallback.getMessage(id)
     if (fallbackMessage?.value) {
-      return fallback.formatPattern(fallbackMessage.value, args)
+      return formatMessage(fallback, DEFAULT_LOCALE, id, fallbackMessage.value, args)
     }
     return id
   }
@@ -121,6 +144,16 @@ export function clearLocaleCookie(): void {
   }
 }
 
+function writeLocaleCookie(locale: Locale): void {
+  if (typeof document === 'undefined') return
+  try {
+    // Shared with server-rendered routes (e.g. legacy playground) via cookie.
+    document.cookie = `${LOCALE_COOKIE}=${encodeURIComponent(locale)}; Path=/; Max-Age=31536000; SameSite=Lax`
+  } catch {
+    // Cookie writes may be blocked.
+  }
+}
+
 /** Handle a cross-tab storage event; returns the next locale or undefined to ignore. */
 export function resolveStorageChange(
   event: Pick<StorageEvent, 'key' | 'newValue'> & { storageArea?: Storage | null },
@@ -132,11 +165,15 @@ export function resolveStorageChange(
     return undefined
   }
   if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return undefined
-  if (event.key === null || event.newValue === null || !matchLocale(event.newValue)) {
+  const matched = event.key === null || event.newValue === null ? undefined : matchLocale(event.newValue)
+  if (!matched) {
     clearLocaleCookie()
     return resolveLocale(undefined, languages)
   }
-  return resolveLocale(event.newValue, languages)
+  if (matchLocale(readCookieLocale()) !== matched) {
+    writeLocaleCookie(matched)
+  }
+  return matched
 }
 
 /** Recheck saved preference after async startup; returns a new locale only if another tab changed it. */
@@ -157,14 +194,7 @@ export function saveLocale(locale: Locale): void {
   } catch {
     // Storage may be blocked.
   }
-  if (typeof document !== 'undefined') {
-    try {
-      // Shared with server-rendered routes (e.g. legacy playground) via cookie.
-      document.cookie = `${LOCALE_COOKIE}=${encodeURIComponent(locale)}; Path=/; Max-Age=31536000; SameSite=Lax`
-    } catch {
-      // Cookie writes may be blocked.
-    }
-  }
+  writeLocaleCookie(locale)
 }
 
 const LIST_FORMATTERS = new Map<string, Intl.ListFormat>()
@@ -179,26 +209,29 @@ export function listFormat(
   const key = `${locale}:${type}`
   let formatter = LIST_FORMATTERS.get(key)
   if (!formatter) {
-    formatter = new Intl.ListFormat(locale, { style: 'long', type })
+    // "a, b and c", as in the messages: American English would add a comma before "and".
+    formatter = new Intl.ListFormat(locale === 'en' ? 'en-GB' : locale, { style: 'long', type })
     LIST_FORMATTERS.set(key, formatter)
   }
   return formatter.format(parts)
 }
 
 export function formatNumber(locale: Locale, value: number): string {
-  let formatter = NUMBER_FORMATTERS.get(locale)
+  const tag = regionalTag(locale)
+  let formatter = NUMBER_FORMATTERS.get(tag)
   if (!formatter) {
-    formatter = new Intl.NumberFormat(locale)
-    NUMBER_FORMATTERS.set(locale, formatter)
+    formatter = new Intl.NumberFormat(tag)
+    NUMBER_FORMATTERS.set(tag, formatter)
   }
   return formatter.format(value)
 }
 
 export function formatPercent(locale: Locale, value: number): string {
-  let formatter = PERCENT_FORMATTERS.get(locale)
+  const tag = regionalTag(locale)
+  let formatter = PERCENT_FORMATTERS.get(tag)
   if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, { style: 'percent' })
-    PERCENT_FORMATTERS.set(locale, formatter)
+    formatter = new Intl.NumberFormat(tag, { style: 'percent' })
+    PERCENT_FORMATTERS.set(tag, formatter)
   }
   return formatter.format(value)
 }

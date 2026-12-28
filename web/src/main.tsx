@@ -22,10 +22,16 @@ const client = new QueryClient({
 
 async function start() {
   const saved = readSavedLocale()
-  const { locale, sources } = await loadInitialLocale(initialLocale(saved))
+  const requested = initialLocale(saved)
+  const { locale, sources } = await loadInitialLocale(requested)
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <I18nProvider initial={locale} initialSources={sources} initialSaved={saved ?? null}>
+      <I18nProvider
+        initial={locale}
+        requested={requested}
+        initialSources={sources}
+        initialSaved={saved ?? null}
+      >
         <QueryClientProvider client={client}>
           <TooltipProvider>
             <RouterProvider router={router} />

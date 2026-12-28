@@ -2,7 +2,7 @@ import { cn } from 'cn'
 import { useMemo } from 'react'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { formatNumber } from '@/lib/i18n'
+import { formatNumber, regionalTag } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { type Slot, slotOf } from '@/lib/time'
 
@@ -28,7 +28,7 @@ export function TimeBars<K extends string>(props: {
   since?: number
 }) {
   const { locale, t } = useI18n()
-  const compact = useMemo(() => new Intl.NumberFormat(locale, { notation: 'compact' }), [locale])
+  const compact = useMemo(() => new Intl.NumberFormat(regionalTag(locale), { notation: 'compact' }), [locale])
   const { slots, counts, series } = props
   const total = (index: number) => series.reduce((sum, { key }) => sum + counts[index][key], 0)
   const top = ceiling(Math.max(...slots.map((_, index) => total(index))))
@@ -62,7 +62,7 @@ export function TimeBars<K extends string>(props: {
           {slots.map((slot, index) => (
             <Tooltip key={slot.start}>
               <TooltipTrigger
-                aria-label={`${slot.title}: ${total(index)}`}
+                aria-label={`${slot.title}: ${formatNumber(locale, total(index))}`}
                 className="flex h-full min-w-0 flex-1 flex-col-reverse items-center gap-px rounded-xs hover:bg-muted/60"
               >
                 {some(index).map(({ key, fill }) => (
@@ -123,10 +123,10 @@ export function TimeBars<K extends string>(props: {
                     <TableCell>{slot.title}</TableCell>
                     {series.map(({ key }) => (
                       <TableCell key={key} className="tabular-nums">
-                        {counts[index][key]}
+                        {formatNumber(locale, counts[index][key])}
                       </TableCell>
                     ))}
-                    <TableCell className="tabular-nums">{total(index)}</TableCell>
+                    <TableCell className="tabular-nums">{formatNumber(locale, total(index))}</TableCell>
                   </TableRow>
                 ))
                 .reverse()}

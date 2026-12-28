@@ -7,11 +7,10 @@ import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
-import { failing as notWorking } from '@/lib/health'
-import { isLocale, LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
+import { isFailing } from '@/lib/health'
+import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
-import { listed } from '@/lib/text'
 import { ago, exact } from '@/lib/time'
 import type { Overview, Severity } from '@/lib/types'
 import { Logo } from './logo'
@@ -19,7 +18,7 @@ import { Mark } from './severity'
 
 /** The bar with the areas, and the page that is open. */
 export function Shell() {
-  const { locale, t, setLocale } = useI18n()
+  const { locale, t, setLocale, loadError, clearLoadError } = useI18n()
   const { data, isError, dataUpdatedAt } = useQuery(overviewQuery)
   const { pathname } = useLocation()
   const { open, worst } = summary(data?.tallies ?? [], {})
@@ -65,7 +64,7 @@ export function Shell() {
                 title={title}
                 active={inside(area, to)}
                 notice={
-                  notWorking(engines, t, locale).length > 0
+                  isFailing(engines)
                     ? { severity: 'warning', text: t('nav-module-unhealthy') }
                     : undefined
                 }
@@ -97,6 +96,16 @@ export function Shell() {
           </span>
         </p>
       )}
+      {loadError && (
+        <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
+          <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+            <p className="flex-1">{t('shell-language-error')}</p>
+            <Button size="sm" variant="outline" onClick={clearLoadError}>
+              {t('shell-dismiss')}
+            </Button>
+          </div>
+        </div>
+      )}
       {isError && (
         <div role="alert" className="bg-critical text-white">
           <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
@@ -114,7 +123,7 @@ export function Shell() {
         <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
           <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
             {t('shell-failing-destinations', {
-              destinations: listed(failing.map((destination) => destination.name), locale),
+              destinations: listFormat(locale, failing.map((destination) => destination.name)),
             })}{' '}
             <Link to="/config" className="font-medium underline underline-offset-4">
               {t('shell-see-why')}

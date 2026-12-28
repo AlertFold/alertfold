@@ -8,10 +8,11 @@ import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
+import { listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { modulesOf } from '@/lib/modules'
 import { recap } from '@/lib/spans'
-import { listed, natureCount, needsSomebody } from '@/lib/text'
+import { natureCount, needsSomebody } from '@/lib/text'
 import { duration } from '@/lib/time'
 import type { History, Incident } from '@/lib/types'
 
@@ -151,7 +152,7 @@ function Story({ days, history }: { days: number; history: History }) {
   return (
     <>
       {ended && `${ended} `}
-      {t('dashboard-story-summary', { days, parts: listed(parts, locale) })}
+      {t('dashboard-story-summary', { days, parts: listFormat(locale, parts) })}
     </>
   )
 }
