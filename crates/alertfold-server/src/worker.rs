@@ -243,18 +243,31 @@ impl Worker {
     }
 }
 
+/// How many are open that somebody wants to hear of.
+fn open(group: &PendingGroup) -> u32 {
+    let open = group.members.iter().filter(|member| {
+        member.incident.status == Status::Open && member.incident.silenced.is_none()
+    });
+    open.count() as u32
+}
+
+/// Nothing that the message told is still going on, so what comes now is not one more
+/// of the same.
+fn over(group: &PendingGroup) -> bool {
+    let mut told = group.members.iter().filter(|member| member.told.is_some());
+    told.all(|member| member.incident.status == Status::Resolved)
+}
+
 /// What has to be noticed. The rest can be added to the message that is there.
 fn noticed<'a>(group: &'a PendingGroup, rules: &Rules) -> Vec<&'a Pending> {
     let open = group.members.iter().filter(|member| {
         member.incident.status != Status::Resolved && member.incident.silenced.is_none()
     });
-    if group.refs.is_empty() || group.again > 0 {
+    let grew = rules.grew(group.grown, self::open(group));
+    if group.refs.is_empty() || group.again > 0 || grew {
         return open.collect();
     }
-    // Nothing that the message told is still going on, so what comes now is not one
-    // more of the same.
-    let mut told = group.members.iter().filter(|member| member.told.is_some());
-    let over = told.all(|member| member.incident.status == Status::Resolved);
+    let over = over(group);
     open.filter(|member| {
         let incident = &member.incident;
         let told = member.told.map(|(_, severity)| severity);
@@ -320,6 +333,11 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
     let plan = plan_group(&group, rules, can_edit);
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
+    if !noticed.is_empty() {
+        // The most there were, or some that come and go would be told each time.
+        let before = if over(&group) { 0 } else { group.grown };
+        group.grown = before.max(open(&group));
+    }
     for member in &mut group.members {
         let incident = &member.incident;
         let resolved = incident.status == Status::Resolved;
@@ -1753,5 +1771,113 @@ mod tests {
             story.work().await,
             ["send open critical", "edit m1 escalated warning"]
         );
+    }
+
+    /// These open, a few in each minute.
+    async fn grow(story: &Story, minute: i64, keys: std::ops::Range<usize>) -> Vec<String> {
+        let events = keys.map(|key| other(&format!("k{key}"), Severity::Warning));
+        story.at(minute, events.collect()).await
+    }
+
+    #[tokio::test]
+    async fn a_group_that_grows_makes_a_sound_again() {
+        let story = Story::new(true, "");
+        let mut heard = Vec::new();
+        for key in 0..45 {
+            if sounds(&grow(&story, key as i64 / 5, key..key + 1).await) > 0 {
+                heard.push(key + 1);
+            }
+        }
+        assert_eq!(heard, [1, 5, 15, 40]);
+    }
+
+    #[tokio::test]
+    async fn if_many_come_at_once_it_makes_one_sound() {
+        let story = Story::new(true, "");
+        grow(&story, 0, 0..1).await;
+        assert_eq!(
+            grow(&story, 1, 1..20).await,
+            ["send 20 open, news warning", "delete m1"]
+        );
+        assert_eq!(sounds(&grow(&story, 2, 20..39).await), 0);
+        // And if the first message has them, it already told it.
+        let story = Story::new(true, "");
+        grow(&story, 0, 0..6).await;
+        assert_eq!(sounds(&grow(&story, 1, 6..14).await), 0);
+    }
+
+    #[tokio::test]
+    async fn some_that_come_and_go_do_not_make_it_grow_each_time() {
+        let story = Story::new(true, "");
+        assert_eq!(sounds(&grow(&story, 0, 0..5).await), 1);
+        for minute in 1..10 {
+            let key = minute as usize + 4;
+            let ended = vec![Event::resolved(format!("k{}", key - 1))];
+            assert_eq!(sounds(&story.at(minute, ended).await), 0);
+            assert_eq!(sounds(&grow(&story, minute, key..key + 1).await), 0);
+        }
+        // Once it is over, it is another problem.
+        let ended = ["k0", "k1", "k2", "k3", "k13"].map(Event::resolved);
+        story.at(10, ended.into()).await;
+        assert_eq!(sounds(&grow(&story, 11, 20..21).await), 1);
+        assert_eq!(sounds(&grow(&story, 11, 21..24).await), 0);
+        assert_eq!(sounds(&grow(&story, 11, 24..25).await), 1);
+    }
+
+    #[tokio::test]
+    async fn what_was_told_when_there_were_fewer_does_not_make_it_grow_again() {
+        let story = Story::new(true, "");
+        assert_eq!(sounds(&grow(&story, 0, 0..5).await), 1);
+        let ended = ["k1", "k2", "k3", "k4"].map(Event::resolved);
+        story.at(1, ended.into()).await;
+        let urgent = vec![other("db", Severity::Critical)];
+        assert_eq!(sounds(&story.at(2, urgent).await), 1);
+        assert_eq!(sounds(&grow(&story, 3, 5..9).await), 0);
+    }
+
+    #[tokio::test]
+    async fn when_it_grows_can_be_chosen() {
+        for (more, expected) in [
+            ("grow_at = [3]", 1),
+            ("grow_at = []", 0),
+            ("grow_at = []\ntell_from = \"warning\"", 1),
+            ("tell_from = \"never\"", 1),
+        ] {
+            let story = Story::new(true, more);
+            grow(&story, 0, 0..1).await;
+            assert_eq!(sounds(&grow(&story, 1, 1..6).await), expected, "{more}");
+        }
+    }
+
+    #[tokio::test]
+    async fn silenced_ones_do_not_make_it_grow() {
+        let story = Story::new(true, "");
+        grow(&story, 0, 0..1).await;
+        story.act(crate::store::Action::Silence(None)).await;
+        story.work().await;
+        // The first of these is the first that somebody wants to hear of.
+        grow(&story, 1, 1..2).await;
+        assert_eq!(sounds(&grow(&story, 1, 2..5).await), 0);
+        assert_eq!(sounds(&grow(&story, 1, 5..6).await), 1);
+    }
+
+    #[tokio::test]
+    async fn it_grows_once_even_if_the_message_fails() {
+        let story = Story::new(true, "");
+        grow(&story, 0, 0..1).await;
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        assert!(grow(&story, 1, 1..5).await.is_empty());
+        assert_eq!(sounds(&story.at(2, vec![]).await), 1);
+        assert_eq!(sounds(&grow(&story, 3, 5..6).await), 0);
+    }
+
+    #[tokio::test]
+    async fn without_editing_a_group_that_grows_is_news() {
+        let story = Story::new(false, "");
+        grow(&story, 0, 0..1).await;
+        assert_eq!(grow(&story, 1, 1..4).await, ["send 4 open, news info"]);
+        assert_eq!(grow(&story, 1, 4..5).await, ["send 5 open, news warning"]);
+        assert_eq!(grow(&story, 1, 5..6).await, ["send 6 open, news info"]);
     }
 }

@@ -59,6 +59,13 @@ const MIGRATIONS: &[&str] = &[
                AND n.status <> 'notice' AND o.destination = d.destination
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
+    // 7: groups that grow.
+    "-- How many were open, at most, when it was last told with a sound.
+     ALTER TABLE shared_messages ADD COLUMN grown INTEGER NOT NULL DEFAULT 0;
+     -- Nobody is told now of what they already saw grow.
+     UPDATE shared_messages SET grown = (
+         SELECT count(*) FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+         WHERE d.shared_id = shared_messages.id AND d.status = 'open' AND i.status = 'open');",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

@@ -804,8 +804,8 @@ async fn a_storm_is_one_message() {
         .iter()
         .filter(|(call, _)| call == "sendMessage")
         .count();
-    // The first, the one that does not share, and the urgent one.
-    assert_eq!(sent, 3, "{said:?}");
+    // The first, the one that does not share, when there are 20, and the urgent one.
+    assert_eq!(sent, 4, "{said:?}");
     assert_eq!(said.last().unwrap().0, "deleteMessage");
     let last = &said[said.len() - 2].1;
     assert_eq!(last, "🔴 <b>Outages: 21 open</b>");

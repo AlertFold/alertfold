@@ -27,6 +27,7 @@ pub struct GroupingConfig {
     pub alone_from: Option<From>,
     pub list: Option<u32>,
     pub quiet_after: Option<u32>,
+    pub grow_at: Option<Vec<u32>>,
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
@@ -69,6 +70,8 @@ pub struct Rules {
     pub list: u32,
     /// One that comes back more times in a row than this makes no sound. Never with 0.
     pub quiet_after: u32,
+    /// With this many open, the message is told again to everybody.
+    pub grow_at: Vec<u32>,
 }
 
 /// By nature. The ones that are not here have a message for each alert.
@@ -125,6 +128,7 @@ impl Rules {
             alone_from: From(None),
             list: 15,
             quiet_after: 3,
+            grow_at: vec![5, 15, 40],
         }
     }
 
@@ -141,12 +145,19 @@ impl Rules {
             alone_from: config.alone_from.unwrap_or(self.alone_from),
             list: config.list.unwrap_or(self.list),
             quiet_after: config.quiet_after.unwrap_or(self.quiet_after),
+            grow_at: config.grow_at.unwrap_or(self.grow_at),
         }
     }
 
     /// Whether it came back so many times that the next ones make no sound.
     pub fn unstable(&self, episode: i64) -> bool {
         self.quiet_after > 0 && episode >= i64::from(self.quiet_after)
+    }
+
+    /// Whether so many more are open that it has to be told again.
+    pub fn grew(&self, before: u32, now: u32) -> bool {
+        let mut steps = self.grow_at.iter();
+        steps.any(|&step| before < step && step <= now)
     }
 
     /// What an alert has of what they need in common.
@@ -199,6 +210,13 @@ impl GroupingConfig {
                     return Err(format!("`{name}` goes from {least} to {most}"));
                 }
             }
+            let steps = config.grow_at.iter().flatten();
+            if steps
+                .into_iter()
+                .any(|step| !(2..=MAX_ALERTS).contains(step))
+            {
+                return Err(format!("each of `grow_at` goes from 2 to {MAX_ALERTS}"));
+            }
             if config.quiet_after == Some(1) {
                 return Err("`quiet_after` is 0, for never, or at least 2".to_owned());
             }
@@ -232,6 +250,23 @@ mod tests {
     }
 
     #[test]
+    fn it_grows_when_it_passes_a_step() {
+        let rules = &config("grow_at = [15, 5]").rules(true)[&Nature::Task];
+        for (before, now, grew) in [
+            (1, 4, false),
+            (4, 5, true),
+            (5, 14, false),
+            (5, 5, false),
+            (1, 30, true),
+            (15, 5, false),
+            (15, 100, false),
+        ] {
+            assert_eq!(rules.grew(before, now), grew, "{before} {now}");
+        }
+        assert!(!config("grow_at = []").rules(true)[&Nature::Task].grew(1, 100));
+    }
+
+    #[test]
     fn can_be_only_for_some_natures() {
         let rules = config("enabled = false\nnatures.update.enabled = true").rules(true);
         assert_eq!(rules.keys().collect::<Vec<_>>(), [&Nature::Update]);
@@ -243,6 +278,7 @@ mod tests {
             ("list = 0", "`list` goes from 1"),
             ("natures.task.max_alerts = 1", "`max_alerts` goes from 2"),
             ("quiet_after = 1", "at least 2"),
+            ("grow_at = [5, 1]", "`grow_at` goes from 2"),
             ("natures.task.natures.task.list = 2", "other natures"),
         ] {
             let error = config(text).validate().unwrap_err();
