@@ -1,0 +1,1 @@
+{"status":"firing","key":"db-down","nature":"outage","severity":"critical","title":"Database unreachable","summary":"Connection refused on port 5432","service":"postgres","labels":{"env":"prod","team":"platform"},"links":[{"title":"Runbook","url":"https://example.com/runbook"}]}
