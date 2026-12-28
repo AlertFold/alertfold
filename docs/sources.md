@@ -419,7 +419,7 @@ web interface, use a route with `min_severity = "warning"`.
 
 ### CrowdSec dashboard
 
-The [Attacks](web-interface.md#attacks) page of the web interface shows the source addresses,
+The Attacks page of the web interface shows the source addresses,
 countries, targets and scenarios of each attack. Bans are listed there instead of in the main
 alert list.
 
@@ -501,7 +501,7 @@ action = %(action_)s
 ```
 
 Each ban is sent as a notice with severity `info`. You aren't notified when it expires. Bans
-are listed in the [Attacks](web-interface.md#attacks) page of the web interface, next to those
+are listed in the Attacks page of the web interface, next to those
 of CrowdSec, instead of in the main alert list.
 
 Only `jail`, `ip` and `time` are required. Use `host` to tell servers apart when several
