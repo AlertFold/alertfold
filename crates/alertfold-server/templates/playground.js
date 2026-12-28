@@ -41,7 +41,7 @@ if (form) {
       // Without those that are still being written.
       read: (lines) =>
         lines
-          .map((line) => /^(server|site|image|repository|address|advisory)\s+(.+)$/.exec(line))
+          .map((line) => /^(server|site|image|repository|address|advisory)\s+(\S.*)$/.exec(line))
           .filter(Boolean)
           .map(([, kind, value]) => ({ kind, value })),
     },
