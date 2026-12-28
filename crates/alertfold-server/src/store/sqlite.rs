@@ -253,14 +253,28 @@ impl Store for Sqlite {
                     |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
                 )
                 .optional()?;
-            match next {
-                None => Ok(None),
-                Some((mut one, None)) => {
-                    one.since = since(t, &one.incident)?;
-                    Ok(Some(Next::One(Box::new(one))))
+            let mut next = match next {
+                None => return Ok(None),
+                Some((one, None)) => Next::One(Box::new(one)),
+                Some((_, Some(id))) => Next::Group(group(t, id, now)?),
+            };
+            let members = match &mut next {
+                Next::One(one) => std::slice::from_mut(&mut **one),
+                Next::Group(group) => &mut group.members,
+            };
+            // Only for those that may have a reminder, as it reads all their changes.
+            for member in members {
+                let incident = &member.incident;
+                let rules = grouping.get(&incident.nature);
+                if incident.status == Status::Open
+                    && incident.acknowledged_by.is_none()
+                    && incident.silenced.is_none()
+                    && rules.is_some_and(|rules| rules.reminds(incident.severity))
+                {
+                    member.since = since(t, incident)?;
                 }
-                Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id, now)?))),
             }
+            Ok(Some(next))
         })
         .await
     }
@@ -1325,11 +1339,10 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
 /// Since when it is as severe as now, or more, and nobody was on it and left it.
 fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
     let mut since = incident.first_seen;
-    if incident.status != Status::Open {
-        return Ok(since);
-    }
     let mut changes = t.prepare_cached(
-        "SELECT at, kind, severity FROM changes WHERE incident_id = ?1 ORDER BY id DESC",
+        // It is as severe as before when it repeats, and that may be most of them.
+        "SELECT at, kind, severity FROM changes
+         WHERE incident_id = ?1 AND kind <> 'repeated' ORDER BY id DESC",
     )?;
     let mut changes = changes.query(params![incident.id])?;
     while let Some(change) = changes.next()? {
@@ -1345,7 +1358,7 @@ fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
 }
 
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
-    let mut members = t
+    let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
@@ -1356,10 +1369,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
                       i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id",
         )?
         .query_map(params![id, now.as_millisecond()], pending)?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    for member in &mut members {
-        member.since = since(t, &member.incident)?;
-    }
+        .collect::<std::result::Result<_, _>>()?;
     Ok(t.query_row(
         "SELECT * FROM shared_messages WHERE id = ?1",
         params![id],

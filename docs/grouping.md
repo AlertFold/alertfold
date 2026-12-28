@@ -118,7 +118,8 @@ acknowledged it, Alertfold sends its message again to notify you. After that it 
 > ⏰ Still open after 4h 0m
 
 - The time counts from when the alert became critical, or whatever severity it has now.
-- A group sends one reminder for all its alerts, when the oldest one needs it.
+- A group sends one reminder for all its alerts, when the oldest one that still needs
+  reminders is due. The message names first the alerts that it is about.
 - Acknowledge the alert to stop its reminders. If you release it, the time counts again from
   that moment, or it joins the next reminder of its group if there is one.
 - While it is silenced there are none, and it doesn't change those of other alerts. One that
@@ -127,8 +128,8 @@ acknowledged it, Alertfold sends its message again to notify you. After that it 
   minutes later, unless you remove a silence.
 
 Use `remind_after` to change when they are sent, and `remind_from` to change for which
-alerts. Alerts that `alone_from` sends in a message of their own have reminders too, and
-their earlier messages stay in the chat. Destinations without grouping have none.
+alerts. Alerts that `alone_from` sends in a message of their own have reminders too.
+Destinations without grouping have none.
 
 ## Group templates
 
