@@ -20,7 +20,7 @@ body {
   font: 15px/1.5 "Special Gothic Variable", system-ui, sans-serif;
 }
 
-/* The bar and the pages of the area, as the other pages have them. */
+/* The bar, which is at the side if there is room, and the pages of the area, as the other pages have them. */
 .areas { background: var(--bar); color: #ffffff; }
 .areas > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2rem; max-width: 90rem; margin: 0 auto; padding: 0 1rem; }
 .areas a { color: inherit; text-decoration: none; }
@@ -31,6 +31,7 @@ body {
 .areas nav a { flex: none; padding: .25rem .625rem .625rem; border-bottom: 3px solid transparent; color: #b4c0ff; }
 .areas nav a:hover { color: #ffffff; }
 .areas nav a[aria-current] { border-color: currentColor; color: #ffffff; font-weight: 600; }
+.areas nav svg { display: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .areas .theme { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; margin: 0 -.5rem 0 auto; padding: 0; border: 0; background: none; color: #b4c0ff; }
 .areas .theme:hover { color: #fff; }
 .areas .theme:focus-visible { outline-color: currentColor; }
@@ -46,11 +47,20 @@ h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; c
 .pages a[aria-current] { border-color: var(--text); color: var(--text); font-weight: 600; }
 .pages a:focus-visible { outline-offset: -2px; }
 @media (min-width: 64rem) {
-  .areas { position: sticky; top: 0; z-index: 30; }
-  .areas > div { flex-wrap: nowrap; height: 3.5rem; }
-  .areas nav { order: 0; width: auto; }
-  .areas nav a { display: flex; align-items: center; height: 3.5rem; padding-block: 3px 0; }
-  .areas > div, .demo span, main { padding-inline: 2rem; }
+  body { display: grid; grid-template-columns: 5rem minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .areas { position: sticky; top: 0; z-index: 30; grid-row: 1 / span 2; align-self: start; height: 100dvh; overflow-y: auto; }
+  .areas > div { flex-flow: column; min-height: 100%; padding: 0 0 .75rem; }
+  /* Only the mark: the name does not fit. */
+  .name { flex: none; width: 2.154rem; margin: 1rem; padding: 0; overflow: hidden; }
+  .name svg { width: 9.692rem; height: 1.75rem; }
+  .areas nav { order: 0; flex-direction: column; width: 100%; margin: 0; overflow: visible; }
+  .areas nav a { display: flex; flex-direction: column; align-items: center; gap: .25rem; padding: .625rem 3px .625rem 0; border-bottom: 0; border-left: 3px solid transparent; font-size: .75rem; line-height: 1rem; }
+  .areas nav a[aria-current] { background: #ffffff1f; }
+  .areas nav svg { display: block; width: 1.25rem; height: 1.25rem; }
+  .areas .theme { margin: auto 0 0; }
+  .demo, main { grid-column: 2; }
+  main { width: 100%; }
+  .demo span, main { padding-inline: 2rem; }
 }
 
 a:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }

@@ -1,22 +1,32 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { Check, Languages, Moon, Sun } from 'lucide-react'
+import {
+  Activity,
+  Bell,
+  ChartColumn,
+  Check,
+  Languages,
+  type LucideIcon,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
 import { isFailing } from '@/lib/health'
-import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
+import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
-import { ago, exact } from '@/lib/time'
-import type { Overview, Severity } from '@/lib/types'
-import { Logo } from './logo'
+import { exact } from '@/lib/time'
+import type { Severity } from '@/lib/types'
+import { Logo, LogoMark } from './logo'
 import { Mark } from './severity'
 
-/** The bar with the areas, and the page that is open. */
+/** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
   const { locale, t, setLocale, loadError, clearLoadError } = useI18n()
   const { data, isError, dataUpdatedAt } = useQuery(overviewQuery)
@@ -35,32 +45,35 @@ export function Shell() {
   }, [open])
 
   return (
-    <>
-      <header className="on-bar bg-bar text-bar-foreground lg:sticky lg:top-0 lg:z-30">
-        <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-x-4 px-4 lg:h-14 lg:gap-x-8 lg:flex-nowrap lg:px-8">
+    <div className="lg:grid lg:grid-cols-[5rem_minmax(0,1fr)]">
+      <header className="on-bar bg-bar text-bar-foreground lg:sticky lg:top-0 lg:z-30 lg:h-dvh lg:self-start lg:overflow-y-auto">
+        <div className="flex flex-wrap items-center gap-x-4 px-4 lg:min-h-full lg:flex-col lg:flex-nowrap lg:px-0 lg:pb-3">
           <Link
             to="/"
             aria-label="Alertfold"
-            className="py-3 focus-visible:outline-current"
+            className="py-3 focus-visible:-outline-offset-3 focus-visible:outline-current lg:p-4"
           >
-            <Logo className="h-6 w-auto" />
+            <Logo className="h-6 w-auto lg:hidden" />
+            <LogoMark className="h-7 w-auto max-lg:hidden" />
           </Link>
           <nav
             aria-label={t('nav-areas')}
-            className="order-last -mx-2 flex w-[calc(100%+1rem)] overflow-x-auto lg:order-none lg:w-auto"
+            className="order-last -mx-2 flex w-[calc(100%+1rem)] overflow-x-auto lg:order-none lg:mx-0 lg:w-full lg:flex-col lg:overflow-visible"
           >
-            <Item to="/" title={t('nav-now')} active={pathname === '/'} />
+            <Item to="/" icon={Activity} title={t('nav-now')} active={pathname === '/'} />
             <Item
               to="/alerts"
+              icon={Bell}
               title={t('nav-alerts')}
               active={inside(area, '/alerts')}
               notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
             />
-            <Item to="/trends" title={t('nav-trends')} active={pathname === '/trends'} />
-            {modules.map(({ kind, title, to }) => (
+            <Item to="/trends" icon={ChartColumn} title={t('nav-trends')} active={pathname === '/trends'} />
+            {modules.map(({ kind, title, icon, to }) => (
               <Item
                 key={kind}
                 to={to}
+                icon={icon}
                 title={title}
                 active={inside(area, to)}
                 notice={
@@ -70,10 +83,14 @@ export function Shell() {
                 }
               />
             ))}
-            <Item to="/config" title={t('nav-setup')} active={inside(pathname, '/config')} />
+            <Item
+              to="/config"
+              icon={SlidersHorizontal}
+              title={t('nav-setup')}
+              active={inside(pathname, '/config')}
+            />
           </nav>
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-            {data && !isError && <Hearing overview={data} t={t} />}
+          <div className="flex flex-1 items-center justify-end gap-1 lg:flex-col lg:pt-4">
             <LanguageMenu locale={locale} label={t('shell-language')} onChange={setLocale} />
             {/* `theme.js` of the server does it, there and in the playground. */}
             <button
@@ -81,7 +98,7 @@ export function Shell() {
               data-switch-theme
               aria-label={t('shell-theme-toggle')}
               title={t('shell-theme-toggle')}
-              className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+              className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted lg:mr-0 hover:text-bar-foreground focus-visible:outline-current"
             >
               <Moon className="size-4.5 dark:hidden" aria-hidden />
               <Sun className="hidden size-4.5 dark:block" aria-hidden />
@@ -89,50 +106,52 @@ export function Shell() {
           </div>
         </div>
       </header>
-      {data?.demo && (
-        <p className="border-b bg-card">
-          <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-            {t('shell-demo-banner')}
-          </span>
-        </p>
-      )}
-      {loadError && (
-        <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
-          <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
-            <p className="flex-1">{t('shell-language-error')}</p>
-            <Button size="sm" variant="outline" onClick={clearLoadError}>
-              {t('shell-dismiss')}
-            </Button>
+      <div className="min-w-0">
+        {data?.demo && (
+          <p className="border-b bg-card">
+            <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
+              {t('shell-demo-banner')}
+            </span>
+          </p>
+        )}
+        {loadError && (
+          <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
+            <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+              <p className="flex-1">{t('shell-language-error')}</p>
+              <Button size="sm" variant="outline" onClick={clearLoadError}>
+                {t('shell-dismiss')}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
-      {isError && (
-        <div role="alert" className="bg-critical text-white">
-          <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
-            <p className="flex-1">
-              {t('shell-offline-banner')}
-              {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
-            </p>
-            <Button size="sm" onClick={() => location.reload()}>
-              {t('shell-reload')}
-            </Button>
+        )}
+        {isError && (
+          <div role="alert" className="bg-critical text-white">
+            <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+              <p className="flex-1">
+                {t('shell-offline-banner')}
+                {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
+              </p>
+              <Button size="sm" onClick={() => location.reload()}>
+                {t('shell-reload')}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
-      {failing.length > 0 && (
-        <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
-          <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-            {t('shell-failing-destinations', {
-              destinations: listFormat(locale, failing.map((destination) => destination.name)),
-            })}{' '}
-            <Link to="/config" className="font-medium underline underline-offset-4">
-              {t('shell-see-why')}
-            </Link>
-          </span>
-        </p>
-      )}
-      <Outlet />
-    </>
+        )}
+        {failing.length > 0 && (
+          <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
+            <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
+              {t('shell-failing-destinations', {
+                destinations: listFormat(locale, failing.map((destination) => destination.name)),
+              })}{' '}
+              <Link to="/config" className="font-medium underline underline-offset-4">
+                {t('shell-see-why')}
+              </Link>
+            </span>
+          </p>
+        )}
+        <Outlet />
+      </div>
+    </div>
   )
 }
 
@@ -161,7 +180,9 @@ function LanguageMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-36 rounded-sm bg-foreground p-1 text-background"
+          collisionPadding={6}
+          // The bar can be behind it, with the same color.
+          className="z-50 min-w-36 rounded-sm border border-background/40 bg-foreground p-1 text-background"
         >
           <DropdownMenu.RadioGroup
             value={locale}
@@ -192,49 +213,41 @@ function LanguageMenu({
 const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
-/** That nothing is wrong and that nobody says anything look the same, so this tells them apart. */
-function Hearing({ overview, t }: { overview: Overview; t: Translate }) {
-  const last = overview.sources
-    .filter(({ kind, last_event_at }) => kind && last_event_at)
-    .toSorted((a, b) => Date.parse(b.last_event_at!) - Date.parse(a.last_event_at!))[0]
-  return (
-    <Link
-      to="/config/sources"
-      title={t('shell-hearing-title')}
-      className="narrow mr-1 min-w-0 truncate py-3 text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
-    >
-      {last
-        ? t('shell-heard-from', { source: last.name, ago: ago(last.last_event_at!, undefined, t) })
-        : t('shell-heard-none')}
-    </Link>
-  )
-}
-
 function Item(props: {
   to: '/' | '/alerts' | '/trends' | '/crowdsec' | '/config'
+  icon: LucideIcon
   title: string
   active: boolean
   /** What needs somebody. */
   notice?: { severity: Severity; count?: number; text: string }
 }) {
-  const { active, notice } = props
+  const { active, icon: Icon, notice } = props
+  const many = (notice?.count ?? 0) > 99
   return (
     <Link
       to={props.to}
       aria-current={active ? 'page' : undefined}
       activeProps={{ 'aria-current': active ? 'page' : undefined }}
       className={cn(
-        'flex shrink-0 items-center gap-1.5 border-b-3 px-2 pt-1 sm:px-2.5 pb-2.5 lg:h-14 lg:pt-[3px] lg:pb-0 focus-visible:-outline-offset-3 focus-visible:outline-current',
+        'relative flex shrink-0 items-center gap-1.5 border-b-3 px-2 pt-1 pb-2.5 sm:px-2.5 lg:flex-col lg:gap-1 lg:border-b-0 lg:border-l-3 lg:py-2.5 lg:pr-[3px] lg:pl-0 lg:text-xs focus-visible:-outline-offset-3 focus-visible:outline-current',
         active
-          ? 'border-bar-foreground font-semibold'
+          ? 'border-bar-foreground font-semibold lg:bg-bar-foreground/12'
           : 'border-transparent text-bar-muted hover:text-bar-foreground',
       )}
     >
+      <Icon className="size-5 max-lg:hidden" aria-hidden />
       {props.title}
       {notice && (
-        <span title={notice.text} className="flex items-center gap-1 text-sm tabular-nums">
+        <span
+          title={notice.text}
+          className={cn(
+            'flex items-center gap-1 text-sm tabular-nums lg:absolute lg:top-1.5 lg:gap-0.5 lg:text-xs',
+            // It does not fit next to the icon.
+            many ? 'lg:right-0.5' : 'lg:left-[calc(50%+0.75rem)]',
+          )}
+        >
           <Mark severity={notice.severity} />
-          <span aria-hidden>{notice.count}</span>
+          <span aria-hidden>{many ? '99+' : notice.count}</span>
           <span className="sr-only">, {notice.text}</span>
         </span>
       )}
