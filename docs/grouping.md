@@ -35,17 +35,20 @@ preset = "quiet"
   back. It also reminds you of open warnings, and sooner.
 - `"balanced"` is the default.
 - `"quiet"` holds alerts that aren't critical for a minute, so that others can join them, and
-  keeps groups open for longer. It notifies you less often when an alert keeps coming back,
+  doesn't tell you about those that [end before that](#brief-alerts). It keeps groups open for
+  longer. It notifies you less often when an alert keeps coming back,
   when a group grows and when a critical alert stays open.
 
-With all of them, a critical alert is sent immediately, and you are notified when an alert
-gets worse, keeps coming back or spreads.
+With all of them, a critical alert that is still open is sent immediately, and you are
+notified when an alert gets worse, keeps coming back or spreads. A critical alert that ended
+before it could be sent waits like the others, but you are always told about it.
 
 | Option | `"loud"` | `"balanced"` | `"quiet"` |
 |---|---|---|---|
 | `window_seconds` | `120` | `120` | `600` |
 | `max_minutes` | `15` | `15` | `60` |
 | `wait_seconds` | `0` | `0` | `60` |
+| `skip_brief` | `false` | `false` | `true` |
 | `update_seconds` | `10` or `60` | `10` or `60` | `30` or `300` |
 | `tell_from` | `"warning"` | `"critical"` | `"critical"` |
 | `quiet_after` | `0` | `3` | `2` |
@@ -78,6 +81,7 @@ preset = "loud"          # still grouped by server
 | `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
 | `max_alerts` | `50` | Maximum number of alerts in a group |
 | `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Open alerts at or above `tell_from` are sent immediately |
+| `skip_brief` | `false` | Don't send alerts that end before `wait_seconds` is over. It has no effect if `wait_seconds` is `0`. See [Brief alerts](#brief-alerts) |
 | `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email, for Gotify and for ntfy with `updates = false`. Button presses are applied immediately |
 | `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
@@ -142,6 +146,28 @@ alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own 
   them becomes more severe and is now at or above it, Alertfold tries again at once. If
   that fails too, later alerts wait for the next retry.
 - Webhook destinations don't support grouping and receive each alert separately.
+
+## Brief alerts
+
+Some alerts are over in seconds, such as a check that fails once. With `skip_brief`, an alert
+that ends before `wait_seconds` is over isn't sent. You can still see it in the web interface.
+
+```toml
+[destinations.grouping]
+wait_seconds = 60
+skip_brief = true
+```
+
+You are always told about:
+
+- critical alerts, and those at or above `tell_from`
+- an alert that opens again within 30 minutes, however brief it is each time
+- many brief alerts in the same group: as many as the lowest number of `grow_at`, because
+  something is happening. If `grow_at` is `[]`, there is no such limit
+
+If another alert of the group is still open, or lasted longer, the message is sent and lists
+the brief ones too. Alerts that `alone_from` sends in a message of their own aren't held, so
+they are always sent.
 
 ## Alerts that keep coming back
 

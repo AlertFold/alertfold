@@ -375,6 +375,29 @@ fn news(group: &PendingGroup, rules: &Rules) -> Option<Severity> {
     noticed.iter().map(|member| member.incident.severity).max()
 }
 
+/// Whether all that it would tell was over before it was time to. Not if there are so many
+/// that something happens, which is told as when a group grows.
+fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
+    let brief = |member: &Pending| {
+        let incident = &member.incident;
+        let lasted = |end: Timestamp| end.duration_since(incident.first_seen);
+        let wait = SignedDuration::from_secs(rules.wait_seconds.into());
+        incident.resolved_at.is_some_and(|end| lasted(end) < wait)
+            && incident.status == Status::Resolved
+            && incident.severity < Severity::Critical
+            && !rules.tell_from.includes(incident.severity)
+            // One that comes back is a problem, however brief it is.
+            && incident.episode == 1
+            // It may come back once it was left out, and then its end is told again.
+            && member.told.is_none_or(|(status, _)| status == Status::Resolved)
+    };
+    let few = rules.grow_at.iter().min();
+    rules.skip_brief
+        && group.refs.is_empty()
+        && few.is_none_or(|&few| group.members.len() < few as usize)
+        && group.members.iter().all(brief)
+}
+
 fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
@@ -390,6 +413,8 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     };
     if news(group, rules).is_some() {
         Plan::Send
+    } else if skipped(group, rules) {
+        Plan::Nothing
     } else if can_edit {
         // If not, what was left for later no longer has to be told.
         let edit = group.members.iter().any(Pending::changed);
@@ -1376,6 +1401,93 @@ mod tests {
             let worse = vec![other("a", Severity::Critical)];
             let log = story.at(0, worse).await;
             assert_eq!(log, ["send 2 open, news critical"]);
+        }
+    }
+
+    /// What is sent of what happens in these seconds, when the worker looks each ten.
+    async fn seconds(can_edit: bool, rules: &str, events: &[(i64, Event)]) -> Vec<String> {
+        let story = Story::new(can_edit, rules);
+        let mut sent = Vec::new();
+        for second in (0..=300).step_by(10) {
+            story.wait_until(second);
+            let now = events.iter().filter(|(at, _)| *at == second);
+            let now = now.map(|(_, event)| Routed {
+                hosts: Default::default(),
+                event: event.clone(),
+                destinations: vec!["ops".into()],
+            });
+            let store = &story.worker.store;
+            store
+                .ingest("test", now.collect(), story.now())
+                .await
+                .unwrap();
+            let log = story.work().await.into_iter();
+            sent.extend(log.map(|line| format!("{second}: {line}")));
+        }
+        assert_eq!(story.worker.store.health("ops").await.unwrap().waiting, 0);
+        sent
+    }
+
+    #[tokio::test]
+    async fn what_is_over_before_it_is_told_is_not_told() {
+        use Severity::{Critical, Warning};
+        let opens = |second, key: &str| (second, other(key, Warning));
+        let ends = |second, key: &str| (second, Event::resolved(key));
+        let blip = |second, key: &str| [opens(second, key), ends(second + 30, key)];
+        let wave: Vec<_> = (0..10).flat_map(|n| blip(0, &format!("w{n}"))).collect();
+        for can_edit in [true, false] {
+            for (name, events, expected) in [
+                ("one", blip(0, "a").to_vec(), vec![]),
+                ("some", [blip(0, "a"), blip(10, "b")].concat(), vec![]),
+                // The next one waits as any other, and its message is only its own.
+                (
+                    "and then another",
+                    [&blip(0, "a")[..], &[opens(100, "b")]].concat(),
+                    vec!["160: send open warning"],
+                ),
+                (
+                    "and then another that is brief too",
+                    [blip(0, "a"), blip(100, "b")].concat(),
+                    vec![],
+                ),
+                (
+                    "with one that goes on",
+                    [&blip(0, "a")[..], &[opens(10, "b")]].concat(),
+                    vec!["60: send 1 open, 1 resolved, news warning"],
+                ),
+                // It is what matters, or may be.
+                (
+                    "critical",
+                    vec![(0, other("a", Critical)), ends(0, "a")],
+                    vec!["60: send resolved critical"],
+                ),
+                (
+                    "it comes back",
+                    [blip(0, "a"), blip(100, "a")].concat(),
+                    vec!["160: send resolved warning"],
+                ),
+                (
+                    "many at once",
+                    wave.clone(),
+                    vec!["60: send all 10 resolved, news info"],
+                ),
+                (
+                    "not so brief",
+                    vec![opens(0, "a"), ends(70, "a")],
+                    if can_edit {
+                        vec!["60: send open warning", "90: edit m1 resolved warning"]
+                    } else {
+                        vec!["60: send open warning"]
+                    },
+                ),
+            ] {
+                let sent = seconds(can_edit, "preset = \"quiet\"", &events).await;
+                assert_eq!(sent, expected, "{name}, {can_edit}");
+            }
+            // Only if somebody asks for it.
+            let rules = "wait_seconds = 60";
+            let sent = seconds(can_edit, rules, &blip(0, "a")).await;
+            assert_eq!(sent, ["60: send resolved warning"]);
         }
     }
 

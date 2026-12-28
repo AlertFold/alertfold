@@ -25,6 +25,7 @@ pub struct GroupingConfig {
     pub max_minutes: Option<u32>,
     pub max_alerts: Option<u32>,
     pub wait_seconds: Option<u32>,
+    pub skip_brief: Option<bool>,
     pub update_seconds: Option<u32>,
     pub tell_from: Option<From>,
     pub alone_from: Option<From>,
@@ -76,6 +77,8 @@ pub struct Rules {
     pub max_alerts: u32,
     /// How long the first one waits for others.
     pub wait_seconds: u32,
+    /// Whether to leave out what ended before the message had to be sent.
+    pub skip_brief: bool,
     /// The message changes at most this often.
     pub update_seconds: u32,
     /// An alert this severe is told again to everybody when it joins, and does
@@ -149,6 +152,7 @@ impl Rules {
             max_minutes: 15,
             max_alerts: 50,
             wait_seconds: 0,
+            skip_brief: false,
             update_seconds: if can_edit { 10 } else { 60 },
             tell_from: From(Some(Severity::Critical)),
             alone_from: From(None),
@@ -184,6 +188,7 @@ impl Rules {
                 window_seconds: 600,
                 max_minutes: 60,
                 wait_seconds: 60,
+                skip_brief: true,
                 update_seconds: if can_edit { 30 } else { 300 },
                 quiet_after: 2,
                 grow_at: vec![10, 40],
@@ -209,6 +214,7 @@ impl Rules {
             max_minutes: config.max_minutes.unwrap_or(self.max_minutes),
             max_alerts: config.max_alerts.unwrap_or(self.max_alerts),
             wait_seconds: config.wait_seconds.unwrap_or(self.wait_seconds),
+            skip_brief: config.skip_brief.unwrap_or(self.skip_brief),
             update_seconds: config.update_seconds.unwrap_or(self.update_seconds),
             tell_from: config.tell_from.unwrap_or(self.tell_from),
             alone_from: config.alone_from.unwrap_or(self.alone_from),

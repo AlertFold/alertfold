@@ -460,7 +460,9 @@ impl Store for Sqlite {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
             t.execute(
-                "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
+                // Nothing joins one that was left out: it would not wait for others.
+                "UPDATE shared_messages SET refs = ?2, again = again - ?3,
+                        key = iif(sent OR ?2 <> '[]', key, ''), sent = 1,
                         not_before = ?4, tried_early = 0, grown = ?5
                  WHERE id = ?1",
                 params![
