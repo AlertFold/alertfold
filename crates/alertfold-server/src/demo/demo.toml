@@ -114,6 +114,14 @@ destinations = ["community", "mail"]
 min_severity = "critical"
 destinations = ["phone", "mail"]
 
+[[servers]]
+name = "db-1"
+aliases = ["db-1.example.com"]
+
+[[servers]]
+name = "app-1"
+sites = ["api.example.com", "shop.example.com"]
+
 [[places]]
 name = "Lisbon"
 latitude = 38.72

@@ -11,6 +11,9 @@ remembers them.
 The list at `/alerts` can be filtered by status, category, severity and source. Filters
 are kept in the URL, so you can bookmark a view such as `/alerts?nature=security`.
 
+The page of an alert also lists the [related ones](sources.md#related-alerts), whichever tool
+sent them.
+
 ## Linking messages to alerts
 
 Set `url` in `[web]` to the public address of Alertfold, and every message will include a

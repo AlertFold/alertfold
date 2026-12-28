@@ -1,7 +1,7 @@
 //! Beszel, through the generic webhook of Shoutrrr. All it says is a title and
 //! a message meant for people, so what happened is read from the title.
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -87,7 +87,10 @@ fn parse_at(
         .summary(if message == title { "" } else { message })
         .link("Beszel", link);
     if let Some(system) = said.system {
-        details = details.service(system).label("system", system);
+        details = details
+            .service(system)
+            .label("system", system)
+            .about(SubjectKind::Server, system);
     }
     let details = details.clamp();
     Ok(vec![if once {

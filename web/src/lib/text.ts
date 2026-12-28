@@ -1,6 +1,6 @@
-import type { Locale, Translate } from './i18n'
+import { listFormat, type Locale, type Translate } from './i18n'
 import { duration, short } from './time'
-import type { Incident, Nature, Severity, Silence } from './types'
+import type { Incident, Nature, Severity, Silence, Subject, SubjectKind } from './types'
 
 /** "app@sha256:0123abcd…": nobody reads the other 56 digits. */
 export const shortDigests = (text: string) =>
@@ -16,6 +16,15 @@ export const blockedNow = (count: number, t: Translate) => t('crowdsec-blocked-n
 /** Counted nature noun via catalog plural rules. */
 export const natureCount = (nature: Nature, count: number, t: Translate) =>
   t(`nature-${nature}-count`, { count })
+
+export const subjectLabel = (kind: SubjectKind, t: Translate) => t(`subject-${kind}`)
+
+/** "nginx, CVE-2099-1 and 3 more". */
+export function shared(subjects: Subject[], t: Translate, locale: Locale) {
+  const names = subjects.map(({ value }) => value)
+  if (names.length > 3) names.splice(2, names.length, t('related-shared-more', { count: names.length - 2 }))
+  return listFormat(locale, names)
+}
 
 /** Nobody is on it, and nobody said that it can wait. */
 export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =>

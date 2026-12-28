@@ -13,9 +13,12 @@ mod trivy;
 mod uptimekuma;
 mod watchtower;
 
-use alertfold_sdk::{Event, Nature};
+use alertfold_sdk::{Details, Event, Nature, SubjectKind};
 
-use crate::settings::{Source, SourceKind};
+use crate::{
+    settings::{Source, SourceKind},
+    subjects,
+};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
@@ -73,6 +76,23 @@ fn events(body: &[u8]) -> Result<Vec<Event>, SourceError> {
         Ok(serde_json::from_slice(body)?)
     } else {
         Ok(vec![serde_json::from_slice(body)?])
+    }
+}
+
+/// About what answers in an address that is not of a page, such as "db-1.example.com".
+/// It is a server, but others may ask the same name for its website.
+fn about_host(details: Details, address: &str) -> Details {
+    details
+        .about(SubjectKind::Server, address)
+        .about(SubjectKind::Site, address)
+}
+
+/// About what is asked in a URL: a website, or else what answers there.
+fn about_url(details: Details, url: &str) -> Details {
+    let scheme = subjects::scheme(url).map(|(scheme, _)| scheme.to_lowercase());
+    match scheme.as_deref() {
+        None | Some("http" | "https" | "ws" | "wss") => details.about(SubjectKind::Site, url),
+        Some(_) => about_host(details, url),
     }
 }
 

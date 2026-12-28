@@ -52,6 +52,14 @@ severity-critical = Critical
 severity-warning = Warning
 severity-info = Info
 
+## What an alert is about
+subject-server = Server
+subject-site = Website
+subject-image = Image
+subject-repository = Repository
+subject-address = Address
+subject-advisory = Vulnerability
+
 ## Durations and relative time
 duration-seconds = { $s }s
 duration-minutes = { $m }m

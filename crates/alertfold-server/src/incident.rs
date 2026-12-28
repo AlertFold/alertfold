@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
-use alertfold_sdk::{Link, Nature, Severity};
+use alertfold_sdk::{Link, Nature, Severity, Subject};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,8 @@ pub struct Incident {
     pub service: Option<String>,
     pub labels: BTreeMap<String, String>,
     pub links: Vec<Link>,
+    /// The things that it is about, as `subjects` writes them.
+    pub about: Vec<Subject>,
     /// Times it was reported.
     #[cfg_attr(test, ts(type = "number"))]
     pub count: i64,
@@ -65,6 +67,42 @@ pub struct Incident {
     /// When the message is sent again because it lasts, if that is why.
     #[serde(skip)]
     pub reminder: Option<Timestamp>,
+}
+
+/// Another incident that has to do with one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Relative {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    pub source: String,
+    pub status: Status,
+    pub severity: Severity,
+    pub title: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub first_seen: Timestamp,
+    /// What both are about.
+    pub shared: Vec<Subject>,
+}
+
+/// Some of them, the open ones first and then the latest.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Relatives {
+    /// How many there are.
+    pub total: u32,
+    pub some: Vec<Relative>,
+}
+
+/// What else is known about the things that an incident is about.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Related {
+    /// About the same website, image, repository, vulnerability or attacker.
+    pub same: Relatives,
+    /// In the same server at about the same time. One may have nothing to do with
+    /// the other.
+    pub nearby: Relatives,
 }
 
 /// Several incidents of a nature that share a message, the ones that matter most

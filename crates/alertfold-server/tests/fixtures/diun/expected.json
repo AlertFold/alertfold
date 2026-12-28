@@ -1,6 +1,12 @@
 {
   "1-new-version.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -21,6 +27,12 @@
   ],
   "2-rebuilt.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

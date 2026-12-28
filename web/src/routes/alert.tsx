@@ -4,6 +4,7 @@ import { cn } from 'cn'
 import type { ReactNode } from 'react'
 import { AlertList } from '@/components/alert-list'
 import { Area } from '@/components/area'
+import { RelatedAlerts } from '@/components/related'
 import { FILL, HEIGHT } from '@/components/severity'
 import { StripTitle } from '@/components/strip'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,6 +13,7 @@ import { natureLabel, severityLabel } from '@/lib/filter'
 import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf } from '@/lib/modules'
+import { subjectLabel } from '@/lib/text'
 import { duration, exact, short } from '@/lib/time'
 import type { Change, IncidentPage } from '@/lib/types'
 import { AlertsArea } from './alerts'
@@ -61,7 +63,7 @@ export function AlertPage() {
 const LINK = 'underline underline-offset-4 wrap-anywhere'
 
 /** With `address`, it is an attack from there. */
-function Page({ incident, changes, address }: IncidentPage & { address?: string }) {
+function Page({ incident, changes, related, address }: IncidentPage & { address?: string }) {
   const { locale, t } = useI18n()
   const listed = { status: incident.status === 'open' ? undefined : incident.status }
   return (
@@ -92,6 +94,7 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
           )}
           <h2 className="mb-4">{t('alert-what-happened')}</h2>
           <Changes changes={changes} />
+          <RelatedAlerts {...related} />
         </div>
         <section>
           <h2 className="mb-3">{t('alert-details')}</h2>
@@ -107,6 +110,14 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
               </Link>
             </Fact>
             {incident.service && <Fact name={t('alert-field-service')}>{incident.service}</Fact>}
+            {incident.about
+              // The message names the worst ones, and there may be a hundred.
+              .filter(({ kind }) => kind !== 'advisory')
+              .map(({ kind, value }) => (
+                <Fact key={kind + value} name={subjectLabel(kind, t)}>
+                  {value}
+                </Fact>
+              ))}
             <Fact name={t('alert-field-first-seen')}>{exact(incident.first_seen, locale)}</Fact>
             <Fact name={t('alert-field-last-seen')}>{exact(incident.last_seen, locale)}</Fact>
             {incident.episode > 1 && (

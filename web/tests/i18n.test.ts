@@ -22,7 +22,7 @@ import {
   saveLocale,
   shouldResyncLocale,
 } from '../src/lib/i18n'
-import { blockedNow, natureCount, silencedText, state } from '../src/lib/text'
+import { blockedNow, natureCount, shared, silencedText, state } from '../src/lib/text'
 import { ago, duration, HOUR, short, slots } from '../src/lib/time'
 import type { EngineHealth, Incident } from '../src/lib/types'
 
@@ -138,6 +138,12 @@ describe('locale resolution', () => {
 })
 
 describe('localized formatting', () => {
+  test('what two alerts share is a list in each language', () => {
+    const es = createTranslator('es', loadLocaleSources('es'), loadLocaleSources('en'))
+    const flaws = Array.from({ length: 5 }, (_, n) => ({ kind: 'advisory' as const, value: `CVE-${n}` }))
+    expect(shared(flaws, es, 'es')).toBe('CVE-0, CVE-1 y 3 más')
+  })
+
   const en = createTranslator('en', loadLocaleSources('en'))
   const es = createTranslator('es', loadLocaleSources('es'), loadLocaleSources('en'))
   const T0 = Date.UTC(2030, 0, 10)
@@ -152,6 +158,7 @@ describe('localized formatting', () => {
     title: 'Down',
     summary: '',
     service: null,
+    about: [],
     labels: {},
     links: [],
     count: 1,

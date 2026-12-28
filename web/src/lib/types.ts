@@ -13,6 +13,10 @@ export type Link = { title: string,
  */
 url: string, };
 
+export type SubjectKind = "server" | "site" | "image" | "repository" | "address" | "advisory";
+
+export type Subject = { kind: SubjectKind, value: string, };
+
 export type Silence = { by: string, 
 /**
  * Without one, until it ends.
@@ -20,6 +24,10 @@ export type Silence = { by: string,
 until: string | null, };
 
 export type Incident = { id: number, source: string, status: Status, nature: Nature, severity: Severity, title: string, summary: string, service: string | null, labels: { [key in string]: string }, links: Array<Link>, 
+/**
+ * The things that it is about, as `subjects` writes them.
+ */
+about: Array<Subject>, 
 /**
  * Times it was reported.
  */
@@ -57,11 +65,34 @@ severity: Severity,
  */
 author: string | null, };
 
+export type Relative = { id: number, source: string, status: Status, severity: Severity, title: string, first_seen: string, 
+/**
+ * What both are about.
+ */
+shared: Array<Subject>, };
+
+export type Relatives = { 
+/**
+ * How many there are.
+ */
+total: number, some: Array<Relative>, };
+
+export type Related = { 
+/**
+ * About the same website, image, repository, vulnerability or attacker.
+ */
+same: Relatives, 
+/**
+ * In the same server at about the same time. One may have nothing to do with
+ * the other.
+ */
+nearby: Relatives, };
+
 export type IncidentPage = { incident: Incident, 
 /**
  * Without what happened before Alertfold kept it.
  */
-changes: Array<Change>, };
+changes: Array<Change>, related: Related, };
 
 export type Span = { id: number, source: string, service: string | null, title: string, status: Status, nature: Nature, severity: Severity, count: number, start: string, 
 /**
@@ -245,6 +276,10 @@ still_open: string | null,
  */
 continuation: string | null, id: number, source: string, status: Status, nature: Nature, severity: Severity, title: string, summary: string, service: string | null, labels: { [key in string]: string }, links: Array<Link>, 
 /**
+ * The things that it is about, as `subjects` writes them.
+ */
+about: Array<Subject>, 
+/**
  * Times it was reported.
  */
 count: number, 
@@ -265,7 +300,7 @@ returned_as: Severity | null,
  */
 acknowledged_by: string | null, silenced: Silence | null, };
 
-export type Values = { title?: string, summary?: string, service?: string, source?: string, labels?: { [key in string]: string }, links?: Array<Link>, count?: number, episode?: number, recurring_since?: string, first_seen?: string, last_seen?: string, resolved_at?: string, acknowledged_by?: string, silenced_by?: string, silenced_until?: string, };
+export type Values = { title?: string, summary?: string, service?: string, source?: string, labels?: { [key in string]: string }, links?: Array<Link>, about?: Array<Subject>, count?: number, episode?: number, recurring_since?: string, first_seen?: string, last_seen?: string, resolved_at?: string, acknowledged_by?: string, silenced_by?: string, silenced_until?: string, };
 
 export type Try = { destination: string, 
 /**

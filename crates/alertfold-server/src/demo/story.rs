@@ -4,6 +4,7 @@
 use alertfold_sdk::{
     Details, Event, Nature,
     Severity::{self, Critical, Info, Warning},
+    Subject, SubjectKind,
 };
 use jiff::SignedDuration;
 
@@ -374,7 +375,10 @@ pub fn all() -> Vec<Step> {
 
 impl Story {
     /// `at` is in seconds.
-    fn add(&mut self, at: i64, source: &'static str, what: What) {
+    fn add(&mut self, at: i64, source: &'static str, mut what: What) {
+        if let What::Tells(Event::Firing(details) | Event::Notice(details)) = &mut what {
+            details.about = about(source, details);
+        }
         let at = SignedDuration::from_secs(at);
         self.steps.push(Step { at, source, what });
     }
@@ -528,6 +532,13 @@ impl Story {
         self.fires(-23 * MINUTE, "gatus", &slow);
         self.repeats("gatus", &api, -18 * MINUTE, MINUTE);
 
+        // Another tool sees why.
+        let cpu = "The CPU of app-1 is above 90%";
+        let cpu = Details::new("cpu-now", Nature::Degradation, Warning, cpu)
+            .summary("An average of 97% in 10 minutes")
+            .service("app-1");
+        self.fires(-26 * MINUTE, "beszel", &cpu);
+
         let disk = |used: u32, severity| {
             let title = format!("The disk of db-1 is {used}% full");
             Details::new("disk-now", Nature::Degradation, severity, title)
@@ -619,6 +630,56 @@ impl Story {
             self.add((begins + lasts) * MINUTE + 5, habit.source, over);
         }
     }
+}
+
+/// What the real tools would say that it is about.
+fn about(source: &str, details: &Details) -> Vec<Subject> {
+    let service = details.service.as_deref().unwrap_or_default();
+    let site = match service {
+        "shop" | "api" | "wiki" => format!("{service}.example.com"),
+        _ => service.to_owned(),
+    };
+    let server = details
+        .labels
+        .get("server")
+        .or(details.labels.get("instance"));
+    let server = server.map_or(service, |server| server);
+    let mut about = Vec::new();
+    let mut add = |kind, value: &str| {
+        let value = value.to_owned();
+        about.push(Subject { kind, value });
+    };
+    if let Some(ip) = details.labels.get("ip") {
+        add(SubjectKind::Address, ip);
+    }
+    if site.ends_with(".example.com") {
+        add(SubjectKind::Site, &site);
+    }
+    let named = |prefix| server.starts_with(prefix);
+    if ["app-", "db-", "edge-", "backup-1"].into_iter().any(named) && source != "diun" {
+        add(SubjectKind::Server, server);
+    }
+    match source {
+        "github" => add(SubjectKind::Repository, service),
+        "trivy" => {
+            add(SubjectKind::Image, service);
+            if service.contains('/') {
+                add(SubjectKind::Repository, service);
+            }
+            let words = [&*details.title, &*details.summary].join(" ");
+            for word in words.split(|c: char| !c.is_alphanumeric() && c != '-') {
+                if word.starts_with("CVE-") {
+                    add(SubjectKind::Advisory, word);
+                }
+            }
+        }
+        "diun" => add(
+            SubjectKind::Image,
+            details.title.split(' ').next().unwrap_or_default(),
+        ),
+        _ => {}
+    }
+    about
 }
 
 fn key(title: &str) -> String {

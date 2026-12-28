@@ -30,6 +30,17 @@ pub struct Details {
     pub labels: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+    /// The things that it is about, to find what other tools say of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<Subject>,
+}
+
+/// Something that several tools may talk about, such as a server.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Subject {
+    pub kind: SubjectKind,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +112,24 @@ text_enum! {
 }
 
 text_enum! {
+    /// What a [`Subject`] is.
+    SubjectKind {
+        /// The name or the address of a machine.
+        Server = "server",
+        /// The domain of a website, or its URL.
+        Site = "site",
+        /// A container image. Its version does not matter.
+        Image = "image",
+        /// Where some code is, such as "acme/shop".
+        Repository = "repository",
+        /// The IP address that somebody attacks from.
+        Address = "address",
+        /// A known vulnerability, by its CVE or GHSA.
+        Advisory = "advisory",
+    }
+}
+
+text_enum! {
     /// How much it matters, from least to most.
     Severity {
         Info = "info",
@@ -116,6 +145,7 @@ const MAX_LABELS: usize = 64;
 const MAX_LABEL: usize = 1_000;
 const MAX_LINKS: usize = 10;
 const MAX_URL: usize = 2_000;
+const MAX_SUBJECT: usize = 300;
 
 impl Event {
     pub fn resolved(key: impl Into<String>) -> Self {
@@ -140,6 +170,9 @@ impl Event {
 }
 
 impl Details {
+    /// The most things that it can be about.
+    pub const MAX_ABOUT: usize = 100;
+
     pub fn new(
         key: impl Into<String>,
         nature: Nature,
@@ -155,6 +188,7 @@ impl Details {
             service: None,
             labels: BTreeMap::new(),
             links: Vec::new(),
+            about: Vec::new(),
         }
     }
 
@@ -177,6 +211,14 @@ impl Details {
         self.links.push(Link {
             title: title.into(),
             url: url.into(),
+        });
+        self
+    }
+
+    pub fn about(mut self, kind: SubjectKind, value: impl Into<String>) -> Self {
+        self.about.push(Subject {
+            kind,
+            value: value.into(),
         });
         self
     }
@@ -204,6 +246,12 @@ impl Details {
             .collect();
         self.links.retain(|link| link.validate().is_ok());
         self.links.truncate(MAX_LINKS);
+        for subject in &mut self.about {
+            subject.shorten();
+        }
+        // Half a name would be another name.
+        self.about.retain(|subject| subject.validate().is_ok());
+        self.about.truncate(Self::MAX_ABOUT);
         self
     }
 
@@ -226,7 +274,51 @@ impl Details {
         if self.links.len() > MAX_LINKS {
             return Err(Invalid(format!("more than {MAX_LINKS} links")));
         }
-        self.links.iter().try_for_each(Link::validate)
+        self.links.iter().try_for_each(Link::validate)?;
+        if self.about.len() > Self::MAX_ABOUT {
+            let most = Self::MAX_ABOUT;
+            return Err(Invalid(format!("about more than {most} things")));
+        }
+        self.about.iter().try_for_each(Subject::validate)
+    }
+}
+
+impl Subject {
+    /// Leaves out what a long address has besides the name.
+    fn shorten(&mut self) {
+        if self.value.chars().count() <= MAX_SUBJECT {
+            return;
+        }
+        let text = self.value.trim();
+        let (scheme, rest) = match text.find("://") {
+            // Another one may be in what comes after a path.
+            Some(at) if !text[..at].contains(['/', '?', '#', ':']) => text.split_at(at + 3),
+            _ => ("", text),
+        };
+        let ends: &[char] = match self.kind {
+            SubjectKind::Server | SubjectKind::Site => &['/', '?', '#'],
+            SubjectKind::Repository => &['?', '#'],
+            _ => return,
+        };
+        let mut name = rest.split(ends).next().unwrap_or_default();
+        // Nor who signs in, which goes before the site.
+        if self.kind != SubjectKind::Repository || !scheme.is_empty() {
+            let site = name.split('/').next().unwrap_or_default();
+            name = &name[site.rfind('@').map_or(0, |at| at + 1)..];
+        }
+        let site = name.split('/').next().unwrap_or_default();
+        // Here it is known which part is the name, and what comes after is one of its files.
+        if self.kind == SubjectKind::Repository
+            && site.eq_ignore_ascii_case("github.com")
+            && let Some((end, _)) = name.match_indices('/').nth(2)
+        {
+            name = &name[..end];
+        }
+        self.value = format!("{scheme}{name}");
+    }
+
+    fn validate(&self) -> Result<(), Invalid> {
+        length("about value", self.value.trim(), 1, MAX_SUBJECT)
     }
 }
 
@@ -302,6 +394,7 @@ mod tests {
             }),
             Event::Firing(details().summary("x".repeat(MAX_SUMMARY + 1))),
             Event::Notice(details().link("Run", "javascript:alert(1)")),
+            Event::Firing(details().about(SubjectKind::Server, " ")),
         ];
         for event in bad {
             assert!(event.validate().is_err(), "{event:?}");
@@ -314,16 +407,94 @@ mod tests {
     }
 
     #[test]
+    fn what_a_long_address_is_about_is_not_lost() {
+        let long = "x".repeat(MAX_SUBJECT);
+        for (kind, value, expected) in [
+            (
+                SubjectKind::Site,
+                format!("https://user:pass@shop.example.com:8443/{long}?q={long}"),
+                Some("https://shop.example.com:8443"),
+            ),
+            (
+                SubjectKind::Site,
+                format!("shop.example.com?q={long}"),
+                Some("shop.example.com"),
+            ),
+            (
+                SubjectKind::Server,
+                format!("tcp://db-1:5432/{long}"),
+                Some("tcp://db-1:5432"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://github.com/acme/shop?q={long}"),
+                Some("https://github.com/acme/shop"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://user:{long}@git.example.com/acme/shop.git"),
+                Some("https://git.example.com/acme/shop.git"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://user@GitHub.com/acme/shop/blob/main/{long}"),
+                Some("https://GitHub.com/acme/shop"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://git.example.com/acme/{long}"),
+                None,
+            ),
+            // Half a name would be another one.
+            (
+                SubjectKind::Site,
+                format!("https://{long}x.example.com/"),
+                None,
+            ),
+            (SubjectKind::Image, format!("acme/{long}"), None),
+        ] {
+            let about = details().about(kind, value).clamp().about;
+            let about = about.first().map(|subject| &*subject.value);
+            assert_eq!(about, expected);
+        }
+        // The rest is as it was.
+        let short = "https://shop.example.com/health?q=1";
+        let about = details().about(SubjectKind::Site, short).clamp().about;
+        assert_eq!(about[0].value, short);
+    }
+
+    #[test]
     fn a_clamped_event_is_valid() {
         let mut wild = details()
             .summary("ñ".repeat(MAX_SUMMARY * 2))
             .label("long", "x".repeat(MAX_LABEL * 2))
             .link("Run", "javascript:alert(1)")
-            .link("Graph", "https://example.com");
+            .link("Graph", "https://example.com")
+            .about(SubjectKind::Server, "x".repeat(MAX_SUBJECT + 1))
+            .about(SubjectKind::Server, "db-1");
         wild.title = String::new();
         let clamped = wild.clamp();
         assert_eq!(clamped.links.len(), 1);
+        assert_eq!(clamped.about.len(), 1);
         assert_eq!(clamped.summary.chars().count(), MAX_SUMMARY);
         Event::Firing(clamped).validate().unwrap();
+    }
+
+    #[test]
+    fn what_a_long_address_leads_to_is_not_its_site() {
+        let next = format!("https://other.example.com/{}", "x".repeat(MAX_SUBJECT));
+        for (text, site) in [
+            (
+                format!("shop.example.com/login?next={next}"),
+                "shop.example.com",
+            ),
+            (
+                format!("https://shop.example.com/{next}"),
+                "https://shop.example.com",
+            ),
+        ] {
+            let details = details().about(SubjectKind::Site, text).clamp();
+            assert_eq!(details.about[0].value, site);
+        }
     }
 }

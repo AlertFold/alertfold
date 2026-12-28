@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, about_url};
+use crate::subjects;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -85,6 +86,23 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
         .into_iter()
         .find_map(label)
         .cloned();
+    // The first is what a rule says on purpose, and the last is what was asked, which
+    // may be a website if a probe did it.
+    if let Some(server) = ["server", "nodename", "hostname", "host", "node", "instance"]
+        .into_iter()
+        .filter_map(label)
+        // Many machines call themselves "localhost", but another label may tell which.
+        .find(|name| subjects::is_server(name))
+    {
+        details = if server.contains("://") || is_page(server) {
+            about_url(details, server)
+        } else {
+            details.about(SubjectKind::Server, server)
+        };
+    }
+    if let Some(image) = label("image") {
+        details = details.about(SubjectKind::Image, image);
+    }
     details.labels = alert.labels;
     let details = details.clamp();
     if once {
@@ -92,6 +110,21 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
     } else {
         Event::Firing(details)
     }
+}
+
+/// Whether it is the address of a page without its scheme, which a probe may leave out:
+/// "shop.example.com/health". Others may have a slash too, such as an ARN.
+fn is_page(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(site, _)| {
+        let host = match site.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => host,
+            _ => site,
+        };
+        host.contains('.')
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+    })
 }
 
 /// Prometheus without `--web.external-url` gives the name of its own machine or
@@ -140,6 +173,46 @@ mod tests {
         assert_eq!(details.summary, "db-1 is down");
         assert_eq!(details.service.as_deref(), Some("db-1"));
         assert_eq!(details.links.len(), 2);
+    }
+
+    #[test]
+    fn what_a_probe_asked_is_a_website_or_a_server() {
+        use SubjectKind::{Server, Site};
+        for (instance, expected) in [
+            ("db-1.example.com:9100", vec![Server]),
+            ("https://shop.example.com/login", vec![Site]),
+            (
+                "shop.example.com/login?next=https://a.example.com",
+                vec![Site],
+            ),
+            ("shop.example.com/health", vec![Site]),
+            ("shop.example.com:8443/health", vec![Site]),
+            // These are not of a page.
+            ("arn:aws:ec2:eu-west-1:1234:instance/i-1", vec![Server]),
+            ("rack-1/db-1", vec![Server]),
+            ("tcp://db-1.example.com:5432", vec![Server, Site]),
+            ("ICMP://db-1.example.com", vec![Server, Site]),
+        ] {
+            let details = one(serde_json::json!({ "instance": instance }), None);
+            let kinds: Vec<_> = details.about.iter().map(|about| about.kind).collect();
+            assert_eq!(kinds, expected, "{instance}");
+        }
+    }
+
+    #[test]
+    fn a_label_that_every_machine_has_does_not_hide_the_server() {
+        for (host, expected) in [
+            ("localhost", "db-1:9100"),
+            ("localhost.localdomain", "db-1:9100"),
+            ("127.0.0.1", "db-1:9100"),
+            ("http://localhost:9090", "db-1:9100"),
+            ("app-1", "app-1"),
+        ] {
+            let labels = serde_json::json!({ "host": host, "instance": "db-1:9100" });
+            let about = one(labels, None).about;
+            let values: Vec<_> = about.iter().map(|about| &*about.value).collect();
+            assert_eq!(values, [expected], "{host}");
+        }
     }
 
     #[test]

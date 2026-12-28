@@ -1,6 +1,28 @@
 {
   "1-an-update-fixes.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-48174"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2023-5363"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2024-6119"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2025-26519"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -30,6 +52,28 @@
   ],
   "2-updated.json": [
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-48174"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2023-5363"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2024-6119"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2025-26519"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -57,6 +101,16 @@
       "title": "acme/shop 2.4.1: 2.5.0 fixes 1 critical and 3 high vulnerabilities"
     },
     {
+      "about": [
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2026-124747"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},

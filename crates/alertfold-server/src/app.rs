@@ -38,6 +38,7 @@ use crate::{
     settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
     store::{Routed, Sqlite, Store, StoreError},
+    subjects::Known,
     worker::Worker,
 };
 
@@ -46,6 +47,7 @@ type Hash = [u8; 32];
 pub struct App {
     pub access: Access,
     pub settings: Settings,
+    known: Known,
     pub store: Arc<dyn Store>,
     /// One per source, in the same order.
     tokens: Vec<Hash>,
@@ -81,6 +83,7 @@ impl App {
         stop: &watch::Receiver<bool>,
     ) -> Result<(Arc<Self>, JoinSet<()>), StartError> {
         settings.validate().map_err(ConfigError::Invalid)?;
+        let known = Known::new(&settings.servers).map_err(ConfigError::Invalid)?;
         long_secrets(&access, &settings)?;
         let tokens = tokens(&settings.sources)?;
         let password = access.password.as_ref();
@@ -143,6 +146,8 @@ impl App {
             );
         }
 
+        store.rename(known.clone()).await?;
+
         let mut tasks = JoinSet::new();
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
@@ -165,6 +170,7 @@ impl App {
         let app = Arc::new(Self {
             access,
             settings,
+            known,
             store,
             tokens,
             password,
@@ -221,6 +227,8 @@ impl App {
         let events = events
             .into_iter()
             .map(|event| {
+                let hosts = self.known.hosts_of(&event);
+                let event = self.known.read(event);
                 let destinations = match &event {
                     Event::Firing(details) | Event::Notice(details) => {
                         routing::destinations(&self.settings, source, details)
@@ -230,6 +238,7 @@ impl App {
                 };
                 Routed {
                     event,
+                    hosts,
                     destinations,
                 }
             })

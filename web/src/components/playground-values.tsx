@@ -36,6 +36,13 @@ const MAIN: Row[] = [
     title: 'links, one in each line: title and address',
     placeholder: 'Graph https://example.com',
   },
+  {
+    name: 'about',
+    field: 'about',
+    rows: 2,
+    title: 'about, one in each line: kind and value',
+    placeholder: 'server app-1',
+  },
 ]
 const MORE: Row[] = [
   { name: 'source', field: 'source' },

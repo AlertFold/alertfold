@@ -513,6 +513,7 @@ mod tests {
                 title: "Go".into(),
                 url: "https://example.com/?a=1&b=2".into(),
             }],
+            about: Vec::new(),
             count: 1,
             episode: 1,
             reminder: None,

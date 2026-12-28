@@ -4,10 +4,12 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - crates/**
+      # Only the code: no target reads the templates or the fixtures of the tests.
+      # The fuzzers have their own lock file, in fuzz.
+      - crates/**/*.rs
+      - crates/**/Cargo.toml
       - fuzz/**
       - Cargo.toml
-      - Cargo.lock
       - .clusterfuzzlite/**
       - .github/workflows/cflite-pr.yml
 

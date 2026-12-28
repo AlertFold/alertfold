@@ -70,9 +70,41 @@ const MIGRATIONS: &[&str] = &[
          SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
          WHERE d.shared_id = shared_messages.id AND d.status = 'open'
            AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows);",
-    // 9: alerts that become urgent in a group that failed.
-    "-- How severe it was the last time that it was tried, until it is delivered.
-     ALTER TABLE deliveries ADD COLUMN tried TEXT;",
+    // 9: what incidents are about.
+    "CREATE TABLE subjects (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         kind TEXT NOT NULL,
+         value TEXT NOT NULL,
+         -- What was said that is this server, as a list, if it was not only its name.
+         hosts TEXT,
+         PRIMARY KEY (incident_id, kind, value)
+     ) STRICT, WITHOUT ROWID;
+     CREATE INDEX subjects_value ON subjects (kind, value);
+     DROP VIEW known_incidents;
+     CREATE VIEW known_incidents AS
+     SELECT i.*, s.author AS silenced_by, s.until AS silenced_until,
+         (SELECT json_group_array(json_object('kind', kind, 'value', value))
+          FROM subjects WHERE incident_id = i.id) AS about
+     FROM incidents i LEFT JOIN silences s
+         ON s.source = i.source AND s.key = i.key AND i.status = 'open'
+         AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
+    // 10: messages of what is not about the same as before.
+    "-- 1 if something got another name, 2 if some alert `moved`, and 3 if both.
+     ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+     -- Its key with the names of now, if something got another one.
+     ALTER TABLE shared_messages ADD COLUMN new_key TEXT;
+     -- Until when it waits for others if nothing in it is urgent.
+     ALTER TABLE shared_messages ADD COLUMN wait_until INTEGER NOT NULL DEFAULT 0;
+     UPDATE shared_messages SET wait_until = not_before;
+     -- Whether it is about something else since it got its message, which did not tell it.
+     ALTER TABLE deliveries ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;
+     -- The last time of the same problem, if the message told it and this took its place,
+     -- and what it told of it: {incident, status, severity, heard, knows}.
+     ALTER TABLE deliveries ADD COLUMN instead_of TEXT;
+     -- How severe it was when it last could not be sent.
+     ALTER TABLE deliveries ADD COLUMN failed_as TEXT;
+     -- Looked at each time that something may have to be sent.
+     CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed <> 0;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

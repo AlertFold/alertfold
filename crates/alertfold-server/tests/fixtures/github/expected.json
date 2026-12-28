@@ -1,6 +1,20 @@
 {
   "1-dependabot_alert-found.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-25883"
+        },
+        {
+          "kind": "advisory",
+          "value": "GHSA-c2qf-rxjj-qqgw"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -24,6 +38,20 @@
   ],
   "2-dependabot_alert-fixed.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-25883"
+        },
+        {
+          "kind": "advisory",
+          "value": "GHSA-c2qf-rxjj-qqgw"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -47,6 +75,12 @@
   ],
   "3-code_scanning_alert-found.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -70,6 +104,12 @@
   ],
   "4-secret_scanning_alert-found.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -91,6 +131,12 @@
   ],
   "5-workflow_run-failed.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -115,6 +161,12 @@
   ],
   "6-workflow_run-works.json": [
     {
+      "about": [
+        {
+          "kind": "repository",
+          "value": "acme/shop"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

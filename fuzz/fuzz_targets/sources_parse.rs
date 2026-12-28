@@ -75,6 +75,7 @@ fuzz_target!(|input: Input<'_>| {
             name: "backup".to_owned(),
             max_silence: Silence::try_from("26h".to_owned()).expect("valid silence"),
             severity: Severity::Warning,
+            server: Some("db-1".to_owned()),
         }]
     } else {
         Vec::new()

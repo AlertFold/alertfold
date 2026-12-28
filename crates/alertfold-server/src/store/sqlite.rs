@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
@@ -18,9 +18,16 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::{Grouping, Rules},
-    incident::{Change, ChangeKind, Incident, Silence, Span, Status},
+    grouping::{self, By, Grouping, Key, Rules},
+    incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
+    subjects::{Hosts, Known},
 };
+
+/// How many relatives of each sort are read.
+const MAX_RELATIVES: usize = 5;
+/// One that began this long before or after another ended, in milliseconds, was at
+/// about the same time.
+const NEARBY: i64 = 1_800_000;
 
 pub struct Sqlite {
     connection: Arc<Mutex<Connection>>,
@@ -91,6 +98,83 @@ impl Store for Sqlite {
         }).await
     }
 
+    async fn rename(&self, known: Known) -> Result<()> {
+        let hosts = known.hosts();
+        if hosts.is_empty() {
+            return Ok(());
+        }
+        let (hosts, others) = (to_json(&hosts)?, to_json(&known.others())?);
+        self.run(move |t| {
+            let mut all = BTreeMap::<i64, (Vec<Subject>, Hosts)>::new();
+            // Only what may change, with all the rest that it is about, which counts for
+            // how many it may be.
+            let mut rows = t.prepare(
+                "SELECT incident_id, kind, value, hosts FROM subjects WHERE incident_id IN (
+                     SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
+                         AND value IN (SELECT value FROM json_each(?1))
+                     UNION
+                     SELECT incident_id FROM subjects s WHERE hosts IS NOT NULL
+                         AND EXISTS (SELECT 1 FROM json_each(s.hosts) h
+                                     WHERE h.value IN (SELECT value FROM json_each(?2))))",
+            )?;
+            let mut rows = rows.query(params![others, hosts])?;
+            while let Some(row) = rows.next()? {
+                let kind = required(row, "kind", parse)?;
+                let value: String = row.get("value")?;
+                let (about, servers) = all.entry(row.get("incident_id")?).or_default();
+                if kind != SubjectKind::Server {
+                    about.push(Subject { kind, value });
+                    continue;
+                }
+                let hosts = match row.get::<_, Option<String>>("hosts")? {
+                    Some(hosts) => serde_json::from_str(&hosts).map_err(corrupt)?,
+                    None => [value.clone()].into(),
+                };
+                servers.insert(value, hosts);
+            }
+            let mut messages = BTreeMap::<i64, String>::new();
+            for (id, (about, before)) in all {
+                let mut old = about.clone();
+                old.extend(before.keys().map(|name| Subject {
+                    kind: SubjectKind::Server,
+                    value: name.clone(),
+                }));
+                old.sort();
+                let (new, hosts) = known.settle_again(about, &before);
+                // Nearly always, because it is done each time that it starts.
+                if new == old && hosts == before {
+                    continue;
+                }
+                t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+                is_about(t, id, &new, &hosts)?;
+                if new == old {
+                    continue;
+                }
+                let mut its = t.prepare_cached(
+                    // One without a key is only there until its end is told.
+                    "UPDATE shared_messages SET renamed = renamed | 1
+                     WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)
+                       AND key <> ''
+                     RETURNING id, ifnull(new_key, key) AS key",
+                )?;
+                let mut its = its.query(params![id])?;
+                while let Some(row) = its.next()? {
+                    messages.insert(row.get("id")?, row.get("key")?);
+                }
+            }
+            for (id, key) in messages {
+                if let Some(key) = grouping::renamed(&key, &known) {
+                    t.execute(
+                        "UPDATE shared_messages SET new_key = ?2 WHERE id = ?1",
+                        params![id, key],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
         let source = source.to_owned();
         self.run(move |t| {
@@ -101,6 +185,7 @@ impl Store for Sqlite {
             )?;
             for Routed {
                 event,
+                hosts,
                 destinations,
             } in &events
             {
@@ -109,9 +194,11 @@ impl Store for Sqlite {
                     now: now.as_millisecond(),
                 };
                 match event {
-                    Event::Firing(details) => at.report(t, Status::Open, details, destinations)?,
+                    Event::Firing(details) => {
+                        at.report(t, Status::Open, details, hosts, destinations)?
+                    }
                     Event::Notice(details) => {
-                        at.report(t, Status::Notice, details, destinations)?
+                        at.report(t, Status::Notice, details, hosts, destinations)?
                     }
                     Event::Resolved { key } => at.resolve(t, key)?,
                 }
@@ -262,16 +349,9 @@ impl Store for Sqlite {
                 Next::One(one) => std::slice::from_mut(&mut **one),
                 Next::Group(group) => &mut group.members,
             };
+            // Only for those that may have a reminder, as it reads all their changes.
             for member in members {
                 let incident = &member.incident;
-                if member.waits() {
-                    t.execute(
-                        "UPDATE deliveries SET tried = ?3
-                         WHERE incident_id = ?1 AND destination = ?2 AND tried IS NOT ?3",
-                        params![incident.id, destination, incident.severity.as_str()],
-                    )?;
-                }
-                // Only for those that may have a reminder, as it reads all their changes.
                 let rules = grouping.get(&incident.nature);
                 if incident.status == Status::Open
                     && incident.acknowledged_by.is_none()
@@ -399,18 +479,25 @@ impl Store for Sqlite {
     async fn failed(
         &self,
         destination: &str,
-        incidents: Vec<i64>,
+        incidents: Vec<(i64, Severity)>,
         error: String,
         next: Timestamp,
     ) -> Result<()> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            for incident in incidents {
+            for (incident, severity) in incidents {
                 t.execute(
                     "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
-                            next_attempt_at = ?4
+                            next_attempt_at = ?4,
+                            failed_as = ?5
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![incident, destination, error, next.as_millisecond()],
+                    params![
+                        incident,
+                        destination,
+                        error,
+                        next.as_millisecond(),
+                        severity.as_str()
+                    ],
                 )?;
             }
             Ok(())
@@ -505,6 +592,51 @@ impl Store for Sqlite {
                 incident,
             )
             .optional()?)
+        })
+        .await
+    }
+
+    async fn related(&self, id: i64) -> Result<Related> {
+        self.run(move |t| {
+            // Attacks have an address, and nothing else does.
+            Ok(Related {
+                same: relatives(
+                    t,
+                    "SELECT o.incident_id, o.kind, o.value
+                     FROM subjects m JOIN subjects o ON o.kind = m.kind AND o.value = m.value
+                     WHERE m.incident_id = ?1 AND CASE
+                         WHEN EXISTS (SELECT 1 FROM subjects
+                                      WHERE incident_id = ?1 AND kind = 'address')
+                         THEN m.kind = 'address'
+                         ELSE m.kind <> 'server' AND NOT EXISTS (
+                             SELECT 1 FROM subjects
+                             WHERE incident_id = o.incident_id AND kind = 'address') END",
+                    params![id],
+                )?,
+                nearby: relatives(
+                    t,
+                    // What only happened, and has no end, was when it was first told.
+                    "SELECT o.incident_id, o.kind, o.value
+                     FROM subjects m JOIN subjects o ON o.kind = m.kind AND o.value = m.value
+                         JOIN incidents mine ON mine.id = m.incident_id
+                         JOIN incidents other ON other.id = o.incident_id
+                     WHERE m.incident_id = ?1 AND m.kind = 'server'
+                       AND (mine.status = 'open'
+                            OR other.first_seen <= coalesce(mine.resolved_at, mine.first_seen) + ?2)
+                       AND (other.status = 'open'
+                            OR coalesce(other.resolved_at, other.first_seen) >= mine.first_seen - ?2)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM subjects WHERE kind = 'address'
+                               AND incident_id IN (m.incident_id, o.incident_id))
+                       -- Those are in the other list.
+                       AND NOT EXISTS (
+                           SELECT 1 FROM subjects a JOIN subjects b
+                               ON b.kind = a.kind AND b.value = a.value
+                           WHERE a.incident_id = m.incident_id AND a.kind <> 'server'
+                             AND b.incident_id = o.incident_id)",
+                    params![id, NEARBY],
+                )?,
+            })
         })
         .await
     }
@@ -806,6 +938,7 @@ impl Place<'_> {
         t: &Transaction<'_>,
         status: Status,
         details: &Details,
+        hosts: &Hosts,
         destinations: &[String],
     ) -> Result<()> {
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
@@ -875,6 +1008,7 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
+        self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
             added += t.execute(
@@ -887,6 +1021,58 @@ impl Place<'_> {
             is_back(t, id)?;
         }
         self.revive(t, id)
+    }
+
+    /// Nobody needs to know if this changes, but it may not go in the same message.
+    fn is_now_about(
+        &self,
+        t: &Transaction<'_>,
+        id: i64,
+        about: &[Subject],
+        hosts: &Hosts,
+    ) -> Result<()> {
+        let mut old = t
+            .prepare_cached("SELECT kind, value FROM subjects WHERE incident_id = ?1")?
+            .query_map(params![id], |row| {
+                let (kind, value) = (required(row, "kind", parse)?, row.get("value")?);
+                Ok(Subject { kind, value })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        old.sort();
+        let mut new = about.to_vec();
+        new.sort();
+        new.dedup();
+        if new == old {
+            // It may be said now by who knows it.
+            for subject in &new {
+                t.execute(
+                    "UPDATE subjects SET hosts = ?4
+                     WHERE incident_id = ?1 AND kind = ?2 AND value = ?3 AND hosts IS NOT ?4",
+                    params![
+                        id,
+                        subject.kind.as_str(),
+                        subject.value,
+                        hosts_of(subject, hosts)?
+                    ],
+                )?;
+            }
+            return Ok(());
+        }
+        t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+        is_about(t, id, &new, hosts)?;
+        // What a message told stays in it.
+        t.execute(
+            "UPDATE deliveries SET moved = 1
+             WHERE incident_id = ?1 AND shared_id IS NOT NULL AND status IS NULL",
+            params![id],
+        )?;
+        t.execute(
+            "UPDATE shared_messages SET renamed = renamed | 2
+             WHERE key <> ''
+               AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND moved)",
+            params![id],
+        )?;
+        Ok(())
     }
 
     fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
@@ -955,6 +1141,26 @@ impl Place<'_> {
     }
 }
 
+fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject], hosts: &Hosts) -> Result<()> {
+    let mut insert = t.prepare_cached(
+        "INSERT OR IGNORE INTO subjects (incident_id, kind, value, hosts) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for subject in about {
+        let hosts = hosts_of(subject, hosts)?;
+        insert.execute(params![id, subject.kind.as_str(), subject.value, hosts])?;
+    }
+    Ok(())
+}
+
+/// Nothing if only its name was said, as of nearly all.
+fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
+    let hosts = (subject.kind == SubjectKind::Server)
+        .then(|| hosts.get(&subject.value))
+        .flatten()
+        .filter(|hosts| !hosts.iter().eq([&subject.value]));
+    Ok(hosts.map(to_json).transpose()?)
+}
+
 /// The message about the last time has to say how this one came back, in each destination
 /// that is about to be told of it: not while it is silenced, nor where it does not go.
 fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
@@ -1001,6 +1207,41 @@ fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The incidents of `found`, which has a row for each thing they share with the one
+/// that is the first of `params`. The same problem at another time is not one.
+fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) -> Result<Relatives> {
+    let mut rows = t.prepare(&format!(
+        "WITH found AS ({found})
+         SELECT i.id, i.source, i.status, i.severity, i.title, i.first_seen,
+                json_group_array(json_object('kind', f.kind, 'value', f.value)) AS shared,
+                count(*) OVER () AS total
+         FROM found f JOIN incidents i ON i.id = f.incident_id
+         WHERE NOT EXISTS (SELECT 1 FROM incidents mine
+                           WHERE mine.id = ?1 AND mine.source = i.source AND mine.key = i.key)
+         GROUP BY i.id
+         ORDER BY i.status = 'open' DESC, i.first_seen DESC, i.id DESC
+         LIMIT {MAX_RELATIVES}"
+    ))?;
+    let mut relatives = Relatives::default();
+    let mut rows = rows.query(params)?;
+    while let Some(row) = rows.next()? {
+        relatives.total = row.get("total")?;
+        // What says the most goes first: only some are shown.
+        let mut shared: Vec<Subject> = json(row, "shared")?;
+        shared.sort();
+        relatives.some.push(Relative {
+            id: row.get("id")?,
+            source: row.get("source")?,
+            status: required(row, "status", status)?,
+            severity: required(row, "severity", parse)?,
+            title: row.get("title")?,
+            first_seen: time(row.get("first_seen")?)?,
+            shared,
+        });
+    }
+    Ok(relatives)
+}
+
 /// Writes down what happened to an incident, once it is as it says.
 fn record(
     t: &Transaction<'_>,
@@ -1039,6 +1280,7 @@ fn share(
     if grouping.is_empty() {
         return Ok(());
     }
+    let left = rekey(t, destination, grouping, now.as_millisecond())?;
     let new = t
         .prepare(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -1056,6 +1298,12 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
+        let left = left.get(&incident.id);
+        let mut key = key_of(t, rules, &incident)?;
+        // As in the message that it left with the others, even if it got worse since.
+        if let Some(with) = left.and_then(|left| left.with.as_ref()) {
+            key = rules.as_severe_as(with, &key);
+        }
         let before = previous(t, destination, &incident)?;
         let silenced = match &before {
             Some(before) => silenced_since(t, before.incident, incident.id)?,
@@ -1063,6 +1311,11 @@ fn share(
         };
         if let Some(before) = &before
             && !silenced
+            // What was heard of it in another server says nothing of this one.
+            && before
+                .key
+                .as_ref()
+                .is_some_and(|old| rules.alike(old, &key))
         {
             t.execute(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
@@ -1072,7 +1325,7 @@ fn share(
         if let Some(before) = &before
             // Who silenced it is told when the silence ends.
             && !silenced
-            && before.quiet(&incident, rules)
+            && before.quiet(&incident, rules, &key)
         {
             // However old it is: it is about the same.
             t.execute(
@@ -1089,50 +1342,47 @@ fn share(
             before.replace(t, destination, incident.id)?;
             continue;
         }
-        let key = rules.key(&incident);
-        // One that has not been sent, as when the network is down, takes
-        // whatever comes.
-        let there_is: Option<i64> = t
-            .query_row(
-                "SELECT id FROM shared_messages s
-                 WHERE destination = ?1 AND nature = ?2 AND key = ?3
-                   AND (NOT sent OR (joined_at >= ?4 AND created_at >= ?5))
-                   -- One that comes back takes the place that it had.
-                   AND (SELECT count(*) FROM deliveries
-                        WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
-                 ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
-                params![
-                    destination,
-                    incident.nature.as_str(),
-                    key,
-                    now - i64::from(rules.window_seconds) * 1_000,
-                    now - i64::from(rules.max_minutes) * 60_000,
-                    rules.max_alerts,
-                    before.as_ref().map(|before| before.incident),
-                    before.as_ref().and_then(|before| before.shared),
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let place = Joins {
+            destination,
+            nature: incident.nature,
+            rules,
+            now,
+        };
+        let there_is = place.message(
+            t,
+            &key,
+            before.as_ref().map(|before| before.incident),
+            before.as_ref().and_then(|before| before.shared),
+            None,
+        )?;
+        let until = left.and_then(|left| left.wait_until);
         let id = match there_is {
             Some(id) => {
                 t.execute(
-                    "UPDATE shared_messages SET joined_at = ?2 WHERE id = ?1",
-                    params![id, now],
+                    "UPDATE shared_messages SET joined_at = ?2,
+                            not_before = iif(sent, not_before,
+                                             min(not_before, ifnull(?3, not_before))),
+                            wait_until = min(wait_until, ifnull(?3, wait_until))
+                     WHERE id = ?1",
+                    params![id, now, until],
                 )?;
                 id
             }
             None => {
+                let wait = now + i64::from(rules.wait_seconds) * 1_000;
+                let wait = until.map_or(wait, |until| until.min(wait));
                 t.execute(
                     "INSERT INTO shared_messages
-                         (destination, nature, key, created_at, joined_at, not_before)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                         (destination, nature, key, created_at, joined_at, not_before,
+                          wait_until, tried_early)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5, ?6)",
                     params![
                         destination,
                         incident.nature.as_str(),
                         key,
                         now,
-                        now + i64::from(rules.wait_seconds) * 1_000,
+                        wait,
+                        left.is_some_and(|left| left.tried_early),
                     ],
                 )?;
                 t.last_insert_rowid()
@@ -1185,12 +1435,273 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// What an alert has in common with the others of its message. If it is not known all
+/// that it is about, it is only like itself, for when it comes back.
+fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<String> {
+    Ok(match rules.key(incident) {
+        Key::Shared(key) => key,
+        Key::Alone(values) => {
+            let (source, key): (String, String) = t.query_row(
+                "SELECT source, key FROM incidents WHERE id = ?1",
+                params![incident.id],
+                |row| Ok((row.get("source")?, row.get("key")?)),
+            )?;
+            // Written as the rules write it, because it is compared as text.
+            let by: serde_json::Value = serde_json::from_str(&values).map_err(corrupt)?;
+            serde_json::json!({ "by": by, "source": source, "key": key }).to_string()
+        }
+    })
+}
+
+/// How the message that an alert left was, so that it does not wait again.
+struct Left {
+    /// Not if the message was sent, which waits for nobody.
+    wait_until: Option<i64>,
+    /// By this alert or with it: not if it never failed.
+    tried_early: bool,
+    /// The key of the message, if it is still about the same.
+    with: Option<String>,
+}
+
+/// Where an alert may go.
+struct Joins<'a> {
+    destination: &'a str,
+    nature: Nature,
+    rules: &'a Rules,
+    now: i64,
+}
+
+impl Joins<'_> {
+    /// The message that takes it, if there is one. One that has not been sent, as when
+    /// the network is down, takes whatever comes.
+    fn message(
+        &self,
+        t: &Transaction<'_>,
+        key: &str,
+        // The last time of the same alert, and its message.
+        before: Option<i64>,
+        shared: Option<i64>,
+        except: Option<i64>,
+    ) -> Result<Option<i64>> {
+        Ok(t.query_row(
+            "SELECT id FROM shared_messages s
+             WHERE destination = ?1 AND nature = ?2 AND key = ?3 AND id IS NOT ?9
+               -- One that everybody left does not wait for anything.
+               AND (NOT sent AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)
+                    OR sent AND joined_at >= ?4 AND created_at >= ?5)
+               -- One that comes back takes the place that it had.
+               AND (SELECT count(*) FROM deliveries
+                    WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
+             ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
+            params![
+                self.destination,
+                self.nature.as_str(),
+                key,
+                self.now - i64::from(self.rules.window_seconds) * 1_000,
+                self.now - i64::from(self.rules.max_minutes) * 60_000,
+                self.rules.max_alerts,
+                before,
+                shared,
+                except,
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
+    }
+}
+
+/// Looks again at the messages of what has another name, or is about something else.
+/// The alerts that leave theirs, by their number, have none until they share again.
+fn rekey(
+    t: &Transaction<'_>,
+    destination: &str,
+    grouping: &Grouping,
+    now: i64,
+) -> Result<BTreeMap<i64, Left>> {
+    let mut left = BTreeMap::new();
+    let stale = t
+        .prepare(
+            // First the sent ones, which the others may join.
+            "SELECT id, nature, key, ifnull(new_key, key) AS new_key, sent, renamed & 1 AS named
+             FROM shared_messages WHERE destination = ?1 AND renamed <> 0
+             ORDER BY sent DESC, id",
+        )?
+        .query_map(params![destination], |row| {
+            Ok((
+                row.get::<_, i64>("id")?,
+                required(row, "nature", parse)?,
+                row.get::<_, String>("key")?,
+                row.get::<_, String>("new_key")?,
+                row.get::<_, bool>("sent")?,
+                row.get::<_, bool>("named")?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (id, nature, key, called, sent, named) in stale {
+        // Without groups for now, it waits until there are again.
+        let Some(rules) = grouping.get(&nature) else {
+            continue;
+        };
+        let members = t
+            .prepare(
+                "SELECT i.*, d.status IS NOT NULL AS told, d.moved AND d.status IS NULL AS moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                 WHERE d.shared_id = ?1",
+            )?
+            .query_map(params![id], |row| {
+                let (told, moved) = (row.get::<_, bool>("told")?, row.get::<_, bool>("moved")?);
+                Ok((incident(row)?, told, moved))
+            })?
+            .map(|member| {
+                let (member, told, moved) = member?;
+                Ok(Member {
+                    key: key_of(t, rules, &member)?,
+                    incident: member,
+                    told,
+                    moved,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        t.execute(
+            "UPDATE shared_messages SET renamed = 0, new_key = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        t.execute(
+            "UPDATE deliveries SET moved = 0 WHERE shared_id = ?1 AND moved",
+            params![id],
+        )?;
+        if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
+            continue;
+        }
+        // The ones that at most got a name: if the message was sent, that it told.
+        let any_told = sent && members.iter().any(|member| member.told);
+        let others = || {
+            let others = members.iter();
+            others.filter(move |one| !one.moved && (one.told || !any_told))
+        };
+        // The only key of some of them, if it is only one.
+        fn only<'a>(rules: &Rules, mut all: impl Iterator<Item = &'a Member>) -> Option<&'a str> {
+            let first = &all.next()?.key;
+            all.all(|one| rules.alike(first, &one.key)).then_some(first)
+        }
+        let like = |member: &Member| rules.alike(&called, &member.key);
+        // It is the message of what it was, with its name of now, whoever came first.
+        // Unless all of them are now of something else.
+        let name = if named && !others().any(like) {
+            only(rules, others()).unwrap_or(&called)
+        } else {
+            &called
+        };
+        let next = if sent || named && others().next().is_some() || members.iter().any(like) {
+            name
+        } else {
+            only(rules, members.iter()).unwrap_or(name)
+        };
+        let new_key = rules.as_severe_as(&key, next);
+        let joins = Joins {
+            destination,
+            nature,
+            rules,
+            now,
+        };
+        // The message goes with them, and still waits for as long as it had to. If another
+        // one takes them, they go to that one, as many as it may have. What a message
+        // told stays in it, even if now it is of more than one.
+        let another = !sent
+            && !rules.alike(&key, next)
+            && joins.message(t, &new_key, None, None, Some(id))?.is_some();
+        if !another {
+            t.execute(
+                "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
+                params![id, new_key],
+            )?;
+        }
+        for member in &members {
+            if sent && member.told {
+                continue;
+            }
+            let leaves = another || !rules.alike(next, &member.key);
+            // Where it is now nothing was heard of it, unless it only got the same name as
+            // the others, or the message of the last time is now of the same. One that
+            // leaves a sent message begins again: nobody would tell it later.
+            let known = if sent || rules.alike(&called, &member.key) {
+                rules.alike(name, &member.key)
+            } else {
+                previous(t, destination, &member.incident)?
+                    .and_then(|before| before.key)
+                    .is_some_and(|old| rules.alike(&old, &member.key))
+            };
+            if sent && leaves || !known {
+                t.execute(
+                    "UPDATE deliveries SET heard = NULL, knows = 0
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    params![member.incident.id, destination],
+                )?;
+            }
+            if leaves {
+                let mut was = leave(t, destination, member.incident.id)?;
+                // They all go to another message of the same.
+                was.with = rules.alike(next, &member.key).then(|| new_key.clone());
+                left.insert(member.incident.id, was);
+            }
+        }
+    }
+    Ok(left)
+}
+
+struct Member {
+    incident: Incident,
+    /// Of the message that it should be in.
+    key: String,
+    told: bool,
+    moved: bool,
+}
+
+/// Takes an alert that was not told out of its message. When to try again does not
+/// change: the destination may still be down.
+fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> {
+    let left = t.query_row(
+        "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until,
+                d.attempts > 0 AND s.tried_early AS tried_early
+         FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
+         WHERE d.incident_id = ?1 AND d.destination = ?2",
+        params![incident, destination],
+        |row| {
+            Ok(Left {
+                wait_until: row.get("wait_until")?,
+                tried_early: row.get("tried_early")?,
+                with: None,
+            })
+        },
+    )?;
+    // The message told the last time, and may still have to say that it ended.
+    t.execute(
+        "INSERT INTO deliveries (incident_id, destination, revision, status, severity, heard,
+                                 knows, back_as,
+                                 attempts, last_error, failed_as, next_attempt_at, shared_id)
+         SELECT p.id, d.destination, p.revision - 1, d.instead_of ->> 'status',
+                d.instead_of ->> 'severity', d.instead_of ->> 'heard',
+                d.instead_of ->> 'knows', p.returned_as, d.attempts, d.last_error, d.failed_as, d.next_attempt_at, d.shared_id
+         FROM deliveries d JOIN incidents p ON p.id = d.instead_of ->> 'incident'
+         WHERE d.incident_id = ?1 AND d.destination = ?2
+         ON CONFLICT DO NOTHING",
+        params![incident, destination],
+    )?;
+    t.execute(
+        "UPDATE deliveries SET shared_id = NULL, instead_of = NULL, tell_at = NULL
+         WHERE incident_id = ?1 AND destination = ?2",
+        params![incident, destination],
+    )?;
+    Ok(left)
+}
+
 /// The last time that a destination was to be told of a problem that came back.
 struct Previous {
     incident: i64,
     shared: Option<i64>,
     /// Of its message, if there is one and it was sent.
     nature: Option<Nature>,
+    /// The same, even if it was not sent.
+    key: Option<String>,
     heard: Option<Severity>,
     knows: bool,
 }
@@ -1204,10 +1715,11 @@ fn previous(
         return Ok(None);
     }
     Ok(t.query_row(
-        "SELECT p.id, d.shared_id, d.heard, d.knows, s.nature
+        "SELECT p.id, d.shared_id, d.heard, d.knows,
+                CASE WHEN s.sent THEN s.nature END AS nature, nullif(s.key, '') AS group_key
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
-             LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
+             LEFT JOIN shared_messages s ON s.id = d.shared_id
          WHERE i.id = ?1 AND p.status = 'resolved' AND p.first_seen >= i.recurring_since
          ORDER BY p.id DESC LIMIT 1",
         params![incident.id, destination],
@@ -1218,6 +1730,7 @@ fn previous(
                 knows: row.get("knows")?,
                 heard: optional(row, "heard", parse)?,
                 nature: optional(row, "nature", parse)?,
+                key: row.get("group_key")?,
             })
         },
     )
@@ -1242,10 +1755,11 @@ fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
 impl Previous {
     /// Whether now it does not have to make a sound: the destination knows that it
     /// keeps coming back, and heard of worse.
-    fn quiet(&self, incident: &Incident, rules: &Rules) -> bool {
+    fn quiet(&self, incident: &Incident, rules: &Rules, key: &str) -> bool {
         self.knows
             && rules.unstable(incident.episode)
             && self.nature == Some(incident.nature)
+            && self.key.as_ref().is_some_and(|old| rules.alike(old, key))
             && self.heard >= Some(incident.severity)
     }
 
@@ -1253,9 +1767,11 @@ impl Previous {
     fn replace(&self, t: &Transaction<'_>, destination: &str, by: i64) -> Result<()> {
         // If it could not be sent, that is still so: the wait does not start again.
         t.execute(
-            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
-                    tried = p.tried,
-                    next_attempt_at = max(d.next_attempt_at, p.next_attempt_at)
+            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error, failed_as = p.failed_as,
+                    next_attempt_at = max(d.next_attempt_at, p.next_attempt_at),
+                    instead_of = iif(p.status IS NULL, p.instead_of, json_object(
+                        'incident', p.incident_id, 'status', p.status,
+                        'severity', p.severity, 'heard', p.heard, 'knows', p.knows))
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
                AND p.incident_id = ?1 AND p.destination = ?2",
@@ -1274,7 +1790,8 @@ impl Previous {
 fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
     let mut waiting = t.prepare(
         "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds, i.severity,
-                d.severity AS told, iif(d.knows, d.heard, NULL) AS heard, d.tried, d.attempts
+                d.severity AS told, iif(d.knows, d.heard, NULL) AS heard,
+                d.attempts > 0 AS failed, d.failed_as
          FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
              JOIN known_incidents i ON i.id = d.incident_id
          WHERE s.destination = ?1 AND i.silenced_by IS NULL AND i.status <> 'resolved'
@@ -1297,16 +1814,12 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
         if row.get("holds")? {
             held.insert(id);
         }
-        // What was already as urgent when it was told, or when it failed, is not news.
-        let tried = optional(row, "tried", parse)?;
-        let known = [
-            optional(row, "told", parse)?,
-            optional(row, "heard", parse)?,
-            tried,
-        ];
-        // It may have failed before `tried` was written down.
-        let unsure = tried.is_none() && row.get::<_, i64>("attempts")? > 0;
-        if !unsure && !known.into_iter().flatten().any(urgent) {
+        // What was already as urgent when it was told, or when it failed, is not news. If
+        // it is not known how severe it was then, it may have been.
+        let failed = row.get("failed")? && optional(row, "failed_as", parse)?.is_none_or(urgent);
+        let told = optional(row, "told", parse)?.is_some_and(urgent)
+            || optional(row, "heard", parse)?.is_some_and(urgent);
+        if !failed && !told {
             news.insert(id);
         }
     }
@@ -1435,7 +1948,9 @@ fn told(
              severity = excluded.severity, refs = excluded.refs,
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
-             attempts = 0, last_error = NULL, tried = NULL",
+             attempts = 0, last_error = NULL, failed_as = NULL,
+             -- It may have changed while the message was on its way, which has it now.
+             moved = 0",
         params![
             incident.id,
             destination,
@@ -1453,6 +1968,8 @@ fn told(
 }
 
 fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
+    let mut about: Vec<Subject> = json(row, "about")?;
+    about.sort();
     Ok(Incident {
         id: row.get("id")?,
         source: row.get("source")?,
@@ -1464,6 +1981,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         service: row.get("service")?,
         labels: json(row, "labels")?,
         links: json(row, "links")?,
+        about,
         count: row.get("count")?,
         episode: row.get("episode")?,
         reminder: None,
@@ -1597,6 +2115,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_failed_before_an_update_waits_for_its_retry() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        // Nobody wrote down how severe it was.
+        let failed = "UPDATE deliveries SET attempts = 1, next_attempt_at = ?1";
+        let retry = at(900).as_millisecond();
+        let failed = store.run(move |t| Ok(t.execute(failed, params![retry])?));
+        failed.await.unwrap();
+        send(&store, Event::Firing(details("a", Severity::Critical)), 5).await;
+        share(&store, "", 5).await;
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    }
+
+    #[tokio::test]
     async fn a_group_is_deleted_after_its_incidents() {
         let store = Sqlite::in_memory().unwrap();
         send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
@@ -1658,6 +2191,72 @@ mod tests {
         assert_eq!(next.refs, ["m1"]);
         assert_eq!(next.members.len(), 1);
         assert_eq!(next.members[0].incident.title, "app-1 is down");
+    }
+
+    #[tokio::test]
+    async fn a_resurrected_group_gets_no_key_when_its_server_gets_a_name() {
+        let store = Sqlite::in_memory().unwrap();
+        let rules = "by = [\"server\"]";
+        let down = details("db-1", Severity::Warning).about(SubjectKind::Server, "10.20.0.31");
+        send(&store, Event::Firing(down), 0).await;
+        share(&store, rules, 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let id = group.members[0].incident.id;
+        assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        assert_eq!(store.prune(at(1)).await.unwrap(), 0);
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(3));
+        told.await.unwrap();
+
+        let server = crate::settings::Server {
+            name: "db-1".into(),
+            aliases: vec!["10.20.0.31".into()],
+            sites: Vec::new(),
+        };
+        let known = Known::new(&[server]).unwrap();
+        store.rename(known).await.unwrap();
+        share(&store, rules, 4).await;
+        let key: String = store
+            .run(|t| Ok(t.query_row("SELECT key FROM shared_messages", [], |row| row.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(key, "");
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_is_forgotten_if_it_is_not_known_where() {
+        for (key, expected) in [("[{\"server\":[\"db-1\"]}]", Some("critical")), ("", None)] {
+            let store = Sqlite::in_memory().unwrap();
+            let rules = "by = [\"server\"]";
+            let down = || {
+                let details = details("a", Severity::Warning);
+                Event::Firing(details.about(SubjectKind::Server, "db-1"))
+            };
+            send(&store, down(), 0).await;
+            share(&store, rules, 0).await;
+            let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+            let told = store.group_delivered("ops", group, vec!["m1".into()], at(0));
+            told.await.unwrap();
+            store
+                .run(move |t| {
+                    t.execute("UPDATE deliveries SET heard = 'critical'", [])?;
+                    t.execute("UPDATE shared_messages SET key = ?1", params![key])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            send(&store, Event::resolved("a"), 1).await;
+            send(&store, down(), 2).await;
+            share(&store, rules, 2).await;
+            let heard: Option<String> = store
+                .run(|t| {
+                    let last = "SELECT heard FROM deliveries ORDER BY incident_id DESC LIMIT 1";
+                    Ok(t.query_row(last, [], |row| row.get(0))?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(heard.as_deref(), expected, "{key}");
+        }
     }
 
     #[tokio::test]

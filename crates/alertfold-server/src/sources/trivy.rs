@@ -3,7 +3,7 @@
 
 use std::{cmp::Reverse, collections::BTreeMap};
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use serde::Deserialize;
 
 use super::{SourceError, name_and_tag};
@@ -27,9 +27,35 @@ enum Payload {
 #[serde(rename_all = "PascalCase")]
 struct Report {
     artifact_name: String,
+    /// Not there if somebody only says that an image is gone.
+    #[serde(default)]
+    artifact_type: Option<String>,
+    #[serde(default)]
+    metadata: Option<Metadata>,
     /// Not there when nothing was found.
     #[serde(default)]
     results: Option<Vec<Found>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Metadata {
+    #[serde(default)]
+    image_config: Option<ImageConfig>,
+}
+
+#[derive(Deserialize)]
+struct ImageConfig {
+    #[serde(default)]
+    config: Option<Built>,
+}
+
+/// What its Dockerfile left in it.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Built {
+    #[serde(default)]
+    labels: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +112,28 @@ impl Level {
 }
 
 impl Report {
+    /// The image, and where its code is, if whoever built it says so.
+    fn about(&self) -> Vec<Subject> {
+        let kind = self.artifact_type.as_deref().unwrap_or_default();
+        if !matches!(kind, "" | "container_image") {
+            return Vec::new();
+        }
+        let metadata = self.metadata.as_ref();
+        let image = metadata.and_then(|metadata| metadata.image_config.as_ref());
+        let built = image.and_then(|image| image.config.as_ref());
+        let labels = built.and_then(|built| built.labels.as_ref());
+        let code = labels.and_then(|labels| labels.get("org.opencontainers.image.source"));
+        let image = (SubjectKind::Image, &self.artifact_name);
+        let code = code.map(|code| (SubjectKind::Repository, code));
+        std::iter::once(image)
+            .chain(code)
+            .map(|(kind, value)| Subject {
+                kind,
+                value: value.clone(),
+            })
+            .collect()
+    }
+
     /// Each one once, though several packages may have it, the worst first.
     fn vulnerabilities(&self) -> Vec<Vulnerability> {
         let mut unique = BTreeMap::<&str, Vulnerability>::new();
@@ -166,14 +214,24 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         .first()
         .map_or(Severity::Info, |worst| worst.severity.severity());
     let without = format!("{what}: {} without a fix yet", count(&known));
+    let about = current.about();
     Ok(vec![
-        event(key.to_owned(), nature, severity, title, image, &fixed),
+        event(
+            key.to_owned(),
+            nature,
+            severity,
+            title,
+            image,
+            &about,
+            &fixed,
+        ),
         event(
             format!("{key}#known"),
             nature,
             Severity::Info,
             without,
             image,
+            &about,
             &known,
         ),
     ])
@@ -185,6 +243,7 @@ fn event(
     severity: Severity,
     title: String,
     image: &str,
+    about: &[Subject],
     vulnerabilities: &[Vulnerability],
 ) -> Event {
     if vulnerabilities.is_empty() {
@@ -210,6 +269,11 @@ fn event(
         .service(image);
     for found in vulnerabilities.iter().take(3) {
         details = details.link(&found.id, &found.url);
+    }
+    details.about = about.to_vec();
+    // The worst first, in case there are too many.
+    for found in vulnerabilities {
+        details = details.about(SubjectKind::Advisory, &found.id);
     }
     Event::Firing(details.clamp())
 }
@@ -270,6 +334,26 @@ mod tests {
             panic!("{event:?}")
         };
         details
+    }
+
+    #[test]
+    fn what_is_null_is_as_if_it_was_not_there() {
+        for changes in [
+            json!({"ArtifactType": null, "Metadata": null}),
+            json!({"Metadata": {"ImageConfig": null}}),
+            json!({"Metadata": {"ImageConfig": {"config": null}}}),
+        ] {
+            let mut body = report("acme/shop:2.4.1", &[("CVE-1", "HIGH", "2")]);
+            for (name, value) in changes.as_object().unwrap() {
+                body[name] = value.clone();
+            }
+            let events = parse(body.to_string().as_bytes(), None).unwrap();
+            let about = events.iter().find_map(|event| match event {
+                Event::Firing(details) => Some(&details.about),
+                _ => None,
+            });
+            assert_eq!(about.unwrap()[0].kind, SubjectKind::Image, "{changes}");
+        }
     }
 
     #[test]

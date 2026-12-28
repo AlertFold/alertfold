@@ -160,6 +160,17 @@ change-silence-ended = The silence ended
 change-resolved = Resolved
 change-quiet = Closed: its source stopped reporting it
 
+## Related alerts
+related-nearby = On the same server, around the same time
+related-nearby-note = They may have nothing to do with this one.
+related-same = About the same thing
+related-about-open = { $source }, open: { $shared }
+related-about-resolved = { $source }, resolved: { $shared }
+related-about-notice = { $source }, notice: { $shared }
+related-more = And { $count } more
+# At the end of a list of names.
+related-shared-more = { $count } more
+
 ## Trends
 trends-headline = { $count ->
     [one] { $count } alert in { $days } days
