@@ -18,9 +18,6 @@ shell-offline-snapshot = This is how things were on { $at }.
 shell-reload = Reload
 shell-failing-destinations = Alerts may not be reaching { $destinations }.
 shell-see-why = See why
-shell-hearing-title = When each source last sent something
-shell-heard-from = Heard from { $source } { $ago }
-shell-heard-none = No source has sent anything yet
 
 ## Not found
 not-found-title = There is no such page

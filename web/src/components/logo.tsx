@@ -9,3 +9,14 @@ export function Logo({ className }: { className?: string }) {
     </svg>
   )
 }
+
+/** Only the mark, for where the name does not fit. */
+export function LogoMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 32 26" fill="currentColor" className={className} aria-hidden>
+      <path d="M12 1h8L9 25H1z" />
+      <path d="M20 1h-8l11 24h8z" opacity={0.5} />
+      <path d="M12 1h8l-4 8.7z" />
+    </svg>
+  )
+}

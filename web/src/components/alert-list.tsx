@@ -32,7 +32,7 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
     <nav
       ref={box}
       aria-label={t('alert-other-list')}
-      className="narrow sticky top-14 -ml-3 max-h-[calc(100dvh-3.5rem)] self-start overflow-y-auto pt-1 pb-6 max-lg:hidden"
+      className="narrow sticky top-0 -ml-3 max-h-dvh self-start overflow-y-auto pt-1 pb-6 max-lg:hidden"
     >
       {!data && <Skeleton className="ml-3 h-80" />}
       <ul>

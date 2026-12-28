@@ -60,6 +60,6 @@ export default defineConfig({
   },
   server: {
     fs: { allow: ['.', '../locales'] },
-    proxy: { '/api': server, '/playground': server, '/style.css': server, '/theme.js': server },
+    proxy: { '/api': server, '/playground/preview': server, '/playground/send': server, '/theme.js': server },
   },
 })

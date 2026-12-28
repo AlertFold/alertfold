@@ -253,3 +253,79 @@ export type EngineHealth = { source: string, checked_at: string | null, problems
  * The last one that could be read.
  */
 reading: Reading | null, servers: Array<Server>, history: Array<Point>, };
+
+export type Variables = { icon: string, 
+/**
+ * How long it lasted, once resolved.
+ */
+duration: string | null, 
+/**
+ * How long without news of it, if that is why it was closed.
+ */
+quiet: string | null, 
+/**
+ * Which time in a row it is, if it keeps coming back.
+ */
+recurrence: string | null, 
+/**
+ * How long it has been open, if the message is a reminder.
+ */
+still_open: string | null, 
+/**
+ * How it came back, if it did after it ended.
+ */
+continuation: string | null, id: number, source: string, status: Status, nature: Nature, severity: Severity, title: string, summary: string, service: string | null, labels: { [key in string]: string }, links: Array<Link>, 
+/**
+ * The things that it is about, as `subjects` writes them.
+ */
+about: Array<Subject>, 
+/**
+ * Times it was reported.
+ */
+count: number, 
+/**
+ * Which time in a row it is, if it keeps ending and coming back.
+ */
+episode: number, 
+/**
+ * When the first of those times began.
+ */
+recurring_since: string, first_seen: string, last_seen: string, resolved_at: string | null, 
+/**
+ * How severe it was when it came back, if it did soon after it ended.
+ */
+returned_as: Severity | null, 
+/**
+ * Who said that they are on it.
+ */
+acknowledged_by: string | null, silenced: Silence | null, };
+
+export type Values = { title?: string, summary?: string, service?: string, source?: string, labels?: { [key in string]: string }, links?: Array<Link>, about?: Array<Subject>, count?: number, episode?: number, recurring_since?: string, first_seen?: string, last_seen?: string, resolved_at?: string, acknowledged_by?: string, silenced_by?: string, silenced_until?: string, };
+
+export type Try = { destination: string, 
+/**
+ * A real alert, instead of an example of this nature and severity.
+ */
+incident: number | null, nature: Nature, severity: Severity, status: Status, 
+/**
+ * Without it, the one of the configuration.
+ */
+template: string | null, values: Values, };
+
+export type Preview = { 
+/**
+ * The one used, if this channel has templates.
+ */
+template: string | null, 
+/**
+ * HTML if there is a template: only the tags that Telegram takes.
+ */
+text: string | null, error: string | null, 
+/**
+ * What to write in the configuration.
+ */
+config: string | null, nature: Nature, 
+/**
+ * What each variable is worth.
+ */
+values: Variables, };
