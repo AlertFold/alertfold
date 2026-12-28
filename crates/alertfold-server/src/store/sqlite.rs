@@ -1252,15 +1252,20 @@ mod tests {
             .group_delivered("ops", group, vec!["m1".into()], at(3))
             .await
             .unwrap();
-        // Assert the stored times directly, since `rules.key` is `"[]"` while the
-        // resurrected row stores `key = ''`.
+        // Assert the stored times directly, and match `rules.key` (`"[]"`) so
+        // `share()` below exercises timestamp expiration rather than the empty key.
         let times: (i64, i64) = store
             .run(move |t| {
-                Ok(t.query_row(
+                let times = t.query_row(
                     "SELECT created_at, joined_at FROM shared_messages WHERE id = ?1",
                     params![group_id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
-                )?)
+                )?;
+                t.execute(
+                    "UPDATE shared_messages SET key = '[]' WHERE id = ?1",
+                    params![group_id],
+                )?;
+                Ok(times)
             })
             .await
             .unwrap();
