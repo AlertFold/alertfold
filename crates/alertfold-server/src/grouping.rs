@@ -207,7 +207,8 @@ impl Rules {
                     let mut about: Vec<_> = about.map(|subject| &subject.value).collect();
                     known &= !about.is_empty();
                     about.sort();
-                    json!(about)
+                    // A website may have the name of a server, if the rules change.
+                    json!({ kind.as_str(): about })
                 }
             });
         }

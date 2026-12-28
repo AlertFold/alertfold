@@ -1302,7 +1302,7 @@ fn share(
                         now,
                         if urgent { now } else { wait },
                         wait,
-                        left.is_some_and(|left| left.tried_early),
+                        left.is_some_and(|left| left.failed && left.tried_early),
                     ],
                 )?;
                 t.last_insert_rowid()
@@ -1415,7 +1415,7 @@ fn rekey(
         };
         let members = t
             .prepare(
-                "SELECT i.*, d.moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                "SELECT i.*, d.moved AND d.status IS NULL AS moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.shared_id = ?1",
             )?
             .query_map(params![id], |row| {
@@ -1528,9 +1528,9 @@ fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> 
     // The message told the last time, and may still have to say that it ended.
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, back_as,
-                                 next_attempt_at, shared_id)
+                                 attempts, last_error, next_attempt_at, shared_id)
          SELECT p.id, d.destination, p.revision - 1, p.status, p.severity, p.returned_as,
-                d.next_attempt_at, d.shared_id
+                d.attempts, d.last_error, d.next_attempt_at, d.shared_id
          FROM deliveries d JOIN incidents p ON p.id = d.instead_of
          WHERE d.incident_id = ?1 AND d.destination = ?2
          ON CONFLICT DO NOTHING",
@@ -1761,7 +1761,9 @@ fn told(
              severity = excluded.severity, refs = excluded.refs,
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
-             attempts = 0, last_error = NULL",
+             attempts = 0, last_error = NULL,
+             -- It may have changed while the message was on its way, which has it now.
+             moved = 0",
         params![
             incident.id,
             destination,
@@ -1997,7 +1999,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_was_heard_is_forgotten_if_it_is_not_known_where() {
-        for (key, expected) in [("[[\"db-1\"]]", Some("critical")), ("", None)] {
+        for (key, expected) in [("[{\"server\":[\"db-1\"]}]", Some("critical")), ("", None)] {
             let store = Sqlite::in_memory().unwrap();
             let rules = "by = [\"server\"]";
             let down = || {

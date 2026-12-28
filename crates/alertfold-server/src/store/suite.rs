@@ -82,6 +82,10 @@ macro_rules! store_suite {
             one_that_changes_of_server_while_it_waits_changes_of_message,
             what_a_sent_message_did_not_tell_changes_of_message,
             a_name_and_another_server_at_once_do_not_mix,
+            one_that_changes_of_server_while_it_is_sent_stays_in_its_message,
+            what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was,
+            only_what_failed_takes_its_early_attempt_along,
+            a_website_does_not_join_a_server_when_the_rules_change,
             one_that_leaves_an_urgent_message_waits_as_it_had_to,
             one_that_changes_of_server_after_a_failure_still_waits,
             one_that_waits_alone_takes_its_message_to_the_other_server,
@@ -1883,6 +1887,112 @@ pub async fn what_a_sent_message_did_not_tell_changes_of_message<S: Store>(
     assert_eq!(group.members[0].incident.title, "b is down");
 }
 
+pub async fn one_that_changes_of_server_while_it_is_sent_stays_in_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\"]";
+    for named in [false, true] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+        share(&store, rules, 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let id = group.id;
+        tell(&store, "a", 1, &[(Machine, "app-1")]).await;
+        if named {
+            let known = known(&[("app-2", "app-1", &[])]);
+            store.rename(known).await.unwrap();
+        }
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(1));
+        told.await.unwrap();
+        share(&store, rules, 2).await;
+        send(&store, Event::resolved("a"), 3).await;
+        share(&store, rules, 3).await;
+        // Its end is told where it was.
+        let group = next_group(&store, 3).await.unwrap();
+        assert_eq!((group.id, group.refs.as_slice()), (id, &["m1".into()][..]));
+        assert_eq!(group.members[0].incident.status, Status::Resolved);
+    }
+}
+
+pub async fn what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    // It takes the place of the last time, and could not be told.
+    send(&store, Event::resolved("a"), 1).await;
+    tell(&store, "a", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    let group = next_group(&store, 2).await.unwrap();
+    let (id, ids) = (
+        group.id,
+        group.members.iter().map(|m| m.incident.id).collect(),
+    );
+    let failed = store.failed("ops", ids, "down".into(), at(900));
+    failed.await.unwrap();
+    tell(&store, "a", 3, &[(Server, "app-1")]).await;
+    assert!(messages_at(&store, rules, 3).await.is_empty());
+    let mut found = false;
+    while let Some(group) = next_group(&store, 900).await {
+        assert!(group.members.iter().all(|m| m.attempts == 1), "{group:?}");
+        found |= group.id == id;
+        let refs = vec!["m1".into()];
+        let told = store.group_delivered("ops", group, refs, at(900));
+        told.await.unwrap();
+    }
+    assert!(found);
+}
+
+pub async fn only_what_failed_takes_its_early_attempt_along<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    let critical = |key: &str, server: &str| {
+        Event::Firing(details(key, Severity::Critical).about(Server, server))
+    };
+    let fail = async |second, next| {
+        let group = next_group(&store, second).await.unwrap();
+        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let failed = store.failed("ops", ids, "down".into(), at(next));
+        failed.await.unwrap();
+    };
+    send(&store, critical("a", "db-1"), 0).await;
+    share(&store, rules, 0).await;
+    fail(0, 900).await;
+    // This one uses the early attempt, which fails before the last one comes.
+    send(&store, critical("b", "db-1"), 1).await;
+    share(&store, rules, 1).await;
+    fail(1, 901).await;
+    tell(&store, "c", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    tell(&store, "c", 3, &[(Server, "app-1")]).await;
+    share(&store, rules, 3).await;
+    fail(3, 903).await;
+    // Nobody used the one of the new message.
+    send(&store, critical("d", "app-1"), 4).await;
+    share(&store, rules, 4).await;
+    let group = next_group(&store, 4).await.unwrap();
+    assert_eq!(group.members.len(), 2, "{group:?}");
+}
+
+pub async fn a_website_does_not_join_a_server_when_the_rules_change<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server, Site};
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "shop.example.com")]).await;
+    share(&store, "by = [\"server\"]\nwait_seconds = 10", 0).await;
+    tell(&store, "b", 1, &[(Site, "shop.example.com")]).await;
+    let rules = "by = [\"site\"]\nwait_seconds = 10";
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert!(messages_at(&store, rules, 1).await.is_empty());
+    assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
 pub async fn a_name_and_another_server_at_once_do_not_mix<S: Store>(new: impl AsyncFn() -> S) {
     use SubjectKind::Server as Machine;
     let rules = "by = [\"server\"]\nwait_seconds = 10";
@@ -2207,6 +2317,14 @@ pub async fn whatever_happens_a_message_is_of_one_server_and_in_time<S: Store>(
                     let same = group.members.iter().all(|member| servers(member) == one);
                     assert!(same, "{what}");
                 }
+                // It may change while the message is on its way.
+                if second < 40 && any(4) == 0 {
+                    let one = &group.members[0].incident;
+                    let key = one.title.trim_end_matches(" is down");
+                    let details = details(key, one.severity);
+                    let details = details.about(Machine, places[any(3) as usize].1);
+                    send(&store, known.read(Event::Firing(details)), second).await;
+                }
                 if fails && first && any(3) == 0 {
                     let next = second + RETRY;
                     let ids = group.members.iter().map(|m| m.incident.id).collect();
@@ -2233,5 +2351,16 @@ pub async fn whatever_happens_a_message_is_of_one_server_and_in_time<S: Store>(
         }
         let left = store.next_attempt("ops").await.unwrap();
         assert_eq!(left, None, "seed {seed}");
+        // And the end of each one is told where it was.
+        for key in 0..6 {
+            send(&store, Event::resolved(format!("k{key}")), 300).await;
+        }
+        share(&store, rules, 300).await;
+        while let Some(group) = next_group(&store, 300).await {
+            assert!(!group.refs.is_empty(), "seed {seed}: {group:?}");
+            let refs = group.refs.clone();
+            let told = store.group_delivered("ops", group, refs, at(300));
+            told.await.unwrap();
+        }
     }
 }
