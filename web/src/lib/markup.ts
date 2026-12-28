@@ -244,12 +244,15 @@ export function toggle(source: string, start: number, end: number, open: string)
     return apply(source, around(pieces, start, end, open, close), start, end)
   }
   const edits: Edit[] = []
+  let outer: Tag | undefined
   for (const opener of pairs(pieces, name)) {
     const closer = opener.partner
     if (closer.start < start || opener.end > end) continue
     edits.push({ at: opener.start, until: opener.end }, { at: closer.start, until: closer.end })
-    // Only what is selected loses it, unless nothing is.
-    if (start === end) continue
+    // Only what is selected loses it, unless nothing is. The outer one already
+    // gives it back to what is around, also for those inside it.
+    if (start === end || (outer && opener.end <= outer.partner.start)) continue
+    outer = opener
     if (opener.end < start) edits.push(...around(pieces, opener.end, start, opener.raw, closer.raw))
     if (end < closer.start) edits.push(...around(pieces, end, closer.start, opener.raw, closer.raw))
   }
@@ -303,7 +306,8 @@ export function tidy(given: Selected): Selected {
 export function when(source: string, start: number, end: number, condition: string): Selected {
   const pieces = read(source)
   if (start === end) {
-    start = source.lastIndexOf('\n', start - 1) + 1
+    // From before the first character, it would still look at that one.
+    start = start === 0 ? 0 : source.lastIndexOf('\n', start - 1) + 1
     const next = source.indexOf('\n', end)
     end = next < 0 ? source.length : next
   }

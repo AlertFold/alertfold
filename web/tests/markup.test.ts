@@ -51,6 +51,7 @@ test('gives and takes a format', () => {
     ['a <b>[b]</b> c', 'a [b] c'],
     ["<b>one [two] three</b>", "<b>one</b> [two] <b>three</b>"],
     ['<strong>on|e</strong>', 'on|e'],
+    ['<b>a<strong>b [c] d</strong>e</b>', '<b>a</b><b>b</b> [c] <b>d</b><b>e</b>'],
     ['a|', 'a<b>|</b>'],
     // Without crossing the tags that are there.
     ["[a <i>b] c</i>", "[<b>a</b> <i><b>b</b>] c</i>"],
@@ -84,6 +85,7 @@ test('writes over the selection without breaking the rest', () => {
 test('shows something only if there is a value', () => {
   for (const [before, after] of [
     ['a\nb|b\nc', 'a\n{%- if service %}\nbb\n{%- endif %}\nc'],
+    ['|\nb', '{% if service %}{% endif %}\nb'],
     ['a [b] c', 'a {% if service %}b{% endif %} c'],
     ['a <b>[b</b> c]', 'a {% if service %}<b>b</b> c{% endif %}'],
   ]) {
