@@ -73,7 +73,7 @@ export function Shell() {
               to="/config"
               icon={SlidersHorizontal}
               title="Setup"
-              active={inside(pathname, '/config') || pathname === '/playground'}
+              active={inside(pathname, '/config') || inside(pathname, '/playground')}
             />
           </nav>
           <div className="flex flex-1 items-center justify-end lg:flex-col lg:pt-4">

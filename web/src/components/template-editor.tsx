@@ -249,7 +249,9 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
         <select
           aria-label="Show the selection, or its line, only if there is a value"
           value=""
-          onChange={(event) => writer.current!.when(event.target.value)}
+          onChange={(event) => {
+            if (event.target.value) writer.current!.when(event.target.value)
+          }}
           className={cn(TOOL, 'max-w-28')}
         >
           <option value="">Only if…</option>
@@ -298,11 +300,13 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
       await navigator.clipboard.writeText(text.current!.textContent)
       setCopied('Copied')
     } catch {
+      if (!text.current) return
       // Without HTTPS there is no clipboard.
-      getSelection()?.selectAllChildren(text.current!)
+      getSelection()?.selectAllChildren(text.current)
       setCopied('Selected')
     }
-    timer.current = setTimeout(() => setCopied('Copy'), 1_500)
+    // It may have been closed while the browser asked.
+    if (text.current) timer.current = setTimeout(() => setCopied('Copy'), 1_500)
   }
   return (
     <>

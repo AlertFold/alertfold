@@ -98,6 +98,18 @@ test('a condition goes around whole pieces, also if only a part is selected', ()
   }
 })
 
+test('a condition on an else goes around all of its block', () => {
+  for (const block of [
+    '{% if x %}a{% else %}b{% endif %}',
+    '{% if x %}a{% elif y %}b{% else %}c{% endif %}',
+    '{% for x in y %}{% if x %}a{% endif %}{% else %}b{% endfor %}',
+  ]) {
+    const at = block.lastIndexOf('{% else %}')
+    const { source } = when(`1 ${block} 2`, at + 2, at + 12, 'service')
+    assert.equal(source, `1 {% if service %}${block}{% endif %} 2`)
+  }
+})
+
 test('what is written is text, but for Jinja', () => {
   assert.equal(encode('a < b & &lt; {{ x < 1 }}'), 'a &lt; b & &amp;lt; {{ x < 1 }}')
 })

@@ -58,5 +58,5 @@ export default defineConfig({
     // Of what is in the scripts, which has to go with them.
     license: { fileName: 'assets/licenses.md' },
   },
-  server: { proxy: { '/api': server, '/playground/': server, '/theme.js': server } },
+  server: { proxy: { '/api': server, '/playground/preview': server, '/playground/send': server, '/theme.js': server } },
 })

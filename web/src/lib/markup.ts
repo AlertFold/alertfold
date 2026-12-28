@@ -313,7 +313,9 @@ export function when(source: string, start: number, end: number, condition: stri
     for (const piece of pieces) {
       if (piece.type === 'text' || piece.end <= start || piece.start >= end) continue
       const partner = piece.type === 'tag' || piece.type === 'block' ? piece.partner : undefined
-      for (const part of [piece, partner]) {
+      // An `else` is nothing without its block.
+      const owner = pieces.find((one) => one.type === 'block' && one.middles.some((middle) => middle === piece))
+      for (const part of [piece, partner, owner]) {
         if (part && !inside(part, start, end)) {
           start = Math.min(start, part.start)
           end = Math.max(end, part.end)
