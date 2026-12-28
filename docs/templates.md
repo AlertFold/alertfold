@@ -31,7 +31,7 @@ from the alert are escaped automatically.
 | `first_seen`, `last_seen`, `resolved_at` | Timestamps |
 | `duration` | How long the alert was open. Only set once it is resolved |
 | `recurrence` | Which time in a row it is, such as `3rd time in 20m`. Only set if it came back within 30 minutes |
-| `still_open` | How long the alert has been open, such as `Still open after 4h 0m`. Only set in [reminders](grouping.md#reminders) |
+| `still_open` | How long the alert has been open, such as `Still open after 4h 0m`. Only set in reminders, which are part of [grouping](grouping.md) |
 | `continuation` | How the alert came back within 30 minutes of being resolved, such as `Escalated: it came back as critical`. `duration` and `quiet` aren't set then |
 | `returned_as` | The severity it came back with |
 | `episode`, `recurring_since` | The same as a number, and when the first of those times began |
