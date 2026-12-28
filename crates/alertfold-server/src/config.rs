@@ -7,6 +7,9 @@ use serde::Deserialize;
 
 use crate::settings::{Destination, Place, Route, Secret, Settings, Source};
 
+/// The token of a source cannot be shorter, and the password of the web should not.
+pub const MIN_SECRET_LENGTH: usize = 16;
+
 #[derive(Debug)]
 pub struct Config<S = Secret> {
     pub listen: SocketAddr,
@@ -26,11 +29,11 @@ pub struct Access<S = Secret> {
 }
 
 impl Access {
-    /// Whether the password is shorter than what the token of a source needs.
-    /// Nothing here limits how many can be tried.
+    /// Whether the password is easy to guess, as nothing limits how many can be
+    /// tried. It counts characters, and the check of the tokens counts bytes.
     pub fn has_short_password(&self) -> bool {
         let password = self.password.as_ref();
-        password.is_some_and(|password| password.expose().chars().count() < 16)
+        password.is_some_and(|password| password.expose().chars().count() < MIN_SECRET_LENGTH)
     }
 }
 

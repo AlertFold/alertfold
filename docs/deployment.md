@@ -10,7 +10,7 @@ messages. Choose at least one of these methods to protect it:
 | Method | Setup | Recommended for |
 |---|---|---|
 | **Single sign-on** | Forward authentication in your reverse proxy: Traefik [`ForwardAuth`](https://doc.traefik.io/traefik/middlewares/http/forwardauth/), Caddy [`forward_auth`](https://caddyserver.com/docs/caddyfile/directives/forward_auth) or nginx [`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html), with an identity provider such as [authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/), [Authelia](https://www.authelia.com/integration/proxies/introduction/) or [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) | Teams. Each person has their own account, with two-factor authentication if the provider supports it |
-| **HTTP Basic authentication** | Set `password` in `[web]`. Use a long random password, such as what `openssl rand -hex 32` says, and only over HTTPS. Alertfold warns when it starts if it has fewer than 16 characters | One person or a small team |
+| **HTTP Basic authentication** | Set `password` in `[web]`. Use a long random password, such as one generated with `openssl rand -hex 32`, and only over HTTPS. Alertfold warns when it starts if it has fewer than 16 characters | One person or a small team |
 | **VPN** | Don't expose Alertfold to the internet. Reach it through WireGuard, Tailscale or similar | Private networks |
 | **IP allowlist** | Restrict access by address in the reverse proxy, for example with Traefik's [`IPAllowList`](https://doc.traefik.io/traefik/middlewares/http/ipallowlist/) | An extra layer when you have a fixed address |
 

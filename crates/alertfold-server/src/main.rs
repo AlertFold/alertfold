@@ -6,7 +6,7 @@ use std::{
 use alertfold::{
     app::{self, App},
     channels::telegram::onboarding,
-    config::Config,
+    config::{Config, MIN_SECRET_LENGTH},
     demo, http,
     settings::Destination,
     store::{Sqlite, Store},
@@ -120,7 +120,10 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         );
     }
     if config.access.has_short_password() {
-        warn!("the password of the web is shorter than 16 characters: use a long random one");
+        warn!(
+            "the password of the web is shorter than {MIN_SECRET_LENGTH} characters: \
+             use a long random one"
+        );
     }
     let (stop, stopped) = watch::channel(false);
     let (app, mut tasks) = App::start(config.access, config.settings, store, &stopped).await?;
