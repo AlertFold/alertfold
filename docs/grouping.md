@@ -286,7 +286,7 @@ In a destination with `grouping`, those attacks don't send a message each:
 - **What nobody blocked** notifies you as any other alert, grouped by type of attack.
 - **If there are many more than usual**, you get an alert of severity `warning` for that type. That
   is at least 10 different addresses in 15 minutes, and 4 times the average of the last 7 days. With
-  less than a day of history, it takes 20 addresses.
+  no attacks from more than a day ago to compare with, it takes 20 addresses.
 
 That alert notifies you again if the addresses double, but not in the first 15 minutes nor if
 somebody has acknowledged it. It is resolved after an hour without that many.

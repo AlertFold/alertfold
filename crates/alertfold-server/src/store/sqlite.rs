@@ -213,6 +213,19 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn only_for(&self, id: i64, destinations: Vec<String>) -> Result<()> {
+        self.run(move |t| {
+            t.execute(
+                "DELETE FROM deliveries
+                 WHERE incident_id = ?1
+                   AND destination NOT IN (SELECT value FROM json_each(?2))",
+                params![id, to_json(&destinations)?],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize> {
         let source = source.to_owned();
         self.run(move |t| {

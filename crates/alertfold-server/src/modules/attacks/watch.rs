@@ -10,6 +10,7 @@ use std::{
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -27,6 +28,8 @@ const EVERY: Duration = Duration::from_secs(15);
 /// The messages of what goes on change at most this often.
 const CHANGES: SignedDuration = SignedDuration::from_secs(60);
 
+/// After a day, how long it waits for what was still being written.
+const LATE: SignedDuration = SignedDuration::from_mins(1);
 /// In this time there have to be many addresses.
 const WINDOW: SignedDuration = SignedDuration::from_mins(15);
 /// It is over after this long without that many.
@@ -40,6 +43,7 @@ const TIMES_USUAL: f64 = 4.0;
 
 const MAX_TYPES: usize = 10;
 const MAX_NAMES: usize = 3;
+const MAX_ID: usize = 300;
 /// The addresses that there were when it was last told with a sound.
 const TOLD: &str = "told_addresses";
 /// And when that was.
@@ -75,7 +79,15 @@ impl Audience {
     /// The name of a source cannot have a slash.
     fn id(&self) -> String {
         let sources: Vec<_> = self.sources.iter().map(String::as_str).collect();
-        sources.join("/")
+        let sources = sources.join("/");
+        // In a label it would be cut, and then it would be of nobody.
+        if sources.chars().count() > MAX_ID {
+            return Sha256::digest(sources)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+        }
+        sources
     }
 
     fn hits<'a>(&self, hits: &'a VecDeque<(i64, Hit)>) -> Vec<&'a Hit> {
@@ -135,20 +147,15 @@ impl Watch {
             .collect();
         // Once more those of the last minute: one may have been on its way.
         let from = match self.read_until {
-            Some(until) => until - SignedDuration::from_mins(1),
+            Some(until) => until - LATE,
             None => now - HISTORY,
         };
         let names = tools.keys().cloned().collect();
-        let mut new = app.store.since(names, from).await?;
-        new.reverse();
-        let known: BTreeSet<_> = self
-            .hits
-            .iter()
-            .rev()
-            .take_while(|(_, hit)| hit.at >= from)
-            .map(|(id, _)| *id)
-            .collect();
-        for incident in new.into_iter().filter(|one| !known.contains(&one.id)) {
+        let new = app.store.since(names, from).await?;
+        // Those that were there may say something else now.
+        let again: BTreeSet<_> = new.iter().map(|incident| incident.id).collect();
+        self.hits.retain(|(id, _)| !again.contains(id));
+        for incident in new {
             let (id, Some(tool)) = (incident.id, tools.get(&incident.source)) else {
                 continue;
             };
@@ -174,7 +181,7 @@ impl Watch {
             };
             self.hits.push_back((id, hit));
         }
-        // One may have been written after others that came later.
+        // The oldest first, also if one was written after others that came later.
         let hits = self.hits.make_contiguous();
         hits.sort_by_key(|(id, hit)| (hit.at, *id));
         self.read_until = Some(now);
@@ -197,7 +204,10 @@ impl Watch {
     ) -> Result<(), StoreError> {
         self.read(app, now).await?;
         self.surges(app, now).await?;
-        self.days(app, now, zone).await
+        if has_sources(app) {
+            self.days(app, now, zone).await?;
+        }
+        Ok(())
     }
 
     async fn surges(&self, app: &App, now: Timestamp) -> Result<(), StoreError> {
@@ -266,16 +276,16 @@ impl Watch {
         // What goes on is not what is usual, unless it goes on for days.
         let began = open.map_or(now, |surge| surge.first_seen.max(now - DAY));
         let usual = usual(hits, first, began - WINDOW);
-        let least = if began - DAY < first {
-            LEAST_AT_FIRST
-        } else {
-            LEAST.max((usual * TIMES_USUAL).ceil() as usize)
+        let usual = (began - DAY >= first).then_some(usual);
+        let least = match usual {
+            None => LEAST_AT_FIRST,
+            Some(usual) => LEAST.max((usual * TIMES_USUAL).ceil() as usize),
         };
         let there_are = most(hits, now, now);
         let key = format!("surge/{}/{kind}", audience.id());
         let Some(surge) = open else {
             if there_are >= least {
-                info!(kind, addresses = there_are, usual, "many more attacks");
+                info!(kind, addresses = there_are, ?usual, "many more attacks");
                 let since = now - WINDOW;
                 let details = surge_of(kind, hits, since, there_are, (there_are, now), usual);
                 let event = Event::Firing(audience.says(Details { key, ..details }));
@@ -312,7 +322,10 @@ impl Watch {
         if !doubled && (&details.title, &details.summary) == (&surge.title, &surge.summary) {
             return Ok(());
         }
-        let event = routed(Event::Firing(details), audience.names());
+        // The configuration may have changed since it was opened.
+        let names = audience.names();
+        app.store.only_for(surge.id, names.clone()).await?;
+        let event = routed(Event::Firing(details), names);
         if doubled {
             info!(kind, addresses = there_are, "twice as many attacks");
             app.store.ingest_again(SOURCE, event, now).await?;
@@ -327,6 +340,8 @@ impl Watch {
     async fn days(&mut self, app: &App, now: Timestamp, zone: &TimeZone) -> Result<(), StoreError> {
         let day_of_time = |at: Timestamp| zone.to_datetime(at).date();
         let today = day_of_time(now);
+        // Those before this one are over.
+        let current = day_of_time(now - LATE);
         let mark = |name: &str| format!("{SOURCE}/{name}");
         // Of all of them: one that starts to hear of days does not hear of the old ones.
         for destination in &app.settings.destinations {
@@ -340,7 +355,7 @@ impl Watch {
                     .insert(name.clone(), day_of_time(last.unwrap_or(now)));
             }
         }
-        let since = now - SignedDuration::from_hours(48);
+        let since = now - HISTORY - DAY;
         let known = app.store.since(vec![SOURCE.to_owned()], since).await?;
         let mut events = Vec::new();
         for audience in app.audiences(Severity::Info) {
@@ -354,7 +369,7 @@ impl Watch {
             for (day, hits) in days {
                 // A message that can change is there since the first attack of the day.
                 let hears = |one: &&Listens| {
-                    let owed = day < today && self.told.get(&one.name).is_some_and(|&t| t <= day);
+                    let owed = day < current && self.told.get(&one.name).is_some_and(|&t| t <= day);
                     one.how == Attacks::Daily && (owed || one.can_edit && day == today)
                 };
                 let to = audience.destinations.iter().filter(hears);
@@ -374,6 +389,13 @@ impl Watch {
                 {
                     continue;
                 }
+                // Those that had it with another configuration do not get what is new.
+                let daily = audience.destinations.iter();
+                let daily = daily.filter(|one| one.how == Attacks::Daily);
+                let daily = daily.map(|one| one.name.clone()).collect();
+                if let Some(one) = before {
+                    app.store.only_for(one.id, daily).await?;
+                }
                 events.push(routed(Event::Notice(details), to));
             }
         }
@@ -383,9 +405,9 @@ impl Watch {
         }
         // Last: if something fails, they are told the next time.
         for (name, told) in &mut self.told {
-            if *told < today {
+            if *told < current {
                 app.store.ingest(&mark(name), Vec::new(), now).await?;
-                *told = today;
+                *told = current;
             }
         }
         Ok(())
@@ -472,7 +494,7 @@ fn surge_of(
     since: Timestamp,
     peak: usize,
     told: (usize, Timestamp),
-    usual: f64,
+    usual: Option<f64>,
 ) -> Details {
     let hits: Vec<_> = hits.iter().copied().filter(|hit| hit.at > since).collect();
     let open = hits.iter().filter(|hit| hit.outcome == Outcome::Allowed);
@@ -480,8 +502,14 @@ fn surge_of(
         0 => String::new(),
         open => format!(", {open} not blocked"),
     };
+    let usual = match usual {
+        // Nobody knows yet.
+        None => String::new(),
+        Some(usual) if usual < 1.0 => ", usually less than 1".to_owned(),
+        Some(usual) => format!(", usually {usual:.0}"),
+    };
     let mut lines = vec![
-        format!("At most in 15 minutes: {peak} addresses, usually {usual:.0}"),
+        format!("At most in 15 minutes: {peak} addresses{usual}"),
         format!("Attacks: {}{open}", from_addresses(&hits)),
     ];
     for (name, all) in [
@@ -544,11 +572,19 @@ fn day_of(sources: &str, day: Date, hits: &[&Hit]) -> Details {
     .label("day", day.to_string())
 }
 
+fn has_sources(app: &App) -> bool {
+    let mut sources = app.settings.sources.iter();
+    sources.any(|source| tool(source.kind).is_some())
+}
+
 pub async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
     let (mut watch, zone) = (Watch::default(), TimeZone::system());
     loop {
-        if let Err(error) = watch.look(&app, Timestamp::now(), &zone).await {
-            warn!(%error, "cannot look at the attacks");
+        match watch.look(&app, Timestamp::now(), &zone).await {
+            // What was open from another configuration is closed, and there is no more.
+            Ok(()) if !has_sources(&app) => return,
+            Ok(()) => {}
+            Err(error) => warn!(%error, "cannot look at the attacks"),
         }
         tokio::select! {
             () = tokio::time::sleep(EVERY) => {}
@@ -650,6 +686,29 @@ mod tests {
                 .unwrap();
         }
 
+        /// It starts again, with this as the only destination of fail2ban.
+        async fn restrict(&mut self, to: &str) {
+            // Its own jobs have to end first.
+            while Arc::strong_count(&self.app) > 1 {
+                tokio::task::yield_now().await;
+            }
+            let app = Arc::get_mut(&mut self.app).unwrap();
+            app.settings.sources[1].allowed_destinations = Some(vec![to.to_owned()]);
+            self.watch = Watch::default();
+        }
+
+        /// All that the next message of the chat says, new or not.
+        async fn chat(&self, minute: i64) -> Option<String> {
+            let rules = Arc::new(Default::default());
+            let next = self.app.store.next_pending("chat", rules, at(minute));
+            let Some(Next::One(one)) = next.await.unwrap() else {
+                return None;
+            };
+            let told = self.app.store.delivered("chat", &one, vec!["m".into()]);
+            told.await.unwrap();
+            Some(format!("{}\n{}", one.incident.title, one.incident.summary))
+        }
+
         /// The titles that make a sound, or at least are a new message, in each one.
         async fn look(&mut self, minute: i64) -> [Vec<String>; 2] {
             self.watch
@@ -711,16 +770,19 @@ mod tests {
         let open = "192.0.2.3 was attacking: ssh-bf";
         assert_eq!(story.look(2).await, [[open], [open]]);
         assert_eq!(story.look(600).await, [[""; 0]; 2]);
-        // The email arrives when the day is over, and only once.
-        let title = format!("{day}3 from 2 addresses");
-        assert_eq!(story.look(1_440).await, [vec![], vec![title.clone()]]);
+        // The email arrives when the day is over, and only once. It has what was written
+        // when the next one had begun.
+        assert_eq!(story.look(1_440).await, [[""; 0]; 2]);
+        story.attack(1_439, "192.0.2.1", "ssh-bf", true).await;
+        let title = format!("{day}4 from 2 addresses");
+        assert_eq!(story.look(1_441).await, [vec![], vec![title.clone()]]);
         // Also after Alertfold starts again.
         story.watch = Watch::default();
         assert_eq!(story.look(1_442).await, [[""; 0]; 2]);
         let all = story.app.store.incidents(false, Filter::default(), 9).await;
         let all = all.unwrap();
         let day = all.iter().find(|one| one.title == title).unwrap();
-        assert_eq!(day.summary, "SSH: 2 from 1 address\nWeb: 1 from 1 address");
+        assert_eq!(day.summary, "SSH: 3 from 1 address\nWeb: 1 from 1 address");
         assert_eq!(day.source, SOURCE);
     }
 
@@ -761,7 +823,107 @@ mod tests {
         let surge = story.surge().await.unwrap();
         assert_eq!(surge.labels["addresses"], "20");
         // The email has only what fail2ban saw.
-        assert_eq!(story.look(1_440).await[1], [title(15)]);
+        assert_eq!(story.look(1_441).await[1], [title(15)]);
+    }
+
+    #[tokio::test]
+    async fn who_may_not_hear_of_a_source_any_more_gets_nothing_new_of_it() {
+        let mut story = Story::new(BALANCED).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.attack(0, "192.0.2.1", "ssh-bf", true).await;
+        let [chat, email] = story.look(0).await;
+        assert_eq!((chat.len(), email.len()), (2, 1));
+        story.restrict("email").await;
+        // The day, and the alert when it changes and when there are twice as many.
+        for n in 0..5 {
+            story.ban(2, &format!("198.51.100.{n}")).await;
+        }
+        story
+            .watch
+            .look(&story.app, at(2), &TimeZone::UTC)
+            .await
+            .unwrap();
+        story.told(1, 2).await;
+        let surge = story.surge().await.unwrap();
+        assert!(surge.summary.contains("25 addresses"), "{}", surge.summary);
+        while let Some(told) = story.chat(2).await {
+            assert!(
+                told.starts_with("Attacks blocked on Jan 16: 1 from 1 address"),
+                "{told}"
+            );
+        }
+        for n in 0..50 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        story
+            .watch
+            .look(&story.app, at(17), &TimeZone::UTC)
+            .await
+            .unwrap();
+        assert_eq!(story.told(1, 17).await, [SURGE]);
+        assert_eq!(story.chat(17).await, None);
+        // And the last of the day.
+        story
+            .watch
+            .look(&story.app, at(1_441), &TimeZone::UTC)
+            .await
+            .unwrap();
+        assert_eq!(story.told(1, 1_441).await.len(), 1);
+        while let Some(told) = story.chat(1_441).await {
+            assert!(!told.contains("SSH: 7"), "{told}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_of_many_sources_is_not_opened_again_and_again() {
+        let mut story = Story::new(BALANCED).await;
+        // Its own jobs have to end first.
+        while Arc::strong_count(&story.app) > 1 {
+            tokio::task::yield_now().await;
+        }
+        let app = Arc::get_mut(&mut story.app).unwrap();
+        for (source, letter) in app.settings.sources.iter_mut().zip(["a", "b"]) {
+            source.name = letter.repeat(900);
+        }
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        assert_eq!(story.look(0).await[1], [SURGE]);
+        let id = story.surge().await.unwrap().id;
+        assert_eq!(story.look(1).await[1], [""; 0]);
+        assert_eq!(story.surge().await.unwrap().id, id);
+        // It is closed if nothing sees attacks any more.
+        Arc::get_mut(&mut story.app)
+            .unwrap()
+            .settings
+            .sources
+            .clear();
+        story.look(2).await;
+        assert!(story.surge().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn it_counts_what_an_attack_says_now() {
+        let mut story = Story::new(BALANCED).await;
+        for blocked in [false, true] {
+            story.attacks = 0;
+            story.attack(0, "192.0.2.1", "ssh-bf", blocked).await;
+            story.look(0).await;
+            let hits: Vec<_> = story
+                .watch
+                .hits
+                .iter()
+                .map(|(_, hit)| hit.outcome)
+                .collect();
+            let now = if blocked {
+                Outcome::Blocked
+            } else {
+                Outcome::Allowed
+            };
+            assert_eq!(hits, [now]);
+        }
     }
 
     #[tokio::test]
