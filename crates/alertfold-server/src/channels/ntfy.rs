@@ -12,19 +12,20 @@ use reqwest::{RequestBuilder, Response, StatusCode, header::RETRY_AFTER};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Channel, ChannelError};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Rules, plain},
+    standard,
+    template::{Dialect, Drawn, Format, Templates, Wrong},
+};
 use crate::{
     incident::{Group, Incident, Status},
-    settings::{NtfyConfig, Secret},
-    web,
+    settings::{NtfyConfig, Secret, own},
 };
 
 /// In bytes. A longer message arrives as a file, and a longer title is refused.
 const MAX_MESSAGE: usize = 4_096;
 const MAX_TITLE: usize = 1_000;
-/// Leaves room for the rest.
-const MAX_SUMMARY: usize = 2_500;
-const MAX_LINE: usize = 300;
 /// More are refused.
 const MAX_BUTTONS: usize = 3;
 const MAX_REASON: usize = 300;
@@ -35,6 +36,31 @@ const NONE_LEFT_TODAY: u64 = 42_908;
 /// No sound and no vibration.
 const QUIET: u8 = 2;
 
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "ntfy",
+        tags: &[],
+        also: |_| false,
+        addresses: &[],
+    },
+    key: "template",
+    table: "ntfy",
+    format: Format::Message,
+    titled: true,
+    standard: standard::NTFY,
+    standard_group: standard::NTFY_GROUP,
+    summary: 2_500,
+    check: |drawn| {
+        let length = plain(&drawn.text_nodes).len();
+        if length > MAX_MESSAGE {
+            return Err(Wrong::TooLong(format!(
+                "the message has {length} bytes, and ntfy takes {MAX_MESSAGE}"
+            )));
+        }
+        Ok(())
+    },
+};
+
 pub struct Ntfy {
     http: reqwest::Client,
     url: String,
@@ -42,6 +68,7 @@ pub struct Ntfy {
     topics: BTreeMap<Nature, String>,
     token: Option<Secret>,
     updates: bool,
+    templates: Templates,
 }
 
 struct Message {
@@ -67,7 +94,7 @@ struct Problem {
 }
 
 impl Ntfy {
-    pub fn new(http: reqwest::Client, config: &NtfyConfig) -> Self {
+    pub fn new(http: reqwest::Client, config: &NtfyConfig, name: &str) -> Self {
         Self {
             http,
             url: config.url.trim_end_matches('/').to_owned(),
@@ -75,6 +102,24 @@ impl Ntfy {
             topics: config.topics.clone(),
             token: config.token.clone(),
             updates: config.updates,
+            templates: Templates::new(&DIALECT, name, own!(config)),
+        }
+    }
+
+    fn message(&self, incident: &Incident) -> Message {
+        message(incident, &self.templates.message(incident).message)
+    }
+
+    fn group_message(&self, group: &Group) -> Message {
+        let drawn = self.templates.group_message(group).message;
+        let over = group.count(Status::Resolved) == group.incidents.len();
+        Message {
+            nature: group.nature,
+            title: cut(&plain(&drawn.title_nodes), MAX_TITLE),
+            text: drawn.body(),
+            priority: if over { QUIET } else { priority(group.news) },
+            click: group.page.clone(),
+            buttons: Vec::new(),
         }
     }
 
@@ -141,19 +186,19 @@ impl Channel for Ntfy {
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        self.publish(&message(incident)).await
+        self.publish(&self.message(incident)).await
     }
 
     async fn edit(&self, name: &str, incident: &Incident) -> Result<(), ChannelError> {
-        self.change(name, message(incident)).await
+        self.change(name, self.message(incident)).await
     }
 
     async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
-        self.publish(&group_message(group)).await
+        self.publish(&self.group_message(group)).await
     }
 
     async fn edit_group(&self, name: &str, group: &Group) -> Result<(), ChannelError> {
-        self.change(name, group_message(group)).await
+        self.change(name, self.group_message(group)).await
     }
 
     async fn delete(&self, name: &str) -> Result<(), ChannelError> {
@@ -164,9 +209,15 @@ impl Channel for Ntfy {
         self.call(request).await.map(|_| ())
     }
 
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        let message = message(incident);
-        Ok(format!("{}\n\n{}", message.title, message.text))
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
+    }
+
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let drawn = self.templates.preview(incident, given.template);
+        let mut message = message(incident, &drawn.map_err(ChannelError::Failed)?);
+        message.title = cut(&format!("🧪 Test: {}", message.title), MAX_TITLE);
+        self.publish(&message).await.map(|_| ())
     }
 }
 
@@ -184,38 +235,7 @@ fn body(topic: &str, message: &Message) -> Value {
     body
 }
 
-fn message(incident: &Incident) -> Message {
-    let mut lines = Vec::new();
-    if let Some(continuation) = incident.continuation() {
-        lines.push(continuation);
-    }
-    if let Some(quiet) = incident.quiet() {
-        lines.push(format!("Closed: no news of it for {quiet}"));
-    }
-    if let Some(duration) = incident.duration() {
-        lines.push(format!("Resolved after {duration}"));
-    }
-    if let Some(recurrence) = incident.recurrence() {
-        lines.push(format!("🔁 {recurrence}"));
-    }
-    if let Some(still_open) = incident.still_open() {
-        lines.push(format!("⏰ {still_open}"));
-    }
-    if !incident.summary.is_empty() {
-        lines.push(cut(&incident.summary, MAX_SUMMARY));
-    }
-    lines.push(match &incident.service {
-        Some(service) => format!("{} · {}", cut(service, MAX_LINE), incident.source),
-        None => incident.source.clone(),
-    });
-    if incident.status == Status::Open {
-        if let Some(who) = &incident.acknowledged_by {
-            lines.push(format!("✋ {who} is on it"));
-        }
-        if let Some(silence) = &incident.silenced {
-            lines.push(format!("🔕 {silence}"));
-        }
-    }
+fn message(incident: &Incident, drawn: &Drawn) -> Message {
     // The last one is its page, if it is known where that is.
     let (click, others) = match incident.links.split_last() {
         Some((page, others)) => (Some(page.url.clone()), others),
@@ -224,63 +244,14 @@ fn message(incident: &Incident) -> Message {
     let button = |link: &alertfold_sdk::Link| json!({"action": "view", "label": link.title, "url": link.url});
     Message {
         nature: incident.nature,
-        title: cut(
-            &format!("{} {}", incident.icon(), incident.title),
-            MAX_TITLE,
-        ),
-        text: cut(&lines.join("\n"), MAX_MESSAGE),
+        title: cut(&plain(&drawn.title_nodes), MAX_TITLE),
+        text: drawn.body(),
         priority: match incident.status {
             Status::Resolved => QUIET,
             Status::Open | Status::Notice => priority(incident.severity),
         },
         click,
         buttons: others.iter().take(MAX_BUTTONS).map(button).collect(),
-    }
-}
-
-fn group_message(group: &Group) -> Message {
-    let mut text = String::new();
-    let mut named = 0;
-    for incident in group.listed() {
-        let mut line = format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE));
-        if let Some(service) = &incident.service {
-            line += &format!(" · {}", cut(service, MAX_LINE));
-        }
-        if let Some(recurrence) = incident.recurrence() {
-            line += &format!(" 🔁 {recurrence}");
-        }
-        if let Some(still_open) = incident.still_open() {
-            line += &format!(" ⏰ {still_open}");
-        }
-        if incident.status == Status::Open {
-            if let Some(who) = &incident.acknowledged_by {
-                line += &format!(" ✋ {who}");
-            }
-            if incident.silenced.is_some() {
-                line += " 🔕";
-            }
-        }
-        // With room to say how many more there are.
-        if text.len() + line.len() > MAX_MESSAGE - 50 {
-            break;
-        }
-        text += &line;
-        text.push('\n');
-        named += 1;
-    }
-    let more = group.incidents.len() - named;
-    if more > 0 {
-        text += &format!("and {more} more");
-    }
-    let icon = group.incidents.first().map_or("", Incident::icon);
-    let over = group.count(Status::Resolved) == group.incidents.len();
-    Message {
-        nature: group.nature,
-        title: format!("{icon} {}: {}", web::title(group.nature), group.state()),
-        text: text.trim_end().to_owned(),
-        priority: if over { QUIET } else { priority(group.news) },
-        click: group.page.clone(),
-        buttons: Vec::new(),
     }
 }
 
@@ -370,6 +341,14 @@ mod tests {
         }
     }
 
+    fn message(incident: &Incident) -> Message {
+        ntfy("http://a").message(incident)
+    }
+
+    fn group_message(group: &Group) -> Message {
+        ntfy("http://a").group_message(group)
+    }
+
     fn ntfy(url: &str) -> Ntfy {
         let config = NtfyConfig {
             url: format!("{url}/"),
@@ -377,8 +356,12 @@ mod tests {
             topics: [(Nature::Security, "guard".into())].into(),
             token: Some("tk_secret".into()),
             updates: true,
+            template: None,
+            templates: BTreeMap::new(),
+            group_template: None,
+            group_templates: BTreeMap::new(),
         };
-        Ntfy::new(http_client().unwrap(), &config)
+        Ntfy::new(http_client().unwrap(), &config, "phone")
     }
 
     async fn server(answer: ResponseTemplate) -> (MockServer, Ntfy) {
@@ -486,12 +469,40 @@ mod tests {
         long.links = vec![long.links[0].clone(); 10];
         let one = message(&long);
         assert!(one.title.len() <= MAX_TITLE && one.text.len() <= MAX_MESSAGE);
-        assert!(one.text.ends_with("… · gatus"));
+        assert!(one.title.ends_with('…') && one.text.ends_with("🔥 · gatus"));
         assert_eq!(one.buttons.len(), MAX_BUTTONS);
 
         let many = group_message(&group(vec![long; 50]));
         assert!(many.text.len() <= MAX_MESSAGE);
         assert!(many.text.ends_with(" more"), "{}", many.text);
+    }
+
+    #[tokio::test]
+    async fn a_test_says_that_it_is_one() {
+        let (server, ntfy) = server(published()).await;
+        let given = Given {
+            template: Some("{{ title }}\n1 &lt; {{ count }} {{ summary }}"),
+            subject: None,
+        };
+        ntfy.send_test(&incident(), given).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = requests[0].body_json().unwrap();
+        assert_eq!(sent["title"], "🧪 Test: Shop is <down>");
+        assert_eq!(sent["message"], "1 < 1 It answered 502");
+        // ntfy would write "triggered" where there is no text.
+        let given = Given {
+            template: Some("{{ title }}"),
+            subject: None,
+        };
+        ntfy.send_test(&incident(), given).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = requests[1].body_json().unwrap();
+        assert_eq!(sent["message"], "Shop is <down>");
+        let given = Given {
+            template: Some("{{ title }}\n<b>x</b>"),
+            subject: None,
+        };
+        assert!(ntfy.send_test(&incident(), given).await.is_err());
     }
 
     #[test]

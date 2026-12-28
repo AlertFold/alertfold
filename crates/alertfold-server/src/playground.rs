@@ -7,20 +7,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::{Details, Event, Link, Nature, Severity, Subject, SubjectKind};
+use alertfold_sdk::{Details, Event, Link, Nature, Severity, Subject};
 use axum::{
     Json,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
 use crate::{
     app::App,
-    channels::{Channel, telegram::template},
+    channels::{
+        Channel, Given,
+        template::{self, Drawn, Format, Templates},
+    },
     incident::{Incident, Silence, Status},
     web,
 };
@@ -40,6 +43,8 @@ pub struct Try {
     status: Status,
     /// Without it, the one of the configuration.
     template: Option<String>,
+    /// The same, for a channel that has it apart.
+    subject: Option<String>,
     #[serde(default)]
     values: Values,
 }
@@ -69,6 +74,15 @@ struct Values {
     acknowledged_by: Option<String>,
     silenced_by: Option<String>,
     silenced_until: Option<String>,
+}
+
+impl Try {
+    fn given(&self) -> Given<'_> {
+        Given {
+            template: self.template.as_deref(),
+            subject: self.subject.as_deref(),
+        }
+    }
 }
 
 impl Values {
@@ -158,17 +172,52 @@ fn time(name: &str, text: &str) -> Result<Timestamp, String> {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct Preview {
-    /// The one used, if this channel has templates.
-    template: Option<String>,
-    /// HTML if there is a template: only the tags that Telegram takes.
-    text: Option<String>,
-    error: Option<String>,
-    /// What to write in the configuration.
-    config: Option<String>,
+    message: Written,
+    /// If the channel has it apart.
+    subject: Option<Written>,
+    /// The table of the channel in the configuration.
+    table: &'static str,
+    format: Format,
+    /// Whether the first line is the title.
+    titled: bool,
+    /// The formats that its messages can have.
+    tags: &'static [&'static str],
     nature: Nature,
     /// What each variable is worth.
     #[cfg_attr(test, ts(as = "template::Variables<'static>"))]
     values: serde_json::Value,
+}
+
+/// A template, and what it makes.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Written {
+    template: String,
+    /// What to write in the configuration.
+    config: String,
+    /// The first line, if the channel shows it apart. HTML, as `text`.
+    title: Option<String>,
+    /// HTML, unless the format is JSON: only the tags that the channel takes.
+    text: Option<String>,
+    error: Option<String>,
+}
+
+impl Written {
+    fn new(templates: &Templates, incident: &Incident, given: Option<&str>) -> Self {
+        let template = given.unwrap_or_else(|| templates.source(incident.nature));
+        let (drawn, error) = match templates.preview(incident, Some(template)) {
+            Ok(drawn) => (Some(drawn), None),
+            Err(error) => (None, Some(error)),
+        };
+        let (title, text) = drawn.map(|Drawn { title, text, .. }| (title, text)).unzip();
+        Self {
+            template: template.to_owned(),
+            config: quote(template),
+            title: title.filter(|title| !title.is_empty()),
+            text,
+            error,
+        }
+    }
 }
 
 pub async fn preview(
@@ -180,17 +229,19 @@ pub async fn preview(
         Ok(both) => both,
         Err(refusal) => return refusal,
     };
-    let own = channel.template(incident.nature);
-    let template = own.map(|own| given.template.unwrap_or_else(|| own.to_owned()));
-    let (text, error) = match channel.preview(&incident, template.as_deref()) {
-        Ok(text) => (Some(text), None),
-        Err(error) => (None, Some(error)),
+    let Some(templates) = channel.templates() else {
+        return StatusCode::NOT_FOUND.into_response();
     };
+    let dialect = templates.dialect();
+    let given = given.given();
+    let subjects = channel.subjects();
     Json(Preview {
-        config: template.as_deref().map(quote),
-        template,
-        text,
-        error,
+        message: Written::new(templates, &incident, given.template),
+        subject: subjects.map(|own| Written::new(own, &incident, given.subject)),
+        table: dialect.table,
+        format: dialect.format,
+        titled: dialect.titled,
+        tags: dialect.rules.tags,
         nature: incident.nature,
         values: template::values(&incident),
     })
@@ -213,10 +264,7 @@ pub async fn send(
         }
         *last = Some(Instant::now());
     }
-    match channel
-        .send_test(&incident, given.template.as_deref())
-        .await
-    {
+    match channel.send_test(&incident, given.given()).await {
         Ok(()) => {
             info!(destination = given.destination, "sent a test");
             StatusCode::NO_CONTENT.into_response()
@@ -242,7 +290,7 @@ async fn prepare(
         .and_then(|index| app.channels.get(index))
         .ok_or_else(|| missing("there is no such destination"))?;
     let mut incident = match given.incident {
-        None => example(given.nature, given.severity),
+        None => Incident::example(given.nature, given.severity),
         Some(id) => match app.store.incident(id).await {
             Ok(Some(incident)) => incident,
             Ok(None) => return Err(missing("that alert is no longer kept")),
@@ -274,59 +322,6 @@ async fn prepare(
     Ok((Arc::clone(channel), incident))
 }
 
-fn example(nature: Nature, severity: Severity) -> Incident {
-    let (service, title, summary) = match nature {
-        Nature::Outage => (
-            "shop",
-            "Shop is failing",
-            "The page answered 502 three times",
-        ),
-        Nature::Degradation => ("api", "API is slow", "Half of the requests take over 2 s"),
-        Nature::Security => (
-            "edge-1",
-            "Many failed sign-ins",
-            "120 in 5 minutes from 198.51.100.23",
-        ),
-        Nature::Vulnerability => ("shop", "CVE-2099-0001 in openssl", "Fixed in 3.0.99"),
-        Nature::Update => ("postgres", "postgres 99.1 is out", "You have 99.0"),
-        Nature::Task => (
-            "backup-1",
-            "Backup failed",
-            "The disk is full & nothing was <kept>",
-        ),
-    };
-    let now = Timestamp::now();
-    let first_seen = now
-        .checked_sub(SignedDuration::from_mins(12))
-        .unwrap_or(now);
-    Incident {
-        id: 0,
-        source: "example".to_owned(),
-        status: Status::Open,
-        nature,
-        severity,
-        title: title.to_owned(),
-        summary: summary.to_owned(),
-        service: Some(service.to_owned()),
-        labels: [("team".to_owned(), "platform".to_owned())].into(),
-        links: Vec::new(),
-        about: vec![Subject {
-            kind: SubjectKind::Server,
-            value: "app-1".to_owned(),
-        }],
-        count: 3,
-        episode: 1,
-        reminder: None,
-        recurring_since: first_seen,
-        returned_as: None,
-        first_seen,
-        last_seen: now,
-        resolved_at: None,
-        acknowledged_by: None,
-        silenced: None,
-    }
-}
-
 /// As a TOML string, in several lines if it can be.
 fn quote(template: &str) -> String {
     let odd = |c: char| c.is_control() && c != '\n' && c != '\t';
@@ -339,12 +334,14 @@ fn quote(template: &str) -> String {
 
 /// For the pages.
 #[cfg(test)]
-pub fn types(config: &ts_rs::Config) -> [String; 4] {
+pub fn types(config: &ts_rs::Config) -> [String; 6] {
     use ts_rs::TS;
     [
         template::Variables::decl(config),
         Values::decl(config),
         Try::decl(config),
+        Format::decl(config),
+        Written::decl(config),
         Preview::decl(config),
     ]
 }

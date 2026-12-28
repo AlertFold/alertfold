@@ -61,6 +61,8 @@ const MORE: Row[] = [
 ]
 const MADE = [
   'icon',
+  'state',
+  'color',
   'duration',
   'quiet',
   'recurrence',

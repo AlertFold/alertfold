@@ -5,27 +5,53 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use alertfold_sdk::{Link, Nature};
+use alertfold_sdk::Nature;
 use async_trait::async_trait;
 use reqwest::{StatusCode, header::RETRY_AFTER};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::warn;
 
-use super::{Channel, ChannelError};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Node, Rules, WEB, plain},
+    standard,
+    template::{Dialect, Drawn, Format, Templates, Told, Wrong},
+};
 use crate::{
-    incident::{Group, Incident, Status},
-    settings::{Secret, SlackConfig},
-    web,
+    incident::{Group, Incident},
+    settings::{Secret, SlackConfig, own},
 };
 
 /// What Slack recommends. A longer one may arrive as several.
 const MAX_TEXT: usize = 4_000;
 /// It does not say how much a block takes, so it is less than that.
 const MAX_MESSAGE: usize = 3_500;
-const MAX_SUMMARY: usize = 2_000;
-const MAX_LINE: usize = 300;
 const LONGEST_WAIT: u64 = 15 * 60;
+
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "Slack",
+        tags: &["b", "i", "s", "code", "a"],
+        also: |_| false,
+        addresses: WEB,
+    },
+    key: "template",
+    table: "slack",
+    format: Format::Message,
+    titled: false,
+    standard: standard::SLACK,
+    standard_group: standard::LINKED_GROUP,
+    summary: 2_000,
+    check: |drawn| {
+        // Without the addresses of the links.
+        let length = plain(&drawn.text_nodes).chars().count();
+        if length > MAX_MESSAGE {
+            return Err(Wrong::too_long(length, MAX_MESSAGE, "Slack"));
+        }
+        Ok(())
+    },
+};
 
 pub struct Slack {
     http: reqwest::Client,
@@ -33,14 +59,15 @@ pub struct Slack {
     token: Secret,
     channel: String,
     channels: BTreeMap<Nature, String>,
+    templates: Templates,
 }
 
-#[derive(Default)]
 struct Message(Vec<Piece>);
 
+/// `style` has the names that Slack gives to its formats.
 struct Piece {
     text: String,
-    bold: bool,
+    style: Vec<&'static str>,
     url: Option<String>,
 }
 
@@ -60,7 +87,7 @@ struct Answer {
 }
 
 impl Slack {
-    pub fn new(http: reqwest::Client, config: &SlackConfig) -> Result<Self, String> {
+    pub fn new(http: reqwest::Client, config: &SlackConfig, name: &str) -> Result<Self, String> {
         if !config.token.expose().starts_with("xoxb-") {
             return Err("`token` is not the one of a bot, which starts with xoxb-".to_owned());
         }
@@ -70,6 +97,7 @@ impl Slack {
             token: config.token.clone(),
             channel: config.channel.clone(),
             channels: config.channels.clone(),
+            templates: Templates::new(&DIALECT, name, own!(config)),
         })
     }
 
@@ -100,8 +128,27 @@ impl Slack {
         }
     }
 
+    /// Sends or changes a message, with the standard one if Slack does not take it.
+    async fn say(
+        &self,
+        method: &str,
+        told: &Told,
+        body: impl Fn(Message) -> Value,
+    ) -> Result<Answer, Refusal> {
+        let said = self.call(method, &body(Message::new(&told.message))).await;
+        match said {
+            Err(Refusal::Said(why)) if is_about_the_text(&why) => {
+                match self.templates.refused(told, &explain(&why)) {
+                    Some(standard) => self.call(method, &body(Message::new(standard))).await,
+                    None => Err(Refusal::Said(why)),
+                }
+            }
+            result => result,
+        }
+    }
+
     /// An alert in the wrong place is better than none.
-    async fn deliver(&self, nature: Nature, message: &Message) -> Result<String, ChannelError> {
+    async fn deliver(&self, nature: Nature, message: &Told) -> Result<String, ChannelError> {
         if let Some(own) = self.channels.get(&nature) {
             match self.post(own, message).await {
                 Err(Refusal::Said(why)) if is_about_the_channel(&why) => {
@@ -114,12 +161,15 @@ impl Slack {
         Ok(self.post(&self.channel, message).await?)
     }
 
-    async fn post(&self, channel: &str, message: &Message) -> Result<String, Refusal> {
-        let mut body = message.body(channel);
-        // Or each link would show what is in it.
-        body["unfurl_links"] = false.into();
-        body["unfurl_media"] = false.into();
-        let sent = self.call("chat.postMessage", &body).await?;
+    async fn post(&self, channel: &str, message: &Told) -> Result<String, Refusal> {
+        let body = |message: Message| {
+            let mut body = message.body(channel);
+            // Or each link would show what is in it.
+            body["unfurl_links"] = false.into();
+            body["unfurl_media"] = false.into();
+            body
+        };
+        let sent = self.say("chat.postMessage", message, body).await?;
         if sent.channel.is_empty() || sent.ts.is_empty() {
             let why = "Slack did not say which message it sent".to_owned();
             return Err(ChannelError::Failed(why).into());
@@ -128,11 +178,14 @@ impl Slack {
         Ok(format!("{}/{}", sent.channel, sent.ts))
     }
 
-    async fn change(&self, name: &str, message: &Message) -> Result<(), ChannelError> {
+    async fn change(&self, name: &str, message: &Told) -> Result<(), ChannelError> {
         let (channel, ts) = name.split_once('/').ok_or(ChannelError::Gone)?;
-        let mut body = message.body(channel);
-        body["ts"] = ts.into();
-        match self.call("chat.update", &body).await {
+        let body = |message: Message| {
+            let mut body = message.body(channel);
+            body["ts"] = ts.into();
+            body
+        };
+        match self.say("chat.update", message, body).await {
             Err(Refusal::Said(why)) if is_gone(&why) => Err(ChannelError::Gone),
             result => Ok(result.map(|_| ())?),
         }
@@ -146,19 +199,22 @@ impl Channel for Slack {
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        self.deliver(incident.nature, &message(incident)).await
+        self.deliver(incident.nature, &self.templates.message(incident))
+            .await
     }
 
     async fn edit(&self, name: &str, incident: &Incident) -> Result<(), ChannelError> {
-        self.change(name, &message(incident)).await
+        self.change(name, &self.templates.message(incident)).await
     }
 
     async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
-        self.deliver(group.nature, &group_message(group)).await
+        self.deliver(group.nature, &self.templates.group_message(group))
+            .await
     }
 
     async fn edit_group(&self, name: &str, group: &Group) -> Result<(), ChannelError> {
-        self.change(name, &group_message(group)).await
+        self.change(name, &self.templates.group_message(group))
+            .await
     }
 
     async fn delete(&self, name: &str) -> Result<(), ChannelError> {
@@ -170,8 +226,16 @@ impl Channel for Slack {
         }
     }
 
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        Ok(message(incident).plain())
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
+    }
+
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let drawn = self.templates.preview(incident, given.template);
+        let mut drawn = drawn.map_err(ChannelError::Failed)?;
+        drawn.text_nodes.insert(0, Node::Text("🧪 Test\n".into()));
+        let told = Told::only(drawn);
+        self.deliver(incident.nature, &told).await.map(|_| ())
     }
 }
 
@@ -192,6 +256,16 @@ impl From<Refusal> for ChannelError {
 
 fn is_about_the_channel(why: &str) -> bool {
     ["channel_not_found", "not_in_channel", "is_archived"].contains(&why)
+}
+
+fn is_about_the_text(why: &str) -> bool {
+    [
+        "invalid_blocks",
+        "msg_too_long",
+        "msg_blocks_too_long",
+        "no_text",
+    ]
+    .contains(&why)
 }
 
 /// The message is not there, or it cannot change any more.
@@ -222,28 +296,39 @@ fn explain(why: &str) -> String {
 }
 
 impl Message {
-    fn text(&mut self, text: impl Into<String>) {
-        self.add(text.into(), false, None);
-    }
-
-    fn bold(&mut self, text: impl Into<String>) {
-        self.add(text.into(), true, None);
-    }
-
-    fn link(&mut self, title: &str, url: &str) {
-        self.add(cut(title, MAX_LINE), false, Some(url.to_owned()));
+    fn new(drawn: &Drawn) -> Self {
+        let mut message = Self(Vec::new());
+        message.add(&drawn.text_nodes, &[], None);
+        message
     }
 
     /// Slack refuses pieces without text.
-    fn add(&mut self, text: String, bold: bool, url: Option<String>) {
-        if !text.is_empty() {
-            self.0.push(Piece { text, bold, url });
+    fn add(&mut self, nodes: &[Node], style: &[&'static str], url: Option<&str>) {
+        for node in nodes {
+            match node {
+                Node::Text(text) if text.is_empty() => {}
+                Node::Text(text) => self.0.push(Piece {
+                    text: text.clone(),
+                    style: style.to_vec(),
+                    url: url.map(str::to_owned),
+                }),
+                Node::Tag {
+                    name,
+                    url: own,
+                    inside,
+                } => {
+                    let mut style = style.to_vec();
+                    style.extend(match name.as_str() {
+                        "b" => Some("bold"),
+                        "i" => Some("italic"),
+                        "s" => Some("strike"),
+                        "code" => Some("code"),
+                        _ => None,
+                    });
+                    self.add(inside, &style, own.as_deref().or(url));
+                }
+            }
         }
-    }
-
-    /// Without the addresses of the links.
-    fn length(&self) -> usize {
-        self.0.iter().map(|piece| piece.text.chars().count()).sum()
     }
 
     fn plain(&self) -> String {
@@ -256,8 +341,8 @@ impl Message {
                 Some(url) => json!({"type": "link", "url": url, "text": piece.text}),
                 None => json!({"type": "text", "text": piece.text}),
             };
-            if piece.bold {
-                element["style"] = json!({"bold": true});
+            for style in &piece.style {
+                element["style"][style] = true.into();
             }
             element
         };
@@ -272,101 +357,6 @@ impl Message {
             }],
         })
     }
-}
-
-fn message(incident: &Incident) -> Message {
-    let mut message = Message::default();
-    message.text(format!("{} ", incident.icon()));
-    message.bold(cut(&incident.title, MAX_LINE));
-    if let Some(continuation) = incident.continuation() {
-        message.text(format!("\n{continuation}"));
-    }
-    if let Some(quiet) = incident.quiet() {
-        message.text(format!("\nClosed: no news of it for {quiet}"));
-    }
-    if let Some(duration) = incident.duration() {
-        message.text(format!("\nResolved after {duration}"));
-    }
-    if let Some(recurrence) = incident.recurrence() {
-        message.text(format!("\n🔁 {recurrence}"));
-    }
-    if let Some(still_open) = incident.still_open() {
-        message.text(format!("\n⏰ {still_open}"));
-    }
-    if !incident.summary.is_empty() {
-        message.text(format!("\n{}", cut(&incident.summary, MAX_SUMMARY)));
-    }
-    message.text(match &incident.service {
-        Some(service) => format!("\n{} · {}", cut(service, MAX_LINE), incident.source),
-        None => format!("\n{}", incident.source),
-    });
-    if incident.status == Status::Open {
-        if let Some(who) = &incident.acknowledged_by {
-            message.text(format!("\n✋ {who} is on it"));
-        }
-        if let Some(silence) = &incident.silenced {
-            message.text(format!("\n🔕 {silence}"));
-        }
-    }
-    // The last one is the page of the alert, which matters most.
-    let mut left = MAX_MESSAGE.saturating_sub(message.length());
-    let fits = |link: &&Link| {
-        let length = link.title.chars().count().min(MAX_LINE) + 3;
-        let fits = length <= left;
-        left = left.saturating_sub(length);
-        fits
-    };
-    let mut links: Vec<&Link> = incident.links.iter().rev().take_while(fits).collect();
-    links.reverse();
-    for (index, link) in links.into_iter().enumerate() {
-        message.text(if index == 0 { "\n" } else { " · " });
-        message.link(&link.title, &link.url);
-    }
-    message
-}
-
-fn group_message(group: &Group) -> Message {
-    let mut message = Message::default();
-    let icon = group.incidents.first().map_or("", Incident::icon);
-    message.text(format!("{icon} "));
-    message.bold(format!("{}: {}", web::title(group.nature), group.state()));
-    let mut named = 0;
-    for incident in group.listed() {
-        let mut line = Message::default();
-        line.text(format!("\n{} ", incident.icon()));
-        match group.url(incident) {
-            Some(url) => line.link(&incident.title, &url),
-            None => line.text(cut(&incident.title, MAX_LINE)),
-        }
-        if let Some(service) = &incident.service {
-            line.text(format!(" · {}", cut(service, MAX_LINE)));
-        }
-        if let Some(recurrence) = incident.recurrence() {
-            line.text(format!(" 🔁 {recurrence}"));
-        }
-        if let Some(still_open) = incident.still_open() {
-            line.text(format!(" ⏰ {still_open}"));
-        }
-        if incident.status == Status::Open {
-            if let Some(who) = &incident.acknowledged_by {
-                line.text(format!(" ✋ {who}"));
-            }
-            if incident.silenced.is_some() {
-                line.text(" 🔕");
-            }
-        }
-        // With room to say how many more there are.
-        if message.length() + line.length() > MAX_MESSAGE - 50 {
-            break;
-        }
-        message.0.append(&mut line.0);
-        named += 1;
-    }
-    let more = group.incidents.len() - named;
-    if more > 0 {
-        message.text(format!("\nand {more} more"));
-    }
-    message
 }
 
 /// For the text that does have marks. What it adds counts too.
@@ -390,13 +380,6 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn cut(text: &str, most: usize) -> String {
-    match text.char_indices().nth(most) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alertfold_sdk::Severity;
@@ -407,7 +390,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::channels::http_client;
+    use crate::{channels::http_client, incident::Status};
+    use alertfold_sdk::Link;
 
     fn incident() -> Incident {
         let at = |second: i64| Timestamp::from_second(1_800_000_000 + second).unwrap();
@@ -464,13 +448,31 @@ mod tests {
     }
 
     fn slack(url: &str, token: &str) -> Result<Slack, String> {
+        with_template(url, token, None)
+    }
+
+    fn message(incident: &Incident) -> Message {
+        let slack = slack("http://a.example", "xoxb-secret").unwrap();
+        Message::new(&slack.templates.message(incident).message)
+    }
+
+    fn group_message(group: &Group) -> Message {
+        let slack = slack("http://a.example", "xoxb-secret").unwrap();
+        Message::new(&slack.templates.group_message(group).message)
+    }
+
+    fn with_template(url: &str, token: &str, template: Option<&str>) -> Result<Slack, String> {
         let config = SlackConfig {
             token: token.into(),
             channel: "#alerts".into(),
             channels: [(Nature::Security, "C0SEC".into())].into(),
             api_url: format!("{url}/api/"),
+            template: template.map(|source| source.to_owned().try_into().unwrap()),
+            templates: BTreeMap::new(),
+            group_template: None,
+            group_templates: BTreeMap::new(),
         };
-        Slack::new(http_client().unwrap(), &config)
+        Slack::new(http_client().unwrap(), &config, "team")
     }
 
     fn ok() -> ResponseTemplate {
@@ -527,9 +529,7 @@ mod tests {
                         text("🔴 "),
                         {"type": "text", "text": "The shop is <!channel> *down*",
                          "style": {"bold": true}},
-                        text("\nIt answered 502"),
-                        text("\napp-1 · gatus"),
-                        text("\n"),
+                        text("\nIt answered 502\napp-1 · gatus\n"),
                         {"type": "link", "text": "Logs",
                          "url": "https://logs.example.com/?a=1&b=2"},
                         text(" · "),
@@ -617,7 +617,8 @@ mod tests {
             .collect();
         long.links.push(page);
         let one = message(&long);
-        assert!(one.length() <= MAX_MESSAGE, "{}", one.length());
+        let length = |message: &Message| message.plain().chars().count();
+        assert!(length(&one) <= MAX_MESSAGE, "{}", length(&one));
         assert!(one.plain().ends_with(" · Alertfold"));
 
         long.summary = "<&>".repeat(2_000);
@@ -626,7 +627,7 @@ mod tests {
         assert!(text.chars().count() <= MAX_TEXT && text.ends_with(';'));
 
         let many = group_message(&group(vec![long; 50]));
-        assert!(many.length() <= MAX_MESSAGE);
+        assert!(length(&many) <= MAX_MESSAGE);
         assert!(many.plain().ends_with(" more"));
     }
 
@@ -645,5 +646,63 @@ mod tests {
         );
         let links = message.0.iter().filter(|piece| piece.url.is_some());
         assert_eq!(links.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_template_gives_format_and_the_alert_cannot() {
+        let (server, _) = server(ok()).await;
+        let source = "<b>{{ title }} <i>now</i></b> &lt;!here&gt; <code>{{ service }}</code>\
+                      <s>x</s><a href=\"{{ links[0].url }}\"><b>Logs</b></a>";
+        let slack = with_template(&server.uri(), "xoxb-secret", Some(source)).unwrap();
+        slack.send(&incident()).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let piece =
+            |text: &str, style: Value| json!({"type": "text", "text": text, "style": style});
+        assert_eq!(
+            body(&requests[0])["blocks"][0]["elements"][0]["elements"],
+            json!([
+                piece("The shop is <!channel> *down* ", json!({"bold": true})),
+                piece("now", json!({"bold": true, "italic": true})),
+                {"type": "text", "text": " <!here> "},
+                piece("app-1", json!({"code": true})),
+                piece("x", json!({"strike": true})),
+                {"type": "link", "url": "https://logs.example.com/?a=1&b=2", "text": "Logs",
+                 "style": {"bold": true}},
+            ])
+        );
+        assert_eq!(slack.problem(), None);
+    }
+
+    #[tokio::test]
+    async fn a_template_that_slack_refuses_does_not_lose_the_alert() {
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(json!({"text": "mine"})))
+            .respond_with(refused("invalid_blocks"))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(any())
+            .respond_with(ok())
+            .expect(2)
+            .mount(&server)
+            .await;
+        let slack = with_template(&server.uri(), "xoxb-secret", Some("mine")).unwrap();
+        slack.send(&incident()).await.unwrap();
+        let problem = slack.problem().unwrap();
+        assert!(problem.contains("template for outage: Slack said invalid_blocks"));
+        // Whoever tries it wants to know.
+        let given = Given {
+            template: Some("mine"),
+            subject: None,
+        };
+        let marked = json!({"text": "🧪 Test\nmine"});
+        Mock::given(body_partial_json(marked))
+            .respond_with(refused("invalid_blocks"))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(slack.send_test(&incident(), given).await.is_err());
+        slack.edit("C0OPS/17.0001", &incident()).await.unwrap();
     }
 }

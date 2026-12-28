@@ -89,7 +89,10 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         .map_err(|e| format!("{}: {e}", arguments.config.display()))?;
     let config = Config::parse(&text)?;
     if let Command::Check = arguments.command {
-        app::check(&config.read_secrets()?)?;
+        let problems = app::check(&config.read_secrets()?)?;
+        if !problems.is_empty() {
+            return Err(problems.join("\n").into());
+        }
         println!("{} is correct", arguments.config.display());
         return Ok(());
     }
@@ -113,7 +116,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
 
     let config = config.read_secrets()?;
     // Before the database is updated, as the version before could not open it again.
-    app::check(&config)?;
+    for problem in app::check(&config)? {
+        warn!("{problem}");
+    }
     let store: Arc<dyn Store> = Arc::new(Sqlite::open(&config.database)?);
     let listener = TcpListener::bind(config.listen).await?;
     if config.access.password.is_none() && !config.listen.ip().is_loopback() {

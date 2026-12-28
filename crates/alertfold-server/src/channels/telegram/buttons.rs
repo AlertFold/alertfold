@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::template::escape;
+use super::super::markup::escape;
 use crate::{
     incident::{Group, Incident, Status},
     store::{Action, Target},
@@ -104,8 +104,9 @@ pub fn answer(action: Action) -> &'static str {
     }
 }
 
-/// Adds who is on it and until when it is silenced, whatever the template.
-pub fn with_state(mut text: String, incident: &Incident) -> String {
+/// Who is on it and until when it is silenced, to say it whatever the template.
+pub fn state(incident: &Incident) -> String {
+    let mut text = String::new();
     if incident.status != Status::Open {
         return text;
     }

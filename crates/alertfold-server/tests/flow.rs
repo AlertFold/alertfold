@@ -530,21 +530,27 @@ async fn the_playground_shows_a_message_and_sends_it() {
     };
 
     let standard = preview(json!({})).await;
-    let text = standard["text"].as_str().unwrap();
+    let text = standard["message"]["text"].as_str().unwrap();
     assert!(text.starts_with("🔵 <b>Backup failed</b>\nThe disk is full &amp;"));
     let mine =
         preview(json!({"template": "{{ title }} {{ duration }}", "status": "resolved"})).await;
-    assert_eq!(mine["text"], "Backup failed 12m");
+    assert_eq!(mine["message"]["text"], "Backup failed 12m");
     let wrong = preview(json!({"template": "{{ titel }}"})).await;
-    assert!(wrong["error"].as_str().unwrap().contains("titel"));
+    let error = wrong["message"]["error"].as_str().unwrap();
+    assert!(error.contains("titel"));
     let hook = preview(json!({"destination": "hook"})).await;
-    assert_eq!(hook["template"], Value::Null);
-    assert!(
-        hook["text"]
-            .as_str()
-            .unwrap()
-            .contains("\"nature\": \"task\"")
+    assert_eq!(
+        (&hook["format"], &hook["table"]),
+        (&json!("json"), &json!("webhook"))
     );
+    let text = hook["message"]["text"].as_str().unwrap();
+    assert!(text.contains("\"nature\": \"task\""));
+    assert_eq!(hook["subject"], Value::Null);
+    let mine = preview(json!({"destination": "hook", "template": "[{{ title }}]"})).await;
+    assert_eq!(mine["message"]["text"], "[\"Backup failed\"]");
+    let wrong = preview(json!({"destination": "hook", "template": "[{{ title }}"})).await;
+    let error = wrong["message"]["error"].as_str().unwrap();
+    assert!(error.contains("valid JSON"));
 
     // Only what is written changes, and what is worked out follows.
     let changed = preview(json!({
@@ -555,7 +561,7 @@ async fn the_playground_shows_a_message_and_sends_it() {
     }))
     .await;
     assert_eq!(
-        changed["text"],
+        changed["message"]["text"],
         "&lt;Mine&gt;|The disk is full &amp; nothing was &lt;kept&gt;|blue|2h 5m|Ana"
     );
     assert_eq!(changed["values"]["duration"], "2h 5m");
@@ -964,6 +970,7 @@ async fn secrets_that_are_easy_to_guess_do_not_start() {
         ));
         let config = config.unwrap().read_secrets().unwrap();
         let checked = app::check(&config).map_err(|error| error.to_string());
+        let checked = checked.map(|problems| assert!(problems.is_empty(), "{problems:?}"));
         let (_stop, stopped) = watch::channel(false);
         let store = Arc::new(Sqlite::in_memory().unwrap());
         let started = App::start(config.access, config.settings, store, &stopped).await;

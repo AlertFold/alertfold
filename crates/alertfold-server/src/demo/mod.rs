@@ -246,6 +246,7 @@ mod tests {
     use alertfold_sdk::Event;
 
     use super::*;
+    use crate::channels::Given;
     use crate::incident::Status;
 
     const PAGE: &str = "http://127.0.0.1:8080";
@@ -300,7 +301,7 @@ mod tests {
         assert!(open.iter().any(|i| i.silenced.is_some()));
         for channel in &app.channels {
             channel.send(&open[0]).await.unwrap();
-            assert!(channel.send_test(&open[0], None).await.is_err());
+            assert!(channel.send_test(&open[0], Given::default()).await.is_err());
         }
     }
 

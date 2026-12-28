@@ -4,17 +4,27 @@
 pub mod discord;
 pub mod email;
 pub mod gotify;
+pub mod markup;
 pub mod ntfy;
 pub mod slack;
+mod standard;
 pub mod telegram;
+pub mod template;
 pub mod webhook;
 
 use std::{sync::Arc, time::Duration};
 
-use alertfold_sdk::Nature;
 use async_trait::async_trait;
 
+use self::template::Templates;
 use crate::incident::{Group, Incident};
+
+/// What somebody writes to try it, instead of what the configuration has.
+#[derive(Default, Clone, Copy)]
+pub struct Given<'a> {
+    pub template: Option<&'a str>,
+    pub subject: Option<&'a str>,
+}
 
 #[async_trait]
 pub trait Channel: Send + Sync {
@@ -51,25 +61,26 @@ pub trait Channel: Send + Sync {
 
     /// Something to fix in its configuration, although the alerts arrive.
     fn problem(&self) -> Option<String> {
+        [self.templates(), self.subjects()]
+            .into_iter()
+            .flatten()
+            .find_map(Templates::problem)
+    }
+
+    /// What its messages say.
+    fn templates(&self) -> Option<&Templates> {
         None
     }
 
-    /// The template of its messages about a nature, if it has them.
-    fn template(&self, _: Nature) -> Option<&str> {
+    /// What their subjects say, if they have one apart.
+    fn subjects(&self) -> Option<&Templates> {
         None
     }
 
-    /// What `send` would tell, with another template if it has them, or what is
-    /// wrong with it.
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        serde_json::to_string_pretty(incident).map_err(|error| error.to_string())
-    }
-
-    /// Sends what `preview` shows, marked as a test.
-    async fn send_test(&self, incident: &Incident, _: Option<&str>) -> Result<(), ChannelError> {
-        let mut incident = incident.clone();
-        incident.title = format!("Test: {}", incident.title);
-        self.send(&incident).await.map(|_| ())
+    /// Sends what `Templates::preview` gives, marked as a test, or says what is
+    /// wrong with it: whoever tries a template does not want another message.
+    async fn send_test(&self, incident: &Incident, _: Given<'_>) -> Result<(), ChannelError> {
+        self.send(incident).await.map(|_| ())
     }
 }
 
@@ -98,15 +109,19 @@ impl Channel for Muted {
         Ok(())
     }
 
-    fn template(&self, nature: Nature) -> Option<&str> {
-        self.0.template(nature)
+    fn problem(&self) -> Option<String> {
+        self.0.problem()
     }
 
-    fn preview(&self, incident: &Incident, template: Option<&str>) -> Result<String, String> {
-        self.0.preview(incident, template)
+    fn templates(&self) -> Option<&Templates> {
+        self.0.templates()
     }
 
-    async fn send_test(&self, _: &Incident, _: Option<&str>) -> Result<(), ChannelError> {
+    fn subjects(&self) -> Option<&Templates> {
+        self.0.subjects()
+    }
+
+    async fn send_test(&self, _: &Incident, _: Given<'_>) -> Result<(), ChannelError> {
         Err(ChannelError::Failed("the demo sends nothing".to_owned()))
     }
 }

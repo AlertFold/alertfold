@@ -5,7 +5,7 @@
 const VALUE = String.raw`\{\{(?:"[^"]*"|'[^']*'|(?!\{\{|\{%|\}\})[^"'])*\}\}`
 const BLOCK = String.raw`\{%(?:"[^"]*"|'[^']*'|(?!\{\{|\{%|%\})[^"'])*%\}`
 const NOTE = String.raw`\{#[^]*?#\}`
-const TAG = String.raw`<\/?[a-z][a-z-]*(?:${VALUE}|${BLOCK}|"(?:${VALUE}|${BLOCK}|[^"])*"|[^<>"])*>`
+const TAG = String.raw`<\/?[a-z][a-z\d-]*(?:${VALUE}|${BLOCK}|"(?:${VALUE}|${BLOCK}|[^"])*"|[^<>"])*>`
 const ENTITY = String.raw`&(?:lt|gt|quot|amp|#\d+|#x[\da-fA-F]+);`
 const PIECES = new RegExp(
   `(?<value>${VALUE})|(?<block>${BLOCK})|(?<note>${NOTE})|(?<tag>${TAG})|(?<entity>${ENTITY})`,
@@ -13,6 +13,8 @@ const PIECES = new RegExp(
 )
 const JINJA = new RegExp(`(${VALUE}|${BLOCK}|${NOTE})`)
 const MIDDLE = new Set(['else', 'elif'])
+/** Nothing closes them. */
+const EMPTY = new Set(['br', 'hr'])
 const SAME: Record<string, string> = { strong: 'b', em: 'i', ins: 'u', strike: 's', del: 's', 'tg-spoiler': 'span' }
 
 interface Place {
@@ -69,9 +71,10 @@ export function read(source: string): Piece[] {
     const place = { start: match.index, end: done, raw }
     const { block, tag, value, note } = match.groups!
     if (tag !== undefined) {
-      const name = /^<\/?([a-z-]+)/.exec(raw)![1]
+      const name = /^<\/?([a-z\d-]+)/.exec(raw)![1]
+      if (EMPTY.has(name)) pieces.push({ type: 'entity', ...place })
       // Its partner comes with `pair`.
-      pieces.push({ type: 'tag', ...place, name, closes: raw.startsWith('</') } as Tag)
+      else pieces.push({ type: 'tag', ...place, name, closes: raw.startsWith('</') } as Tag)
     } else if (block !== undefined) {
       const name = /^\{%[-+]?\s*(\w*)/.exec(raw)![1]
       if (name === 'raw') throw new Error('it has a raw block')

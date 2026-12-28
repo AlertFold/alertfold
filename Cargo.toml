@@ -11,7 +11,6 @@ homepage = "https://alertfold.com"
 [workspace.dependencies]
 alertfold-sdk = { version = "0.0.3", path = "crates/alertfold-sdk", default-features = false }
 
-askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.23"
@@ -21,7 +20,8 @@ hmac = "0.13"
 hotpath = "0.34"
 jiff = { version = "1", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["aws-lc-rs", "builder", "hostname", "rustls-platform-verifier", "serde", "smtp-transport", "tokio1-rustls"] }
-minijinja = { version = "3", default-features = false, features = ["builtins", "fuel", "macros", "serde"] }
+# The tokens of a template are of `unstable_machinery`, which can change in any version.
+minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "fuel", "macros", "serde", "unstable_machinery", "urlencode"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 rust-embed = { version = "8.14", features = ["mime-guess"] }

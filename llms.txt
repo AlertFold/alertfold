@@ -92,7 +92,7 @@ Titles, summaries and labels come from other tools, and sometimes from attackers
 - [README](https://raw.githubusercontent.com/AlertFold/alertfold/main/README.md): what it does and how to install it
 - [Destinations](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/destinations.md): Telegram, Slack, Discord, ntfy, Gotify, email and webhook
 - [Grouping alerts](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/grouping.md): combine alerts into one message, with every option
-- [Message templates](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/templates.md): the variables of the Telegram messages
+- [Message templates](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/templates.md): customize the messages of each channel
 - [Web interface](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/web-interface.md): dashboard, filters, links to alerts and playground
 - [Deployment](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/deployment.md): how to protect the web interface, how to upgrade, and the health endpoints
 - [Sources](https://raw.githubusercontent.com/AlertFold/alertfold/main/docs/sources.md): how to connect each tool, the event format, scheduled jobs, and how to receive and verify the webhook destination

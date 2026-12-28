@@ -6,7 +6,7 @@ import { type Editor, editor } from '@/lib/editor'
 import { useI18n } from '@/lib/i18n-react'
 import { read } from '@/lib/markup'
 import { address } from '@/lib/playground'
-import type { Nature } from '@/lib/types'
+import type { Nature, Preview } from '@/lib/types'
 import { tab } from './area'
 import { FIELD } from './playground-values'
 
@@ -61,13 +61,13 @@ export function TemplateEditor(props: {
   /** Somebody wrote it, and it is not the one in use. */
   changed: boolean
   destination: string
-  nature: Nature
-  /** The template as it is in the configuration. */
-  config: string
+  /** What the server says of it. */
+  answer: Preview
   onWrite: (source: string) => void
   onReset: () => void
 }) {
-  const { ref, source, changed, destination, nature, config, onWrite, onReset } = props
+  const { ref, source, changed, destination, answer, onWrite, onReset } = props
+  const { format, tags, titled } = answer
   const { t } = useI18n()
   const box = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
@@ -76,7 +76,7 @@ export function TemplateEditor(props: {
   const [keep, setKeep] = useState(false)
   const [wanted, setWanted] = useState<'visual' | 'code'>('visual')
   const [pressed, setPressed] = useState('')
-  const visible = useMemo(() => parses(source), [source])
+  const visible = useMemo(() => format !== 'json' && parses(source), [format, source])
   const visual = wanted === 'visual' && visible
   const open: Tab = keep ? 'configuration' : visual ? 'visual' : 'code'
 
@@ -164,7 +164,7 @@ export function TemplateEditor(props: {
       </div>
 
       <div id="write" role="tabpanel" aria-labelledby={`tab-${visual ? 'visual' : 'code'}`} hidden={keep}>
-        <Tools writer={writer} pressed={pressed.split(' ')} />
+        <Tools writer={writer} pressed={pressed.split(' ')} tags={tags} />
         <div
           ref={box}
           contentEditable
@@ -190,8 +190,10 @@ export function TemplateEditor(props: {
           }}
           className={cn(FIELD, 'block font-mono text-sm')}
         />
-        {!visible && (
-          <p className="mt-2 text-muted-foreground">{t('playground-only-code')}</p>
+        {(!visible || titled) && (
+          <p className="mt-2 text-muted-foreground">
+            {titled && t('playground-titled')} {!visible && t(format === 'json' ? 'playground-json' : 'playground-only-code')}
+          </p>
         )}
         <Button size="sm" className="mt-3" disabled={!changed} onClick={onReset}>
           {t('playground-reset')}
@@ -199,7 +201,7 @@ export function TemplateEditor(props: {
       </div>
 
       <div id="keep" role="tabpanel" aria-labelledby="tab-configuration" hidden={!keep}>
-        <Keep destination={destination} nature={nature} config={config} />
+        <Keep destination={destination} answer={answer} />
       </div>
     </section>
   )
@@ -207,7 +209,8 @@ export function TemplateEditor(props: {
 
 const TOOL = 'min-w-9 cursor-pointer rounded-sm border bg-card px-2 py-1 text-sm hover:border-foreground'
 
-function Tools({ writer, pressed }: { writer: { current: Editor | null }; pressed: string[] }) {
+function Tools(props: { writer: { current: Editor | null }; pressed: string[]; tags: string[] }) {
+  const { writer, pressed, tags } = props
   const { t } = useI18n()
   const [asking, setAsking] = useState(false)
   const [url, setUrl] = useState('')
@@ -233,7 +236,7 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
   return (
     <>
       <div role="group" aria-label={t('playground-format')} className="mb-2 flex flex-wrap gap-1">
-        {FORMATS.map(({ open, name, title, text, short }) => (
+        {FORMATS.filter(({ open }) => tags.includes(open.slice(1, -1))).map(({ open, name, title, text, short }) => (
           <button
             key={name}
             {...tool(name)}
@@ -244,7 +247,7 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
             {short ? name === 'code' ? <code>{t(short)}</code> : t(short) : text}
           </button>
         ))}
-        <button
+        {tags.includes('a') && <button
           {...tool('a')}
           ref={link}
           aria-expanded={asking}
@@ -256,7 +259,7 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
           }}
         >
           {t('playground-link')}
-        </button>
+        </button>}
         <select
           aria-label={t('playground-when-about')}
           value=""
@@ -273,7 +276,7 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
           ))}
         </select>
       </div>
-      <div id="address" hidden={!asking} className="mb-2 flex gap-1">
+      <div id="address" hidden={!asking || !tags.includes('a')} className="mb-2 flex gap-1">
         <input
           ref={field}
           inputMode="url"
@@ -298,7 +301,9 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
   )
 }
 
-function Keep({ destination, nature, config }: { destination: string; nature: Nature; config: string }) {
+const setting = (name: string, only: boolean, nature: Nature) => (only ? `${name}s.${nature}` : name)
+
+function Keep({ destination, answer }: { destination: string; answer: Preview }) {
   const { t } = useI18n()
   const [only, setOnly] = useState(false)
   const [copied, setCopied] = useState<'copy' | 'copied' | 'selected'>('copy')
@@ -323,7 +328,7 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
   return (
     <>
       <p className="text-muted-foreground">
-        {t('playground-keep-before')} <code>[destinations.telegram]</code> {t('playground-keep-of')}{' '}
+        {t('playground-keep-before')} <code>[destinations.{answer.table}]</code> {t('playground-keep-of')}{' '}
         <code>{destination}</code> {t('playground-keep-after')}
       </p>
       <label className="my-2 flex w-fit items-center gap-2">
@@ -335,7 +340,8 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
         aria-label={t('playground-keep-text')}
         className="mb-3 rounded-sm border bg-card px-4 py-3 text-sm whitespace-pre-wrap wrap-anywhere"
       >
-        {`${only ? `templates.${nature}` : 'template'} = ${config}`}
+        {answer.subject && `${setting('subject', only, answer.nature)} = ${answer.subject.config}\n`}
+        {`${setting('template', only, answer.nature)} = ${answer.message.config}`}
       </pre>
       <Button size="sm" onClick={copy}>
         {t(`playground-${copied}`)}

@@ -338,6 +338,14 @@ reading: Reading | null, servers: Array<Server>, history: Array<Point>, };
 
 export type Variables = { icon: string, 
 /**
+ * How it is in words, such as "🔴 Critical" or "✅ Resolved after 5m".
+ */
+state: string, 
+/**
+ * Such as "#cf222e".
+ */
+color: string, 
+/**
  * How long it lasted, once resolved.
  */
 duration: string | null, 
@@ -392,21 +400,45 @@ incident: number | null, nature: Nature, severity: Severity, status: Status,
 /**
  * Without it, the one of the configuration.
  */
-template: string | null, values: Values, };
-
-export type Preview = { 
-/**
- * The one used, if this channel has templates.
- */
 template: string | null, 
 /**
- * HTML if there is a template: only the tags that Telegram takes.
+ * The same, for a channel that has it apart.
  */
-text: string | null, error: string | null, 
+subject: string | null, values: Values, };
+
+export type Format = "message" | "email" | "json";
+
+export type Written = { template: string, 
 /**
  * What to write in the configuration.
  */
-config: string | null, nature: Nature, 
+config: string, 
+/**
+ * The first line, if the channel shows it apart. HTML, as `text`.
+ */
+title: string | null, 
+/**
+ * HTML, unless the format is JSON: only the tags that the channel takes.
+ */
+text: string | null, error: string | null, };
+
+export type Preview = { message: Written, 
+/**
+ * If the channel has it apart.
+ */
+subject: Written | null, 
+/**
+ * The table of the channel in the configuration.
+ */
+table: string, format: Format, 
+/**
+ * Whether the first line is the title.
+ */
+titled: boolean, 
+/**
+ * The formats that its messages can have.
+ */
+tags: Array<string>, nature: Nature, 
 /**
  * What each variable is worth.
  */
