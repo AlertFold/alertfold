@@ -334,9 +334,6 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
             None
         } else if ended && rules.unstable(incident.episode) {
             calm_at(incident)
-        } else if member.due && incident.silenced.is_some() && incident.acknowledged_by.is_none() {
-            // Not now, but somebody may remove the silence.
-            member.tell_at.and_then(|at| at.checked_add(CALM).ok())
         } else if member.due || sound || incident.acknowledged_by.is_some() {
             None
         } else {
@@ -1297,17 +1294,51 @@ mod tests {
                 let story = unstable(can_edit, "").await;
                 story.wait_until(31 * 60);
                 story.act(Action::Silence(until)).await;
-                for minute in 31..150 {
-                    assert_eq!(sounds(&story.at(minute, vec![]).await), 0, "{minute}");
+                story.work().await;
+                // Nothing at all: a message that was deleted would be sent again.
+                for minute in [59, 60, 61, 90, 150, 600] {
+                    let gone = vec![ChannelError::Gone];
+                    *story.fake.errors.lock().unwrap() = gone;
+                    let log = story.at(minute, vec![]).await;
+                    assert!(log.is_empty(), "{minute} {log:?}");
+                    assert_eq!(story.fake.errors.lock().unwrap().len(), 1);
+                    let wait = story.worker.step().await.unwrap();
+                    assert!(matches!(wait, Some(Wait::Idle(wait)) if wait == IDLE));
                 }
+                story.fake.errors.lock().unwrap().clear();
+                let store = &story.worker.store;
+                assert_eq!(store.health("ops").await.unwrap().waiting, 0);
                 story.act(Action::Unsilence).await;
-                let mut heard = 0;
-                for minute in 150..=180 {
-                    heard += sounds(&story.at(minute, vec![]).await);
-                }
-                assert_eq!(heard, 1, "{can_edit}");
-                assert_eq!(sounds(&story.at(300, vec![]).await), 0, "{can_edit}");
+                assert_eq!(sounds(&story.work().await), 1, "{can_edit}");
+                assert!(story.at(700, vec![]).await.is_empty(), "{can_edit}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_short_silence_does_not_change_when_it_makes_a_sound() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            let story = unstable(can_edit, "").await;
+            story.act(Action::Silence(None)).await;
+            story.at(40, vec![]).await;
+            story.act(Action::Unsilence).await;
+            assert_eq!(sounds(&story.at(59, vec![]).await), 0, "{can_edit}");
+            assert_eq!(sounds(&story.at(60, vec![]).await), 1, "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn if_the_silence_ends_by_itself_it_makes_only_one_sound() {
+        for can_edit in [true, false] {
+            let story = unstable(can_edit, "").await;
+            let silence = crate::store::Action::Silence(Some(3_600));
+            story.act(silence).await;
+            story.at(80, vec![]).await;
+            story.wait_until(100 * 60);
+            story.worker.store.wake(story.now()).await.unwrap();
+            assert_eq!(sounds(&story.work().await), 1, "{can_edit}");
+            assert!(story.at(200, vec![]).await.is_empty(), "{can_edit}");
         }
     }
 
@@ -1688,6 +1719,9 @@ mod tests {
                         worst = Some(open[0].severity);
                     }
                     9 if is_open => story.act(Action::Acknowledge).await,
+                    11 if is_open && open[0].silenced.is_some() => {
+                        story.act(Action::Unsilence).await;
+                    }
                     10 => {
                         let broken = ChannelError::Failed("broken".into());
                         // No more than one, or trying again would not be enough.

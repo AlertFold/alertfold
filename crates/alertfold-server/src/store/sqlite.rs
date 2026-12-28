@@ -228,11 +228,13 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                             (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
-                     WHERE d.destination = ?1 AND (d.revision < i.revision OR d.late_at <= ?2)
+                     WHERE d.destination = ?1 AND (d.revision < i.revision
+                           -- What was left for later waits for a silence to end.
+                           OR d.late_at <= ?2 AND i.silenced_by IS NULL)
                        AND d.next_attempt_at <= ?2
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                        AND (s.id IS NULL OR s.not_before <= ?2)
@@ -240,7 +242,7 @@ impl Store for Sqlite {
                        AND NOT EXISTS (
                            SELECT 1 FROM known_deliveries o JOIN known_incidents k ON k.id = o.incident_id
                            WHERE o.shared_id = d.shared_id
-                             AND (o.revision < k.revision OR o.late_at <= ?2)
+                             AND (o.revision < k.revision OR o.late_at <= ?2 AND k.silenced_by IS NULL)
                              AND o.next_attempt_at > ?2
                              AND (o.status IS NOT NULL OR k.silenced_by IS NULL))
                      -- What is new goes before how the last time went on.
@@ -270,7 +272,8 @@ impl Store for Sqlite {
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1
                        -- Or what was left for later, and failed when it was time.
-                       AND (d.revision < i.revision OR d.next_attempt_at > d.late_at)
+                       AND (d.revision < i.revision
+                           OR d.next_attempt_at > d.late_at AND i.silenced_by IS NULL)
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
                      -- What shares a message goes when the last of it can.
                      GROUP BY ifnull(d.shared_id, -d.incident_id)
@@ -279,10 +282,12 @@ impl Store for Sqlite {
                          SELECT max(o.next_attempt_at)
                          FROM known_deliveries o JOIN known_incidents k ON k.id = o.incident_id
                          WHERE o.shared_id = d.shared_id
-                           AND (o.revision < k.revision OR o.next_attempt_at > o.late_at)
+                           AND (o.revision < k.revision
+                               OR o.next_attempt_at > o.late_at AND k.silenced_by IS NULL)
                            AND (o.status IS NOT NULL OR k.silenced_by IS NULL)), 0))
-                     FROM known_deliveries d JOIN shared_messages s ON s.id = d.shared_id
-                     WHERE d.destination = ?1 AND d.late_at IS NOT NULL)",
+                     FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                         JOIN shared_messages s ON s.id = d.shared_id
+                     WHERE d.destination = ?1 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)",
                 params![destination],
                 |row| row.get(0),
             )?;
@@ -572,7 +577,7 @@ impl Store for Sqlite {
                 "SELECT EXISTS (
                      SELECT 1 FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                      WHERE d.destination = ?1 AND d.attempts >= ?2
-                       AND (d.revision < i.revision OR d.late_at IS NOT NULL)
+                       AND (d.revision < i.revision OR d.late_at IS NOT NULL AND i.silenced_by IS NULL)
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL))",
                 params![destination, MANY_ATTEMPTS],
                 |row| row.get(0),
@@ -589,7 +594,8 @@ impl Store for Sqlite {
                  FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.destination = ?1
                    -- Or what was left for later, and failed when it was time.
-                   AND (d.revision < i.revision OR d.attempts > 0 AND d.late_at IS NOT NULL)
+                   AND (d.revision < i.revision
+                       OR d.attempts > 0 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)
                    AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
                 params![destination],
                 |row| {
@@ -1315,7 +1321,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
-                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                     (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
