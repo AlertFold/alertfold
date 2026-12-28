@@ -211,11 +211,8 @@ impl GroupingConfig {
                     return Err(format!("`{name}` goes from {least} to {most}"));
                 }
             }
-            let steps = config.grow_at.iter().flatten();
-            if steps
-                .into_iter()
-                .any(|step| !(2..=MAX_ALERTS).contains(step))
-            {
+            let mut steps = config.grow_at.iter().flatten();
+            if steps.any(|step| !(2..=MAX_ALERTS).contains(step)) {
                 return Err(format!("each of `grow_at` goes from 2 to {MAX_ALERTS}"));
             }
             // The default ones may be more than what fits, but not what somebody asks for.

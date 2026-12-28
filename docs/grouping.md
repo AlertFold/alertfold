@@ -37,7 +37,7 @@ problem is spreading.
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
 | `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
-| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. At most `max_alerts`. `[]` to never do it |
+| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. If you set it, no number can be higher than the `max_alerts` that applies there. `[]` to never do it |
 
 You can override any option for a specific nature:
 
