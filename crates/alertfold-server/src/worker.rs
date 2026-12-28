@@ -401,9 +401,12 @@ fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
 fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
+        // The first times were left out, and nobody would hear of it while it goes on.
+        let unheard = rules.skip_brief && group.refs.is_empty() && !member.knows;
         // It keeps coming back, so its end is told if it does not.
-        let held =
-            rules.unstable(member.incident.episode) && (now.0 == Status::Resolved || member.knows);
+        let held = rules.unstable(member.incident.episode)
+            && (now.0 == Status::Resolved || member.knows)
+            && !unheard;
         // What was left for later may be that it was open, and not that it ended.
         let end = calm_at(&member.incident);
         let ended = member.due && end.is_some() && member.tell_at >= end;
@@ -1475,9 +1478,9 @@ mod tests {
                     "not so brief",
                     vec![opens(0, "a"), ends(70, "a")],
                     if can_edit {
-                        vec!["60: send open warning", "90: edit m1 resolved warning"]
+                        vec!["60: send open warning", "70: edit m1 resolved warning"]
                     } else {
-                        vec!["60: send open warning"]
+                        vec!["60: send open warning", "70: send resolved warning"]
                     },
                 ),
             ] {
@@ -1488,6 +1491,34 @@ mod tests {
             let rules = "wait_seconds = 60";
             let sent = seconds(can_edit, rules, &blip(0, "a")).await;
             assert_eq!(sent, ["60: send resolved warning"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_brief_and_keeps_coming_back_is_heard() {
+        // Every five minutes for two hours, and never more than half a minute.
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "preset = \"quiet\"");
+            let mut heard = Vec::new();
+            for minute in 0..=120 {
+                if minute % 5 == 0 {
+                    story
+                        .arrive(minute, vec![other("a", Severity::Warning)])
+                        .await;
+                    story.wait_until(minute * 60 + 30);
+                    let end = vec![Routed {
+                        hosts: Default::default(),
+                        event: Event::resolved("a"),
+                        destinations: vec!["ops".into()],
+                    }];
+                    let store = &story.worker.store;
+                    store.ingest("test", end, story.now()).await.unwrap();
+                }
+                let log = story.at(minute, Vec::new()).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            // The second time, and when its message is too old for more.
+            assert_eq!(heard, [6, 71], "{can_edit}");
         }
     }
 

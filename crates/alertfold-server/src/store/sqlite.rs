@@ -459,10 +459,13 @@ impl Store for Sqlite {
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
+            // Nothing joins one that was left out: it would not wait for others.
+            let mut members = group.members.iter();
+            let left_out = refs.is_empty()
+                && members.all(|member| member.incident.status == Status::Resolved);
             t.execute(
-                // Nothing joins one that was left out: it would not wait for others.
                 "UPDATE shared_messages SET refs = ?2, again = again - ?3,
-                        key = iif(sent OR ?2 <> '[]', key, ''), sent = 1,
+                        key = iif(NOT sent AND ?6, '', key), sent = 1,
                         not_before = ?4, tried_early = 0, grown = ?5
                  WHERE id = ?1",
                 params![
@@ -471,6 +474,7 @@ impl Store for Sqlite {
                     group.again,
                     not_before.as_millisecond(),
                     group.grown,
+                    left_out,
                 ],
             )?;
             Ok(())
