@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use alertfold_sdk::{Nature, Severity};
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 use crate::incident::Incident;
@@ -28,6 +29,8 @@ pub struct GroupingConfig {
     pub list: Option<u32>,
     pub quiet_after: Option<u32>,
     pub grow_at: Option<Vec<u32>>,
+    pub remind_after: Option<Vec<u32>>,
+    pub remind_from: Option<From>,
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
@@ -72,6 +75,11 @@ pub struct Rules {
     pub quiet_after: u32,
     /// With this many open, the message is told again to everybody.
     pub grow_at: Vec<u32>,
+    /// After these minutes open, one that nobody is on is told again. Then, each time
+    /// that the last of them goes by.
+    pub remind_after: Vec<u32>,
+    /// From which severity.
+    pub remind_from: From,
 }
 
 /// By nature. The ones that are not here have a message for each alert.
@@ -129,6 +137,8 @@ impl Rules {
             list: 15,
             quiet_after: 3,
             grow_at: vec![5, 15, 40],
+            remind_after: vec![60, 240, 1_440],
+            remind_from: From(Some(Severity::Critical)),
         }
     }
 
@@ -146,6 +156,8 @@ impl Rules {
             list: config.list.unwrap_or(self.list),
             quiet_after: config.quiet_after.unwrap_or(self.quiet_after),
             grow_at: config.grow_at.unwrap_or(self.grow_at),
+            remind_after: config.remind_after.unwrap_or(self.remind_after),
+            remind_from: config.remind_from.unwrap_or(self.remind_from),
         }
     }
 
@@ -158,6 +170,21 @@ impl Rules {
     pub fn grew(&self, before: u32, now: u32) -> bool {
         let mut steps = self.grow_at.iter();
         steps.any(|&step| before < step && step <= now)
+    }
+
+    /// Whether to tell again what is this severe, if nobody is on it.
+    pub fn reminds(&self, severity: Severity) -> bool {
+        !self.remind_after.is_empty() && self.remind_from.includes(severity)
+    }
+
+    /// When to tell again what is open since then, if it has to be.
+    pub fn remind_at(&self, since: Timestamp, now: Timestamp) -> Option<Timestamp> {
+        let last = i64::from(*self.remind_after.iter().max()?);
+        let open = now.duration_since(since).as_mins().max(0);
+        let steps = self.remind_after.iter().map(|&step| i64::from(step));
+        let next = steps.filter(|&step| step > open).min();
+        let next = next.unwrap_or_else(|| (open / last + 1) * last);
+        since.checked_add(SignedDuration::from_mins(next)).ok()
     }
 
     /// What an alert has of what they need in common.
@@ -215,6 +242,11 @@ impl GroupingConfig {
             if steps.any(|step| !(2..=MAX_ALERTS).contains(step)) {
                 return Err(format!("each of `grow_at` goes from 2 to {MAX_ALERTS}"));
             }
+            let mut minutes = config.remind_after.iter().flatten();
+            // Sooner than the least, it would come too soon after the first message.
+            if minutes.any(|minutes| !(30..=43_200).contains(minutes)) {
+                return Err("each of `remind_after` goes from 30 to 43200".to_owned());
+            }
             // The default ones may be more than what fits, but not what somebody asks for.
             let most = config.max_alerts.or(self.max_alerts).unwrap_or(standard);
             let mut steps = config.grow_at.iter().flatten();
@@ -253,6 +285,23 @@ mod tests {
         assert_eq!((outage.list, outage.by.len()), (9, 2));
         assert!(!outage.tell_from.includes(Severity::Critical));
         assert!(rules[&Nature::Task].tell_from.includes(Severity::Critical));
+    }
+
+    #[test]
+    fn reminders_are_further_apart_each_time() {
+        let at = |minutes: i64| Timestamp::from_second(minutes * 60).unwrap();
+        let next = |text: &str, now| {
+            let rules = config(text).rules(true)[&Nature::Task].clone();
+            rules.remind_at(at(0), at(now))
+        };
+        for (now, then) in [(0, 60), (59, 60), (60, 240), (240, 1_440), (1_440, 2_880)] {
+            assert_eq!(next("", now), Some(at(then)), "{now}");
+        }
+        assert_eq!(next("remind_after = [90, 30]", 30), Some(at(90)));
+        assert_eq!(next("remind_after = []", 0), None);
+        for text in ["remind_after = [29]", "remind_after = [43201]"] {
+            assert!(config(text).validate().is_err(), "{text}");
+        }
     }
 
     #[test]

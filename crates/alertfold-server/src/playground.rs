@@ -387,6 +387,7 @@ fn example(nature: Nature, severity: Severity) -> Incident {
         links: Vec::new(),
         count: 3,
         episode: 1,
+        reminder: None,
         recurring_since: first_seen,
         returned_as: None,
         first_seen,
