@@ -4,9 +4,11 @@ set -euo pipefail
 cd "$SRC/alertfold"
 
 # Build all cargo-fuzz targets with optimizations and debug assertions.
-cargo fuzz build -O --debug-assertions
+sanitizer="${SANITIZER:-address}"
+cargo fuzz build -O --debug-assertions --sanitizer "$sanitizer"
 
-target_dir="fuzz/target/x86_64-unknown-linux-gnu/release"
+host="$(rustc -vV | sed -n 's/^host: //p')"
+target_dir="fuzz/target/$host/release"
 while IFS= read -r target; do
   [ -n "$target" ] || continue
   cp "$target_dir/$target" "$OUT/$target"

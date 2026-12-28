@@ -21,6 +21,25 @@ const ALL_KINDS: &[SourceKind] = &[
     SourceKind::Github,
 ];
 
+// Fails to compile if a new SourceKind variant is added without updating ALL_KINDS.
+const fn _assert_all_kinds(kind: SourceKind) {
+    match kind {
+        SourceKind::Events
+        | SourceKind::Alertmanager
+        | SourceKind::Gatus
+        | SourceKind::Diun
+        | SourceKind::Watchtower
+        | SourceKind::Trivy
+        | SourceKind::Crowdsec
+        | SourceKind::Fail2ban
+        | SourceKind::Beszel
+        | SourceKind::Healthchecks
+        | SourceKind::UptimeKuma
+        | SourceKind::Jobs
+        | SourceKind::Github => {}
+    }
+}
+
 const GITHUB_EVENTS: &[&str] = &[
     "dependabot_alert",
     "code_scanning_alert",
