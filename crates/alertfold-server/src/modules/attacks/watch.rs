@@ -192,6 +192,9 @@ pub struct Watch {
     read_until: Option<Timestamp>,
     /// The last day in which each destination heard of those that were over.
     told: HashMap<String, Date>,
+    /// It looked once since it started. Before that, what did not change may still have to
+    /// reach somebody: the configuration may be another one.
+    looked: bool,
 }
 
 impl Watch {
@@ -263,6 +266,7 @@ impl Watch {
         if has_sources(app) {
             self.days(app, now, zone).await?;
         }
+        self.looked = true;
         Ok(())
     }
 
@@ -348,21 +352,27 @@ impl Watch {
             Some(usual) => LEAST.max((usual * TIMES_USUAL).ceil() as usize),
         };
         let there_are = most(hits, now, now);
-        let last_told = same.iter().find_map(|surge| told_of(surge));
-        let same: Vec<_> = same.iter().map(|surge| surge.id).collect();
+        let ids = same.iter().map(|surge| surge.id).collect();
         let key = format!("surge/{}/{kind}", audience.id());
         let Some(surge) = open else {
             if there_are >= least {
                 info!(kind, addresses = there_are, ?usual, "many more attacks");
                 let since = now - WINDOW;
-                let told = last_told.unwrap_or((there_are, now));
-                let details = surge_of(kind, hits, since, there_are, told, usual);
+                // Of what somebody here heard before, if it was not for others.
+                let mut last = None;
+                for surge in same {
+                    if app.store.was_told(surge.id, audience.names()).await? {
+                        last = last.max(told_of(surge));
+                    }
+                }
+                let again = last.is_some_and(|(told, at)| has_doubled(there_are, told, at, now));
+                // For the others it is the first time, so all of them wait from now.
+                let told = last.filter(|_| !again).map_or(there_are, |(told, _)| told);
+                let details = surge_of(kind, hits, since, there_are, (told, now), usual);
                 let event = Event::Firing(audience.says(Details { key, ..details }));
                 let event = routed(event, audience.names());
                 let store = &app.store;
-                store
-                    .ingest_instead(SOURCE, event, same, false, now)
-                    .await?;
+                store.ingest_instead(SOURCE, event, ids, again, now).await?;
                 app.ring();
             }
             return Ok(());
@@ -377,9 +387,8 @@ impl Watch {
         let label = |name: &str| surge.labels.get(name)?.parse::<usize>().ok();
         let (told, told_at) = told_of(surge).unwrap_or((there_are, surge.first_seen));
         let peak = label("addresses").unwrap_or(0).max(there_are);
-        // While it grows it would double again and again.
-        let doubled = there_are >= told * 2 && now - told_at >= WINDOW;
-        if !doubled && now - surge.last_seen < CHANGES {
+        let doubled = has_doubled(there_are, told, told_at, now);
+        if self.looked && !doubled && now - surge.last_seen < CHANGES {
             return Ok(());
         }
         let since = surge.first_seen - WINDOW;
@@ -390,7 +399,8 @@ impl Watch {
         };
         let details = surge_of(kind, hits, since, peak, told, usual);
         let details = audience.says(Details { key, ..details });
-        if !doubled && (&details.title, &details.summary) == (&surge.title, &surge.summary) {
+        let same_text = (&details.title, &details.summary) == (&surge.title, &surge.summary);
+        if self.looked && !doubled && same_text {
             return Ok(());
         }
         withdraw(app, surge).await?;
@@ -400,7 +410,7 @@ impl Watch {
         }
         let store = &app.store;
         store
-            .ingest_instead(SOURCE, event, same, doubled, now)
+            .ingest_instead(SOURCE, event, ids, doubled, now)
             .await?;
         app.ring();
         Ok(())
@@ -482,7 +492,8 @@ impl Watch {
                     details = details.label(ATTACKS, had.unwrap_or_default().to_string());
                 }
                 let details = audience.says(details);
-                if day == today
+                if self.looked
+                    && day == today
                     && before.is_some_and(|one| {
                         (&one.title, &one.summary) == (&details.title, &details.summary)
                             || now - one.last_seen < CHANGES
@@ -592,6 +603,12 @@ fn top<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
         .map(|(name, count)| format!("{name} ({count})"))
         .collect();
     (!some.is_empty()).then(|| some.join(", "))
+}
+
+/// Whether there are twice as many since it was told. Not at once: while it grows it
+/// would double again and again.
+fn has_doubled(there_are: usize, told: usize, at: Timestamp, now: Timestamp) -> bool {
+    there_are >= told * 2 && now - at >= WINDOW
 }
 
 /// How many addresses there were when it was last told with a sound, and when.
@@ -1104,6 +1121,83 @@ mod tests {
             story.ban(17, &format!("203.0.113.{n}")).await;
         }
         assert_eq!(story.look(17).await, [[SURGE], [SURGE]]);
+    }
+
+    #[tokio::test]
+    async fn what_others_were_told_does_not_count() {
+        // Only the chat hears of CrowdSec too.
+        let chat = "allowed_destinations = [\"chat\"]";
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::with([chat, ""], &quiet).await;
+        story.attack(-1_500, "192.0.2.200", "ssh-bf", true).await;
+        story.ban(-1_500, "192.0.2.200").await;
+        // It is usual for the chat, so the email hears first.
+        for minute in (-1_500..0_i64).step_by(5) {
+            for n in 0..2 {
+                let address = format!("198.18.{}.{n}", minute.rem_euclid(200));
+                story.attack(minute, &address, "ssh-bf", true).await;
+            }
+        }
+        story.look(-20).await;
+        for n in 0..14 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        assert_eq!(story.look(0).await, [vec![], vec![SURGE.to_owned()]]);
+        for n in 0..26 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [vec![SURGE.to_owned()], vec![]]);
+        // Twice as many as the email was told, and not the chat.
+        for n in 0..30 {
+            story.ban(32, &format!("198.51.100.{n}")).await;
+        }
+        assert_eq!(story.look(32).await, [vec![], vec![SURGE.to_owned()]]);
+    }
+
+    #[tokio::test]
+    async fn what_doubled_while_it_was_off_is_told_once() {
+        let chat = "allowed_destinations = [\"chat\"]";
+        let mut story = Story::with(["allowed_destinations = []", ""], BALANCED).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        let (store, attacks) = (Arc::clone(&story.app.store), story.attacks);
+        story = Story::on(store, [chat, ""], BALANCED).await;
+        story.attacks = attacks;
+        for n in 0..45 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [[SURGE], [SURGE]]);
+        for minute in [17, 25, 32] {
+            assert_eq!(story.look(minute).await, [[""; 0]; 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn who_hears_again_of_a_source_has_all_of_the_day() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(0, "192.0.2.1", "ssh-bf", true).await;
+        story.ban(0, "192.0.2.2").await;
+        story.look(0).await;
+        // The chat hears less, and then as before, and nothing else happens.
+        story.restrict("email").await;
+        let day = "Attacks blocked on Jan 16: ";
+        assert_eq!(story.look(5).await[0], [format!("{day}1 from 1 address")]);
+        story = Story::on(Arc::clone(&story.app.store), ["", ""], BALANCED).await;
+        story
+            .watch
+            .look(&story.app, at(9), &TimeZone::UTC)
+            .await
+            .unwrap();
+        let chat = story.chat(9).await.unwrap();
+        assert!(
+            chat.starts_with(&format!("{day}2 from 2 addresses")),
+            "{chat}"
+        );
+        // Only once.
+        story.look(12).await;
+        assert_eq!(story.chat(12).await, None);
     }
 
     #[tokio::test]

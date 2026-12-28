@@ -230,6 +230,9 @@ pub trait Store: Send + Sync {
         now: Timestamp,
     ) -> Result<()>;
 
+    /// Whether some of these destinations have been told of an incident.
+    async fn was_told(&self, id: i64, destinations: Vec<String>) -> Result<bool>;
+
     /// Only these destinations hear any more of an incident. The others keep the messages
     /// that they have, as they are.
     async fn only_for(&self, id: i64, destinations: Vec<String>) -> Result<()>;

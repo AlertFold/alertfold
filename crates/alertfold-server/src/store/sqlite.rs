@@ -231,6 +231,19 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn was_told(&self, id: i64, destinations: Vec<String>) -> Result<bool> {
+        self.run(move |t| {
+            Ok(t.query_row(
+                "SELECT EXISTS (SELECT 1 FROM deliveries
+                                WHERE incident_id = ?1 AND status IS NOT NULL
+                                  AND destination IN (SELECT value FROM json_each(?2)))",
+                params![id, to_json(&destinations)?],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     async fn only_for(&self, id: i64, destinations: Vec<String>) -> Result<()> {
         self.run(move |t| {
             let others = "destination NOT IN (SELECT value FROM json_each(?2))";
