@@ -14,7 +14,7 @@ export class ApiError extends Error {
   }
 }
 
-async function read<T>(path: string, query: Record<string, unknown>, signal: AbortSignal) {
+async function read<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal: AbortSignal) {
   const params = new URLSearchParams()
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) params.set(name, String(value))

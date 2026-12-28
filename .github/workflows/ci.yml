@@ -22,14 +22,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
       # What is compiled of the dependencies. Only main saves it, and the rest read it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: nextest
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo nextest run --workspace --locked
+      - run: cargo test --doc --workspace --locked
       - run: cargo test -p alertfold-sdk --no-default-features --lib --locked
       - run: node --test crates/alertfold-server/tests/js/*.test.mjs
 
