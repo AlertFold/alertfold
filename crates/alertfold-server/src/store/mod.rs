@@ -119,6 +119,8 @@ pub struct PendingGroup {
     pub again: i64,
     /// How many were open, at most, when it was last told with a sound.
     pub grown: u32,
+    /// When it was told with a sound, if it was just now.
+    pub sounded: Option<Timestamp>,
     /// All it tells, the open ones and the most severe first.
     pub members: Vec<Pending>,
 }

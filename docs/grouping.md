@@ -56,9 +56,9 @@ With all of them, you are notified when an alert gets worse, keeps coming back o
 a critical alert that is still open doesn't wait for `wait_seconds`. A critical alert that ended
 before it could be sent waits like the others, but you are always told about it.
 
-A critical alert doesn't wait for `update_seconds` either. If the same message already told you
-about another critical alert, it waits for a minute at most, so that many of them don't send a
-message each.
+A critical alert doesn't wait for `update_seconds` either. If the group already told you about
+another critical alert, it waits until a minute after the last notification, so that many of them
+don't send a message each.
 
 ## How it works
 
@@ -410,7 +410,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 
 - `wait_seconds` holds the first message. It is `60` with `"quiet"`.
 - `update_seconds` holds the next ones, up to `300` with `"quiet"`. A critical alert waits for a
-  minute at most, and only if the message already told you about another one.
+  minute at most, and only if the group already told you about another one.
 
 ### There are too many notifications
 

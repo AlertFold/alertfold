@@ -456,6 +456,7 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
     group.grown = grown(&group);
+    group.sounded = (plan == Plan::Send).then_some(now);
     // What was over by then makes a sound too if there was no message.
     let first = skips(rules) && group.refs.is_empty() && plan != Plan::Nothing;
     for member in &mut group.members {
@@ -1754,7 +1755,10 @@ mod tests {
         let many = many.map(|(n, key)| (n as i64 * 12, other(key, Severity::Critical)));
         let many: Vec<_> = many.collect();
         let quiet = "preset = \"quiet\"\nnatures.task.update_seconds = 300";
-        assert_eq!(paced(false, quiet, &many).await, [0, 72, 144]);
+        assert_eq!(paced(false, quiet, &many).await, [0, 60, 120]);
+        // If they heard nothing for a minute, the next one does not wait.
+        let far = [(0, many[0].1.clone()), (180, many[1].1.clone())];
+        assert_eq!(paced(false, quiet, &far).await, [0, 180]);
         // Nor each time that the same one comes back.
         let back = (0..10).flat_map(|n| {
             let opens = (n * 12, other("a", Severity::Critical));
