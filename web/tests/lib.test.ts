@@ -30,10 +30,28 @@ const span = (start: number, end: number | null, more: Partial<Span> = {}): Span
 
 describe('the filter', () => {
   test('ignores what it does not know', () => {
-    expect(readFilter({ status: 'open', nature: '', severity: 'huge', source: 7, x: 1 })).toEqual({
+    expect(
+      readFilter({
+        status: 'open',
+        nature: '',
+        severity: 'huge',
+        source: 7,
+        acknowledged: 'false',
+        silenced: true,
+        x: 1,
+      }),
+    ).toEqual({
       status: 'open',
       source: '7',
+      acknowledged: false,
+      silenced: true,
     })
+    expect(readFilter({ acknowledged: 'maybe', silenced: 1 })).toEqual({})
+    expect(readFilter({ acknowledged: true, silenced: 'false' })).toEqual({
+      acknowledged: true,
+      silenced: false,
+    })
+    expect(readFilter({ acknowledged: '', silenced: 0 })).toEqual({})
   })
   test('counts what matches, and the worst that is open', () => {
     const tally = (more: Partial<Tally>): Tally => ({
@@ -41,16 +59,50 @@ describe('the filter', () => {
       nature: 'outage',
       severity: 'info',
       source: 'gatus',
+      acknowledged: false,
+      silenced: false,
       count: 2,
       ...more,
     })
     const tallies = [
       tally({}),
-      tally({ severity: 'warning' }),
+      tally({ severity: 'warning', acknowledged: true }),
+      tally({ severity: 'critical', silenced: true }),
+      tally({ severity: 'warning', acknowledged: true, silenced: true, count: 1 }),
       tally({ severity: 'critical', status: 'resolved' }),
       tally({ nature: 'task', severity: 'critical' }),
     ]
-    expect(summary(tallies, { nature: 'outage' })).toEqual({ count: 6, open: 4, worst: 'warning' })
+    expect(summary(tallies, { nature: 'outage' })).toEqual({ count: 9, open: 7, worst: 'critical' })
+    expect(summary(tallies, { nature: 'outage', acknowledged: true })).toEqual({
+      count: 3,
+      open: 3,
+      worst: 'warning',
+    })
+    expect(summary(tallies, { nature: 'outage', acknowledged: false })).toEqual({
+      count: 6,
+      open: 4,
+      worst: 'critical',
+    })
+    expect(summary(tallies, { nature: 'outage', silenced: true })).toEqual({
+      count: 3,
+      open: 3,
+      worst: 'critical',
+    })
+    expect(summary(tallies, { nature: 'outage', silenced: false })).toEqual({
+      count: 6,
+      open: 4,
+      worst: 'warning',
+    })
+    expect(summary(tallies, { nature: 'outage', acknowledged: true, silenced: true })).toEqual({
+      count: 1,
+      open: 1,
+      worst: 'warning',
+    })
+    expect(summary(tallies, { nature: 'outage', acknowledged: false, silenced: false })).toEqual({
+      count: 4,
+      open: 2,
+      worst: 'info',
+    })
     expect(summary(tallies, { source: 'other' })).toEqual({ count: 0, open: 0, worst: undefined })
   })
 })
@@ -206,6 +258,8 @@ describe('the sources with a page of their own', () => {
     nature: 'security',
     severity: 'info',
     source,
+    acknowledged: false,
+    silenced: false,
     count: 1,
   })
   const overview = {
