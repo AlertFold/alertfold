@@ -144,6 +144,9 @@ fn message(incident: &Incident) -> Message {
     if let Some(recurrence) = incident.recurrence() {
         lines.push(format!("🔁 {recurrence}"));
     }
+    if let Some(still_open) = incident.still_open() {
+        lines.push(format!("⏰ {still_open}"));
+    }
     if !incident.summary.is_empty() {
         lines.push(cut(&incident.summary, MAX_SUMMARY));
     }
@@ -175,13 +178,16 @@ fn message(incident: &Incident) -> Message {
 
 fn group_message(group: &Group) -> Message {
     let mut lines = Vec::new();
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let mut line = format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE));
         if let Some(service) = &incident.service {
             line += &format!(" · {}", cut(service, MAX_LINE));
         }
         if let Some(recurrence) = incident.recurrence() {
             line += &format!(" 🔁 {recurrence}");
+        }
+        if let Some(still_open) = incident.still_open() {
+            line += &format!(" ⏰ {still_open}");
         }
         if incident.status == Status::Open {
             if let Some(who) = &incident.acknowledged_by {
@@ -264,6 +270,7 @@ mod tests {
             about: Vec::new(),
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at(0),
             returned_as: None,
             first_seen: at(0),

@@ -82,6 +82,9 @@ pub struct Pending {
     /// How many times somebody silenced it. If there is one more once it is told, what
     /// it says of `heard` and `knows` is old.
     pub silences: i64,
+    /// Since when it is this severe, or worse, and nobody was on it and left it. Only of
+    /// one that may have a reminder: of the rest, since it opened.
+    pub since: Timestamp,
     /// When to tell what was left for later.
     pub tell_at: Option<Timestamp>,
     /// It is time to.
@@ -91,7 +94,12 @@ pub struct Pending {
 impl Pending {
     /// Whether the destination does not know all of it, regardless of previous failures.
     pub fn waits(&self) -> bool {
-        self.told_revision < self.revision || self.due
+        self.changed() || self.due
+    }
+
+    /// Whether something about it changed since the destination was told.
+    pub fn changed(&self) -> bool {
+        self.told_revision < self.revision
     }
 }
 

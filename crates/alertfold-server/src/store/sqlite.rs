@@ -340,11 +340,28 @@ impl Store for Sqlite {
                     |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
                 )
                 .optional()?;
-            match next {
-                None => Ok(None),
-                Some((one, None)) => Ok(Some(Next::One(Box::new(one)))),
-                Some((_, Some(id))) => Ok(Some(Next::Group(group(t, id, now)?))),
+            let mut next = match next {
+                None => return Ok(None),
+                Some((one, None)) => Next::One(Box::new(one)),
+                Some((_, Some(id))) => Next::Group(group(t, id, now)?),
+            };
+            let members = match &mut next {
+                Next::One(one) => std::slice::from_mut(&mut **one),
+                Next::Group(group) => &mut group.members,
+            };
+            // Only for those that may have a reminder, as it reads all their changes.
+            for member in members {
+                let incident = &member.incident;
+                let rules = grouping.get(&incident.nature);
+                if incident.status == Status::Open
+                    && incident.acknowledged_by.is_none()
+                    && incident.silenced.is_none()
+                    && rules.is_some_and(|rules| rules.reminds(incident.severity))
+                {
+                    member.since = since(t, incident)?;
+                }
             }
+            Ok(Some(next))
         })
         .await
     }
@@ -365,7 +382,7 @@ impl Store for Sqlite {
                      -- What shares a message goes when the last of it can.
                      GROUP BY ifnull(d.shared_id, -d.incident_id)
                      UNION ALL
-                     SELECT max(d.late_at, s.not_before, ifnull((
+                     SELECT max(d.late_at, d.next_attempt_at, ifnull(s.not_before, 0), ifnull((
                          SELECT max(o.next_attempt_at)
                          FROM known_deliveries o JOIN known_incidents k ON k.id = o.incident_id
                          WHERE o.shared_id = d.shared_id
@@ -373,7 +390,7 @@ impl Store for Sqlite {
                                OR o.next_attempt_at > o.late_at AND k.silenced_by IS NULL)
                            AND (o.status IS NOT NULL OR k.silenced_by IS NULL)), 0))
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                         JOIN shared_messages s ON s.id = d.shared_id
+                         LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)",
                 params![destination],
                 |row| row.get(0),
@@ -1829,6 +1846,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     let continued: bool = row.get("continued")?;
     incident.returned_as = optional(row, "back_as", parse)?.filter(|_| continued);
     Ok(Pending {
+        since: incident.first_seen,
         incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
@@ -1844,6 +1862,27 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
             .transpose()?,
         due: row.get("due")?,
     })
+}
+
+/// Since when it is as severe as now, or more, and nobody was on it and left it.
+fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
+    let mut since = incident.first_seen;
+    let mut changes = t.prepare_cached(
+        // It is as severe as before when it repeats, and that may be most of them.
+        "SELECT at, kind, severity FROM changes
+         WHERE incident_id = ?1 AND kind <> 'repeated' ORDER BY id DESC",
+    )?;
+    let mut changes = changes.query(params![incident.id])?;
+    while let Some(change) = changes.next()? {
+        if required(change, "severity", parse::<Severity>)? < incident.severity {
+            break;
+        }
+        since = time(change.get("at")?)?;
+        if required(change, "kind", ChangeKind::read)? == ChangeKind::Released {
+            break;
+        }
+    }
+    Ok(since)
 }
 
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
@@ -1947,6 +1986,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         about,
         count: row.get("count")?,
         episode: row.get("episode")?,
+        reminder: None,
         recurring_since: match row.get("recurring_since")? {
             Some(since) => time(since)?,
             None => time(row.get("first_seen")?)?,

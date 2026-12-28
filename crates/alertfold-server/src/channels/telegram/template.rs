@@ -30,6 +30,9 @@ Closed: no news of it for {{ quiet }}
 {%- if recurrence %}
 🔁 {{ recurrence }}
 {%- endif %}
+{%- if still_open %}
+⏰ {{ still_open }}
+{%- endif %}
 {%- if summary %}
 {{ summary }}
 {%- endif %}
@@ -44,6 +47,7 @@ pub const STANDARD_GROUP: &str = r#"{{ icon }} <b>{{ title }}: {{ state }}</b>
 {{ alert.icon }} {% if alert.url %}<a href="{{ alert.url }}">{{ alert.title }}</a>{% else %}{{ alert.title }}{% endif %}
 {%- if alert.service %} · {{ alert.service }}{% endif %}
 {%- if alert.recurrence %} 🔁 {{ alert.recurrence }}{% endif %}
+{%- if alert.still_open %} ⏰ {{ alert.still_open }}{% endif %}
 {%- if alert.acknowledged_by %} ✋ {{ alert.acknowledged_by }}{% endif %}
 {%- if alert.silenced %} 🔕{% endif %}
 {%- endfor %}
@@ -87,6 +91,8 @@ struct Variables<'a> {
     quiet: Option<String>,
     /// Which time in a row it is, if it keeps coming back.
     recurrence: Option<String>,
+    /// How long it has been open, if the message is a reminder.
+    still_open: Option<String>,
     /// How it came back, if it did after it ended.
     continuation: Option<String>,
 }
@@ -98,6 +104,7 @@ impl<'a> Variables<'a> {
             duration: incident.duration(),
             quiet: incident.quiet(),
             recurrence: incident.recurrence(),
+            still_open: incident.still_open(),
             continuation: incident.continuation(),
             incident,
         }
@@ -141,7 +148,7 @@ pub fn values(incident: &Incident) -> serde_json::Value {
     serde_json::to_value(Variables::new(incident)).unwrap_or_default()
 }
 
-pub const VARIABLES: [&str; 25] = [
+pub const VARIABLES: [&str; 26] = [
     "about",
     "acknowledged_by",
     "continuation",
@@ -165,6 +172,7 @@ pub const VARIABLES: [&str; 25] = [
     "silenced",
     "source",
     "status",
+    "still_open",
     "summary",
     "title",
 ];
@@ -250,9 +258,8 @@ impl GroupTemplate {
     /// Names as many alerts as fit, up to those it is told to.
     pub fn render(&self, group: &Group) -> Result<String, String> {
         let short: Vec<Incident> = group
-            .incidents
-            .iter()
-            .take(group.list)
+            .listed()
+            .into_iter()
             .map(|incident| Incident {
                 summary: shorten(incident.summary.trim(), MAX_SHORT_SUMMARY),
                 ..incident.clone()
@@ -434,6 +441,7 @@ mod tests {
             about: Vec::new(),
             count: 2,
             episode: 1,
+            reminder: None,
             recurring_since: Timestamp::UNIX_EPOCH,
             returned_as: None,
             first_seen: Timestamp::UNIX_EPOCH,
@@ -453,6 +461,13 @@ mod tests {
         };
         assert!(standard(&again).contains("\n🔁 3rd time in 20m\n"));
         assert!(!standard(&incident()).contains("🔁"));
+        let mut lasts = incident();
+        assert!(!standard(&lasts).contains("⏰"));
+        lasts.reminder = lasts
+            .first_seen
+            .checked_add(jiff::SignedDuration::from_hours(4))
+            .ok();
+        assert!(standard(&lasts).contains("\n⏰ Still open after 4h 0m\n"));
         let group = Group {
             id: 1,
             nature: again.nature,

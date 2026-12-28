@@ -145,7 +145,7 @@ impl Email {
             return Err("there is nothing to tell".to_owned());
         };
         let line = |incident| (incident, state(incident), group.url(incident));
-        let named: Vec<Line<'_>> = group.incidents.iter().take(group.list).map(line).collect();
+        let named: Vec<Line<'_>> = group.listed().into_iter().map(line).collect();
         let more = group.incidents.len() - named.len();
         let title = format!("{}: {}", web::title(group.nature), group.state());
         let html = GroupHtml {
@@ -280,10 +280,9 @@ fn state(incident: &Incident) -> String {
         (_, Severity::Warning) => "🟠 Warning".to_owned(),
         (_, Severity::Info) => "🔵 Info".to_owned(),
     };
-    match incident.recurrence() {
-        Some(recurrence) => format!("{state} · 🔁 {recurrence}"),
-        None => state,
-    }
+    let again = incident.recurrence().map(|text| format!(" · 🔁 {text}"));
+    let lasts = incident.still_open().map(|text| format!(" · ⏰ {text}"));
+    state + &again.unwrap_or_default() + &lasts.unwrap_or_default()
 }
 
 fn color(incident: &Incident) -> &'static str {
@@ -336,6 +335,7 @@ mod tests {
             about: Vec::new(),
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at(0),
             returned_as: None,
             first_seen: at(0),

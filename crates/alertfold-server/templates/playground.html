@@ -95,6 +95,7 @@
               <option value="acknowledged_by">somebody is on it</option>
               <option value="silenced">it is silenced</option>
               <option value="recurrence">it keeps coming back</option>
+              <option value="still_open">it is a reminder</option>
               <option value="count > 1">it was reported more than once</option>
               <option value="severity == 'critical'">it is critical</option>
             </select>
@@ -155,7 +156,7 @@
           <details>
             <summary>Worked out from the rest</summary>
             <div class="values made">
-              {% for name in ["icon", "duration", "quiet", "recurrence", "continuation", "returned_as", "severity", "nature", "status", "id"] %}
+              {% for name in ["icon", "duration", "quiet", "recurrence", "still_open", "continuation", "returned_as", "severity", "nature", "status", "id"] %}
               <div>{% call value(name, name) %}{% endcall %}<output data-made="{{ name }}"></output></div>
               {% endfor %}
             </div>

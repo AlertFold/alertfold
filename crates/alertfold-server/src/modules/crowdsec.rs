@@ -491,6 +491,7 @@ mod tests {
             about: Vec::new(),
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at,
             returned_as: None,
             first_seen: at,

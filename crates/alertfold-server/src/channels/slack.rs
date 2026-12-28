@@ -290,6 +290,9 @@ fn message(incident: &Incident) -> Message {
     if let Some(recurrence) = incident.recurrence() {
         message.text(format!("\n🔁 {recurrence}"));
     }
+    if let Some(still_open) = incident.still_open() {
+        message.text(format!("\n⏰ {still_open}"));
+    }
     if !incident.summary.is_empty() {
         message.text(format!("\n{}", cut(&incident.summary, MAX_SUMMARY)));
     }
@@ -328,7 +331,7 @@ fn group_message(group: &Group) -> Message {
     message.text(format!("{icon} "));
     message.bold(format!("{}: {}", web::title(group.nature), group.state()));
     let mut named = 0;
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let mut line = Message::default();
         line.text(format!("\n{} ", incident.icon()));
         match group.url(incident) {
@@ -340,6 +343,9 @@ fn group_message(group: &Group) -> Message {
         }
         if let Some(recurrence) = incident.recurrence() {
             line.text(format!(" 🔁 {recurrence}"));
+        }
+        if let Some(still_open) = incident.still_open() {
+            line.text(format!(" ⏰ {still_open}"));
         }
         if incident.status == Status::Open {
             if let Some(who) = &incident.acknowledged_by {
@@ -426,6 +432,7 @@ mod tests {
             about: Vec::new(),
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at(0),
             returned_as: None,
             first_seen: at(0),
