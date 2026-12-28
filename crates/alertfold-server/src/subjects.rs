@@ -70,6 +70,13 @@ impl Known {
         self.names.is_empty()
     }
 
+    /// Each host that goes by the name of a server that is another.
+    pub fn others(&self) -> Vec<&str> {
+        let all = self.names.iter().chain(&self.sites);
+        let others = all.filter(|(host, name)| host != name);
+        others.map(|(host, _)| &**host).collect()
+    }
+
     /// Each one once. What says nothing, such as "localhost", is left out.
     pub fn settle(&self, about: Vec<Subject>) -> Vec<Subject> {
         let mut settled = Vec::new();
@@ -178,14 +185,23 @@ fn repository(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
     let text = text.split(['?', '#']).next().unwrap_or_default();
     let name = match (text.split_once("://"), text.strip_prefix("git@")) {
-        // Without who signs in, which goes before the site.
-        (Some((_, rest)), _) => match rest.split_once('/') {
-            Some((site, path)) => {
-                let site = site.rsplit('@').next().unwrap_or_default();
-                format!("{site}/{path}")
+        (Some((scheme, rest)), _) => {
+            // The address of a site alone is not one.
+            let (site, path) = rest.split_once('/')?;
+            let path = path.trim_matches('/');
+            if path.is_empty() {
+                return None;
             }
-            None => rest.to_owned(),
-        },
+            // Without who signs in, which goes before the site, nor the usual port.
+            let site = site.rsplit('@').next().unwrap_or_default();
+            let port = match scheme {
+                "ssh" | "git+ssh" => ":22",
+                "https" => ":443",
+                "http" => ":80",
+                _ => "",
+            };
+            format!("{}/{path}", site.strip_suffix(port).unwrap_or(site))
+        }
         (None, Some(rest)) => rest.replacen(':', "/", 1),
         (None, None) => text.to_owned(),
     };
@@ -333,11 +349,27 @@ mod tests {
     fn a_repository_is_the_same_however_it_is_cloned() {
         for text in [
             "ssh://git@github.com/acme/shop.git",
+            "ssh://git@github.com:22/acme/shop.git",
+            "https://github.com:443/acme/shop/",
             "https://user:token@github.com/acme/shop",
             "https://github.com/acme/shop.git?ref=main",
             "https://github.com/acme/shop#readme",
         ] {
             assert_eq!(settled(Repository, text), "repository acme/shop", "{text}");
+        }
+        for (text, expected) in [
+            (
+                "ssh://git@git.example.com:22/acme/shop.git",
+                "repository git.example.com/acme/shop",
+            ),
+            (
+                "ssh://git@git.example.com:2222/acme/shop.git",
+                "repository git.example.com:2222/acme/shop",
+            ),
+            ("https://github.com", ""),
+            ("https://git.example.com/", ""),
+        ] {
+            assert_eq!(settled(Repository, text), expected, "{text}");
         }
     }
 

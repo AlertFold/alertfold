@@ -104,12 +104,14 @@ impl Store for Sqlite {
         }
         self.run(move |t| {
             let mut all = BTreeMap::<i64, Vec<Subject>>::new();
-            // With all the rest that they are about, which counts for how many it may be.
+            // Only what may change, with all the rest that it is about, which counts for
+            // how many it may be.
             let mut rows = t.prepare(
                 "SELECT incident_id, kind, value FROM subjects WHERE incident_id IN (
-                     SELECT incident_id FROM subjects WHERE kind IN ('server', 'site'))",
+                     SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
+                         AND value IN (SELECT value FROM json_each(?1)))",
             )?;
-            let mut rows = rows.query([])?;
+            let mut rows = rows.query(params![to_json(&known.others())?])?;
             while let Some(row) = rows.next()? {
                 let kind = required(row, "kind", parse)?;
                 let value = row.get("value")?;
@@ -1029,6 +1031,9 @@ fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) ->
     let mut rows = rows.query(params)?;
     while let Some(row) = rows.next()? {
         relatives.total = row.get("total")?;
+        // What says the most goes first: only some are shown.
+        let mut shared: Vec<Subject> = json(row, "shared")?;
+        shared.sort();
         relatives.some.push(Relative {
             id: row.get("id")?,
             source: row.get("source")?,
@@ -1036,7 +1041,7 @@ fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) ->
             severity: required(row, "severity", parse)?,
             title: row.get("title")?,
             first_seen: time(row.get("first_seen")?)?,
-            shared: json(row, "shared")?,
+            shared,
         });
     }
     Ok(relatives)

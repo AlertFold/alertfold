@@ -110,7 +110,8 @@ name only affects the alerts that are reported from then on.
   each other. They may be unrelated.
 
 An alert with an `address` is an attack, and is only related to others from the same
-address.
+address. CrowdSec and fail2ban alerts about a range, a country or a list of addresses
+aren't related to anything.
 
 ## Scheduled jobs (`kind = "jobs"`)
 

@@ -964,7 +964,7 @@ async fn tell(store: &dyn Store, key: &str, second: i64, about: &[(SubjectKind, 
 pub async fn what_others_say_of_the_same_thing_is_found<S: Store>(new: impl AsyncFn() -> S) {
     use SubjectKind::{Advisory, Image, Server};
     let store = new().await;
-    let flaws = [(Image, "nginx"), (Advisory, "CVE-1"), (Advisory, "CVE-2")];
+    let flaws = [(Advisory, "CVE-2"), (Advisory, "CVE-1"), (Image, "nginx")];
     tell(&store, "old", 0, &[(Image, "nginx")]).await;
     send(&store, Event::resolved("old"), 1).await;
     tell(&store, "scan", 2, &flaws).await;
@@ -1000,6 +1000,15 @@ pub async fn what_others_say_of_the_same_thing_is_found<S: Store>(new: impl Asyn
     let scan = scan.iter().find(|one| one.title == "scan is down").unwrap();
     let same = store.related(scan.id).await.unwrap().same;
     assert_eq!((same.total, same.some.len()), (13, 5));
+
+    // The image goes before what is wrong with it.
+    let store = new().await;
+    tell(&store, "scan", 0, &flaws).await;
+    tell(&store, "twin", 0, &flaws).await;
+    let scan = all(&store).await.remove(0);
+    let same = store.related(scan.id).await.unwrap().same;
+    let shared: Vec<_> = same.some[0].shared.iter().map(|one| &*one.value).collect();
+    assert_eq!(shared, ["nginx", "CVE-1", "CVE-2"]);
 }
 
 pub async fn what_happens_near_is_found_only_if_it_was_then<S: Store>(new: impl AsyncFn() -> S) {

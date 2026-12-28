@@ -53,7 +53,11 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     .label("jail", jail)
     .about(SubjectKind::Address, ip);
     if let Some(host) = host {
-        details = details.label("host", host).about(SubjectKind::Server, host);
+        details = details.label("host", host);
+        // A range is not an address, and nothing else says that it is an attack.
+        if ip.parse::<std::net::IpAddr>().is_ok() {
+            details = details.about(SubjectKind::Server, host);
+        }
     }
     Ok(vec![Event::Notice(details.clamp())])
 }

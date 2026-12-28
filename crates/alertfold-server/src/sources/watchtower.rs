@@ -165,9 +165,11 @@ fn log(host: &str, entries: &[Entry], default: Option<Nature>, now: Timestamp) -
     };
     let messages: Vec<_> = entries.iter().map(|entry| &*entry.message).collect();
     let key = format!("{host}/log/{}", now.strftime("%FT%H:%M"));
-    let details = Details::new(key, default.unwrap_or(Nature::Task), severity, title)
-        .summary(messages.join("\n"))
-        .about(SubjectKind::Server, host);
+    let mut details = Details::new(key, default.unwrap_or(Nature::Task), severity, title)
+        .summary(messages.join("\n"));
+    if !host.is_empty() {
+        details = details.about(SubjectKind::Server, host);
+    }
     Some(Event::Notice(details.clamp()))
 }
 

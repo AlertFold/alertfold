@@ -129,12 +129,18 @@ impl Alert {
             let start = self.start_at.unwrap_or_default();
             format!("{}/{value}/{start}", self.scenario)
         });
+        // Without the address of who did it, nothing says that it is an attack, and it would
+        // be related to what fails on the same server or website.
+        let address = source
+            .scope
+            .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
+            && value.trim().parse::<IpAddr>().is_ok();
         let mut details =
             Details::new(key, nature, severity, format!("{who} {was} {done}: {rule}"))
                 .summary(lines.join("\n"));
         for (name, value) in context {
             // As `docs/sources.md` says to call it.
-            if name == "server" {
+            if name == "server" && address {
                 details = details.about(SubjectKind::Server, &value);
             }
             details = details.label(name, value);
@@ -147,14 +153,10 @@ impl Alert {
         if let Some(service) = service {
             details = details.service(service);
         }
-        if let Some(site) = site {
+        if let Some(site) = site.filter(|_| address) {
             details = details.about(SubjectKind::Site, site);
         }
-        if source
-            .scope
-            .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
-            && !value.is_empty()
-        {
+        if address {
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
                 .about(SubjectKind::Address, &value)
@@ -411,6 +413,24 @@ mod tests {
                 (details.title.as_str(), details.severity),
                 (title, severity)
             );
+        }
+    }
+
+    #[test]
+    fn without_an_address_it_is_about_nothing() {
+        let events = json!([{"meta": [{"key": "target_fqdn", "value": "shop.example.com"}]}]);
+        let meta = json!([{"key": "server", "value": "[\"app-1\"]"}]);
+        for (scope, value, expected) in [
+            ("Ip", "198.51.100.23", 3),
+            ("Range", "198.51.100.0/24", 0),
+            ("Country", "FR", 0),
+            ("", "", 0),
+        ] {
+            let source = json!({"scope": scope, "value": value});
+            let details = with(json!({"events": events, "meta": meta, "source": source}));
+            assert_eq!(details.about.len(), expected, "{scope}");
+            assert_eq!(details.labels["server"], "app-1");
+            assert_eq!(details.service.as_deref(), Some("shop.example.com"));
         }
     }
 
