@@ -3,7 +3,6 @@ extend-exclude = [
     "crates/alertfold-server/tests/fixtures/**",
     "web/src/lib/world.json",
     "locales/es/**",
-    "web/tests/i18n.test.ts",
 ]
 
 [default.extend-words]
@@ -15,3 +14,6 @@ nd = "nd"
 # Intentional typo inputs in unit/integration tests
 titel = "titel"
 lits = "lits"
+# Spanish expectations in web/tests/i18n.test.ts
+hace = "hace"
+termine = "termine"
