@@ -49,6 +49,9 @@ const TOLD: &str = "told_addresses";
 /// And when that was.
 const TOLD_AT: &str = "told_at";
 const SOURCES: &str = "sources";
+const OF_DAY: &str = "day";
+/// How many a day had.
+const ATTACKS: &str = "attacks";
 
 /// Whether somebody attacked, and it was not only a test nor a list that was imported.
 pub fn is_attack(details: &Details) -> bool {
@@ -111,26 +114,36 @@ impl Audience {
     }
 }
 
-/// Takes it from those that may not hear of its sources any more.
+/// Takes it from those that may not hear of its sources any more, or do not want to.
 async fn withdraw(app: &App, one: &Incident) -> Result<(), StoreError> {
     let Some(sources) = one.labels.get(SOURCES) else {
         return Ok(());
     };
+    let wants = |how| match how {
+        Attacks::Each => false,
+        Attacks::Daily => true,
+        Attacks::Surges => !one.labels.contains_key(OF_DAY),
+    };
     let names = if sources.starts_with('/') {
         let audiences = app.audiences(one.severity);
         let its = audiences.iter().find(|audience| audience.id() == *sources);
-        its.map(Audience::names).unwrap_or_default()
+        let its = its.map(|audience| audience.destinations.as_slice());
+        let its = its.unwrap_or_default().iter();
+        its.filter(|to| wants(to.how))
+            .map(|to| to.name.clone())
+            .collect()
     } else {
         let sources: Vec<_> = sources.split('/').collect();
-        app.may_hear(&sources, one.severity)
+        app.may_hear(&sources, one.severity, one.nature, wants)
     };
     app.store.only_for(one.id, names).await
 }
 
 /// Before anything is sent: the configuration may be another one since the last time.
-pub async fn withdraw_all(app: &App, now: Timestamp) -> Result<(), StoreError> {
+/// All that is kept, as it may have been waiting for as long.
+pub async fn withdraw_all(app: &App) -> Result<(), StoreError> {
     let sources = vec![SOURCE.to_owned()];
-    for one in app.store.current(sources, now - HISTORY - DAY).await? {
+    for one in app.store.current(sources, Timestamp::UNIX_EPOCH).await? {
         withdraw(app, &one).await?;
     }
     Ok(())
@@ -165,7 +178,11 @@ pub struct Watch {
 }
 
 impl Watch {
-    async fn read(&mut self, app: &App, now: Timestamp) -> Result<(), StoreError> {
+    async fn read(&mut self, app: &App, now: Timestamp, zone: &TimeZone) -> Result<(), StoreError> {
+        // The first day is whole, so that nothing is missing in what it says.
+        let first = zone.to_datetime(now - HISTORY).date();
+        let first = zone.to_timestamp(first.at(0, 0, 0, 0));
+        let first = first.unwrap_or(now - HISTORY - DAY);
         let sources = app.settings.sources.iter();
         let tools: HashMap<_, _> = sources
             .filter_map(|source| Some((source.name.clone(), tool(source.kind)?)))
@@ -173,7 +190,7 @@ impl Watch {
         // Once more those of the last minute: one may have been on its way.
         let from = match self.read_until {
             Some(until) => until - LATE,
-            None => now - HISTORY,
+            None => first,
         };
         let names = tools.keys().cloned().collect();
         // Also those that say something else since, however old they are.
@@ -211,11 +228,7 @@ impl Watch {
         let hits = self.hits.make_contiguous();
         hits.sort_by_key(|(id, hit)| (hit.at, *id));
         self.read_until = Some(now);
-        while self
-            .hits
-            .front()
-            .is_some_and(|(_, hit)| hit.at < now - HISTORY)
-        {
+        while self.hits.front().is_some_and(|(_, hit)| hit.at < first) {
             self.hits.pop_front();
         }
         Ok(())
@@ -228,7 +241,7 @@ impl Watch {
         now: Timestamp,
         zone: &TimeZone,
     ) -> Result<(), StoreError> {
-        self.read(app, now).await?;
+        self.read(app, now, zone).await?;
         self.surges(app, now).await?;
         if has_sources(app) {
             self.days(app, now, zone).await?;
@@ -267,7 +280,7 @@ impl Watch {
             for &hit in &hits {
                 kinds.entry(&hit.kind).or_default().push(hit);
             }
-            let first = hits.first().map_or(now, |hit| hit.at);
+            let first = hits.first().map_or(now, |hit| hit.at.max(now - HISTORY));
             for (kind, hits) in kinds {
                 let open = its.iter().find(|(of, _)| of == kind);
                 let open = open.map(|(_, surge)| surge);
@@ -383,7 +396,7 @@ impl Watch {
                     .insert(name.clone(), day_of_time(last.unwrap_or(now)));
             }
         }
-        let since = now - HISTORY - DAY;
+        let since = now - HISTORY - DAY - DAY;
         let known = app.store.since(vec![SOURCE.to_owned()], since).await?;
         let mut events = Vec::new();
         for audience in app.audiences(Severity::Info) {
@@ -408,7 +421,7 @@ impl Watch {
                 let details = audience.says(day_of(&id, day, &hits));
                 let label = |one: &Incident, name| one.labels.get(name) == details.labels.get(name);
                 let mut before = known.iter().filter(|one| one.status == Status::Notice);
-                let before = before.find(|one| label(one, "day") && label(one, SOURCES));
+                let before = before.find(|one| label(one, OF_DAY) && label(one, SOURCES));
                 if day == today
                     && before.is_some_and(|one| {
                         (&one.title, &one.summary) == (&details.title, &details.summary)
@@ -417,8 +430,16 @@ impl Watch {
                 {
                     continue;
                 }
+                let mut details = details;
                 if let Some(one) = before {
                     withdraw(app, one).await?;
+                    // Some of its attacks may have been cleaned up since.
+                    let had = one.labels.get(ATTACKS).and_then(|had| had.parse().ok());
+                    if day < today && had.is_some_and(|had: usize| had > hits.len()) {
+                        details.title = one.title.clone();
+                        details.summary = one.summary.clone();
+                        details.labels = one.labels.clone();
+                    }
                 }
                 events.push(routed(Event::Notice(details), to));
             }
@@ -593,7 +614,8 @@ fn day_of(sources: &str, day: Date, hits: &[&Hit]) -> Details {
         ),
     )
     .summary(lines.join("\n"))
-    .label("day", day.to_string())
+    .label(OF_DAY, day.to_string())
+    .label(ATTACKS, hits.len().to_string())
 }
 
 fn has_sources(app: &App) -> bool {
@@ -924,6 +946,75 @@ mod tests {
             .unwrap();
         story.restrict("email").await;
         assert_eq!(story.chat(3).await, None);
+    }
+
+    #[tokio::test]
+    async fn what_waited_for_long_is_not_told_either() {
+        let mut story = Story::new(BALANCED).await;
+        // Of months ago, by the clock that it has when it starts.
+        let old = -90 * 1_440;
+        story.ban(old, "192.0.2.1").await;
+        story
+            .watch
+            .look(&story.app, at(old), &TimeZone::UTC)
+            .await
+            .unwrap();
+        story.restrict("email").await;
+        assert_eq!(story.chat(1).await, None);
+    }
+
+    #[tokio::test]
+    async fn who_does_not_want_it_any_more_gets_nothing_else_of_it() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        for (grouping, again) in [("", false), (&quiet, true)] {
+            let mut story = Story::new(BALANCED).await;
+            for n in 0..20 {
+                story.ban(0, &format!("192.0.2.{n}")).await;
+            }
+            story.look(0).await;
+            let (store, attacks) = (Arc::clone(&story.app.store), story.attacks);
+            story = Story::on(store, ["", ""], grouping).await;
+            story.attacks = attacks;
+            for n in 0..40 {
+                story.ban(16, &format!("198.51.100.{n}")).await;
+            }
+            for told in story.look(16).await {
+                assert_eq!(told.contains(&SURGE.to_owned()), again, "{grouping}");
+            }
+            story.look(100).await;
+            assert!(story.surge().await.is_none());
+            assert_eq!(story.chat(100).await, None);
+            // The day neither.
+            story.look(1_441).await;
+            assert_eq!(story.chat(1_441).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_day_that_is_told_late_is_whole() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(1, "192.0.2.1", "ssh-bf", true).await;
+        story.attack(1_000, "192.0.2.2", "ssh-bf", true).await;
+        story.look(1_000).await;
+        // It was off for a week, less some hours.
+        story.watch = Watch::default();
+        let title = "Attacks blocked on Jan 16: 2 from 2 addresses";
+        assert_eq!(
+            story.look(7 * 1_440 + 600).await,
+            [vec![], vec![title.to_owned()]]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_day_says_all_that_it_had_after_a_cleanup() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(1, "192.0.2.1", "ssh-bf", true).await;
+        story.attack(1_000, "192.0.2.2", "ssh-bf", true).await;
+        story.look(1_000).await;
+        assert_eq!(story.app.store.prune(at(500)).await.unwrap(), 1);
+        story.watch = Watch::default();
+        let title = "Attacks blocked on Jan 16: 2 from 2 addresses";
+        assert_eq!(story.look(1_441).await, [vec![], vec![title.to_owned()]]);
     }
 
     #[tokio::test]

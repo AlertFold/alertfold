@@ -190,7 +190,7 @@ impl App {
             inboxes,
         });
         // What was still to be told may not be for them any more.
-        attacks::watch::withdraw_all(&app, Timestamp::now()).await?;
+        attacks::watch::withdraw_all(&app).await?;
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
         }
@@ -348,9 +348,15 @@ impl App {
         audiences
     }
 
-    /// Who may hear of all of these sources of attacks. One that is not in the
-    /// configuration any more does not matter.
-    pub fn may_hear(&self, sources: &[&str], severity: Severity) -> Vec<String> {
+    /// Who may hear of all of these sources of attacks, and wants to. One that is not in
+    /// the configuration any more does not matter.
+    pub fn may_hear(
+        &self,
+        sources: &[&str],
+        severity: Severity,
+        nature: Nature,
+        wants: impl Fn(Attacks) -> bool,
+    ) -> Vec<String> {
         let all = self.settings.sources.iter();
         let heard: Vec<_> = all
             .filter(|source| attacks::tool(source.kind).is_some())
@@ -358,12 +364,17 @@ impl App {
             .map(|source| {
                 let nature = source.nature.unwrap_or(Nature::Security);
                 let details = Details::new("", nature, severity, "");
-                routing::destinations(&self.settings, source, &details)
+                let to = routing::destinations(&self.settings, source, &details);
+                (nature, to)
             })
             .collect();
         let names = self.settings.destinations.iter().map(|one| &one.name);
         names
-            .filter(|name| heard.iter().all(|to| to.contains(name)))
+            .filter(|name| {
+                let mut each = heard.iter();
+                each.all(|(its, to)| to.contains(name) && wants(self.attacks(name, *its)))
+                    && (!heard.is_empty() || wants(self.attacks(name, nature)))
+            })
             .cloned()
             .collect()
     }
