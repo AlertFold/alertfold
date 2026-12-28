@@ -156,7 +156,14 @@ function Item(props: {
       <Icon className="size-5 max-lg:hidden" aria-hidden />
       {props.title}
       {notice && (
-        <span title={notice.text} className="flex items-center gap-1 text-sm tabular-nums lg:absolute lg:top-1.5 lg:left-[calc(50%+0.75rem)] lg:gap-0.5 lg:text-xs">
+        <span
+          title={notice.text}
+          className={cn(
+            'flex items-center gap-1 text-sm tabular-nums lg:absolute lg:top-1.5 lg:gap-0.5 lg:text-xs',
+            // Three digits do not fit next to the icon.
+            (notice.count ?? 0) > 99 ? 'lg:right-0.5' : 'lg:left-[calc(50%+0.75rem)]',
+          )}
+        >
           <Mark severity={notice.severity} />
           <span aria-hidden>{notice.count}</span>
           <span className="sr-only">, {notice.text}</span>
