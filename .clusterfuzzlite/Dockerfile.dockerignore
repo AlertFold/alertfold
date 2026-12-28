@@ -1,0 +1,15 @@
+target
+fuzz/target
+fuzz/corpus
+fuzz/artifacts
+fuzz/coverage
+.git
+*.db*
+alertfold.toml
+.env
+web/node_modules
+crates/alertfold-server/pages
+.github
+docs
+scripts
+try
