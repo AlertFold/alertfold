@@ -83,6 +83,7 @@ minutes. You are still notified if:
 - it stays open for 30 minutes and nobody has acknowledged it. If it is silenced by then,
   you are notified within 30 minutes of removing the silence
 - it becomes more severe than you have been notified of
+- you silenced it and it becomes more severe than what you silenced
 - it opened while it was silenced, and the silence expires
 
 If it comes back in a new message, the old one says that it escalated, if it is more severe
