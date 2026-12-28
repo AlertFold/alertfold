@@ -89,6 +89,8 @@ const MIGRATIONS: &[&str] = &[
     // 10: messages of what is not about the same as before.
     "-- 1 if something got another name, 2 if some alert `moved`, and 3 if both.
      ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+     -- Its key with the names of now, if something got another one.
+     ALTER TABLE shared_messages ADD COLUMN new_key TEXT;
      -- Until when it waits for others if nothing in it is urgent.
      ALTER TABLE shared_messages ADD COLUMN wait_until INTEGER NOT NULL DEFAULT 0;
      UPDATE shared_messages SET wait_until = not_before;

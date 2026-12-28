@@ -99,6 +99,7 @@ macro_rules! store_suite {
             what_got_worse_since_it_failed_is_news_where_it_goes,
             one_that_goes_alone_finds_its_message_after_a_name,
             what_was_heard_does_not_go_with_a_name_to_another_server,
+            what_waits_joins_the_sent_message_of_where_it_goes,
             whatever_happens_a_message_is_of_one_server_and_in_time,
         }
     };
@@ -2424,9 +2425,14 @@ pub async fn what_was_heard_does_not_go_with_a_name_to_another_server<S: Store>(
     use SubjectKind::{Server as Machine, Site};
     // Each time has its own message, which waits.
     let rules = "by = [\"server\"]\nwindow_seconds = 1\nwait_seconds = 10";
-    for (site, expected) in [
-        ("shop.example.com", None),
-        ("wiki.example.com", Some(Severity::Critical)),
+    // It does not matter which one is first.
+    let (shop, wiki) = ("shop.example.com", "wiki.example.com");
+    let critical = Some(Severity::Critical);
+    for (site, expected, order) in [
+        (shop, None, ["c", "a"]),
+        (shop, None, ["a", "c"]),
+        (wiki, critical, ["c", "a"]),
+        (wiki, critical, ["a", "c"]),
     ] {
         let store = new().await;
         let on = |key: &str, severity| {
@@ -2450,7 +2456,7 @@ pub async fn what_was_heard_does_not_go_with_a_name_to_another_server<S: Store>(
         told.await.unwrap();
         send(&store, Event::resolved("a"), 11).await;
         messages_at(&store, rules, 11).await;
-        for key in ["c", "a"] {
+        for key in order {
             send(&store, on(key, Severity::Warning), 60).await;
         }
         share(&store, rules, 60).await;
@@ -2470,7 +2476,32 @@ pub async fn what_was_heard_does_not_go_with_a_name_to_another_server<S: Store>(
             let told = store.group_delivered("ops", group, vec!["m2".into()], at(70));
             told.await.unwrap();
         }
-        assert_eq!(heard, [expected], "{site}");
+        assert_eq!(heard, [expected], "{site} {order:?}");
+    }
+}
+
+pub async fn what_waits_joins_the_sent_message_of_where_it_goes<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]\nwait_seconds = 10\nwindow_seconds = 60";
+    for named in [false, true] {
+        let store = new().await;
+        let both = [(Machine, "app-1"), (Machine, "db-1")];
+        tell(&store, "a", 0, &both).await;
+        share(&store, rules, 0).await;
+        assert_eq!(messages_at(&store, rules, 10).await, [["a is down"]]);
+        let shop = [(Machine, "db-1"), (Site, "shop.example.com")];
+        tell(&store, "b", 11, &shop).await;
+        share(&store, rules, 11).await;
+        if named {
+            let known = known(&[("app-1", "10.20.0.21", &["shop.example.com"])]);
+            store.rename(known).await.unwrap();
+        } else {
+            tell(&store, "b", 12, &both).await;
+        }
+        let expected = vec![vec!["a is down", "b is down"]];
+        assert_eq!(messages_at(&store, rules, 30).await, expected, "{named}");
     }
 }
 

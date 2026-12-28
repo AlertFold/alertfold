@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Nature, Severity, SubjectKind};
+use alertfold_sdk::{Nature, Severity, Subject, SubjectKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::incident::Incident;
+use crate::{incident::Incident, subjects::Known};
 
 /// More would not fit in a message.
 const MAX_LIST: u32 = 50;
@@ -195,12 +195,6 @@ impl Rules {
     /// The second of two keys, with the severity of the first: a message keeps the one
     /// that it began with.
     pub fn as_severe_as(&self, old: &str, new: &str) -> String {
-        fn values(key: &mut Value) -> Option<&mut Vec<Value>> {
-            match key {
-                Value::Object(own) => own.get_mut("by")?.as_array_mut(),
-                key => key.as_array_mut(),
-            }
-        }
         let both = (serde_json::from_str(old), serde_json::from_str(new));
         let (Ok(mut old), Ok(mut key)) = both else {
             return new.to_owned();
@@ -245,6 +239,48 @@ impl Rules {
             Key::Alone(values)
         }
     }
+}
+
+/// What they have in common, in a key.
+fn values(key: &mut Value) -> Option<&mut Vec<Value>> {
+    match key {
+        Value::Object(own) => own.get_mut("by")?.as_array_mut(),
+        key => key.as_array_mut(),
+    }
+}
+
+/// The same key with the names of now. None if it does not change.
+pub fn renamed(old: &str, known: &Known) -> Option<String> {
+    let mut key: Value = serde_json::from_str(old).ok()?;
+    let by = values(&mut key)?;
+    // Each kind that the rules name, and all that it says of them.
+    let mut kinds = Vec::new();
+    let mut about = Vec::new();
+    for (at, value) in by.iter().enumerate() {
+        for (kind, all) in value.as_object().into_iter().flatten() {
+            let kind: SubjectKind = kind.parse().ok()?;
+            let all = all.as_array()?.iter().filter_map(Value::as_str);
+            about.extend(all.map(|value| Subject {
+                kind,
+                value: value.to_owned(),
+            }));
+            kinds.push((at, kind));
+        }
+    }
+    let about = known.settle(about);
+    let mut complete = true;
+    for (at, kind) in kinds {
+        let all = about.iter().filter(|subject| subject.kind == kind);
+        let all: Vec<_> = all.map(|subject| &subject.value).collect();
+        complete &= !all.is_empty();
+        by[at] = json!({ kind.as_str(): all });
+    }
+    // Now it may be known all that it is about, so others can join.
+    if complete && key.is_object() {
+        key = key["by"].take();
+    }
+    let new = key.to_string();
+    (new != old).then_some(new)
 }
 
 /// What an alert has in common with others, as JSON.

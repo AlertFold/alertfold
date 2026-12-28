@@ -18,7 +18,7 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::{By, Grouping, Key, Rules},
+    grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
     subjects::Known,
 };
@@ -120,6 +120,7 @@ impl Store for Sqlite {
                 let about = all.entry(row.get("incident_id")?).or_default();
                 about.push(Subject { kind, value });
             }
+            let mut messages = BTreeMap::<i64, String>::new();
             for (id, mut old) in all {
                 old.sort();
                 let new = known.settle(old.clone());
@@ -129,13 +130,25 @@ impl Store for Sqlite {
                 }
                 t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
                 is_about(t, id, &new)?;
-                t.execute(
+                let mut its = t.prepare_cached(
                     // One without a key is only there until its end is told.
                     "UPDATE shared_messages SET renamed = renamed | 1
                      WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)
-                       AND key <> ''",
-                    params![id],
+                       AND key <> ''
+                     RETURNING id, ifnull(new_key, key) AS key",
                 )?;
+                let mut its = its.query(params![id])?;
+                while let Some(row) = its.next()? {
+                    messages.insert(row.get("id")?, row.get("key")?);
+                }
+            }
+            for (id, key) in messages {
+                if let Some(key) = grouping::renamed(&key, &known) {
+                    t.execute(
+                        "UPDATE shared_messages SET new_key = ?2 WHERE id = ?1",
+                        params![id, key],
+                    )?;
+                }
             }
             Ok(())
         })
@@ -1196,7 +1209,7 @@ fn share(
     if grouping.is_empty() {
         return Ok(());
     }
-    let left = rekey(t, destination, grouping)?;
+    let left = rekey(t, destination, grouping, now.as_millisecond())?;
     let new = t
         .prepare(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -1253,32 +1266,19 @@ fn share(
             before.replace(t, destination, incident.id)?;
             continue;
         }
-        // One that has not been sent, as when the network is down, takes
-        // whatever comes.
-        let there_is: Option<i64> = t
-            .query_row(
-                "SELECT id FROM shared_messages s
-                 WHERE destination = ?1 AND nature = ?2 AND key = ?3
-                   -- One that everybody left does not wait for anything.
-                   AND (NOT sent AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)
-                        OR sent AND joined_at >= ?4 AND created_at >= ?5)
-                   -- One that comes back takes the place that it had.
-                   AND (SELECT count(*) FROM deliveries
-                        WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
-                 ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
-                params![
-                    destination,
-                    incident.nature.as_str(),
-                    key,
-                    now - i64::from(rules.window_seconds) * 1_000,
-                    now - i64::from(rules.max_minutes) * 60_000,
-                    rules.max_alerts,
-                    before.as_ref().map(|before| before.incident),
-                    before.as_ref().and_then(|before| before.shared),
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let place = Joins {
+            destination,
+            nature: incident.nature,
+            rules,
+            now,
+        };
+        let there_is = place.message(
+            t,
+            &key,
+            before.as_ref().map(|before| before.incident),
+            before.as_ref().and_then(|before| before.shared),
+            None,
+        )?;
         let urgent = rules.tell_from.includes(incident.severity);
         let left = left.get(&incident.id);
         let until = left.and_then(|left| left.wait_until);
@@ -1399,30 +1399,81 @@ struct Left {
     failed_as: Option<Severity>,
 }
 
+/// Where an alert may go.
+struct Joins<'a> {
+    destination: &'a str,
+    nature: Nature,
+    rules: &'a Rules,
+    now: i64,
+}
+
+impl Joins<'_> {
+    /// The message that takes it, if there is one. One that has not been sent, as when
+    /// the network is down, takes whatever comes.
+    fn message(
+        &self,
+        t: &Transaction<'_>,
+        key: &str,
+        // The last time of the same alert, and its message.
+        before: Option<i64>,
+        shared: Option<i64>,
+        except: Option<i64>,
+    ) -> Result<Option<i64>> {
+        Ok(t.query_row(
+            "SELECT id FROM shared_messages s
+             WHERE destination = ?1 AND nature = ?2 AND key = ?3 AND id IS NOT ?9
+               -- One that everybody left does not wait for anything.
+               AND (NOT sent AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)
+                    OR sent AND joined_at >= ?4 AND created_at >= ?5)
+               -- One that comes back takes the place that it had.
+               AND (SELECT count(*) FROM deliveries
+                    WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
+             ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
+            params![
+                self.destination,
+                self.nature.as_str(),
+                key,
+                self.now - i64::from(self.rules.window_seconds) * 1_000,
+                self.now - i64::from(self.rules.max_minutes) * 60_000,
+                self.rules.max_alerts,
+                before,
+                shared,
+                except,
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
+    }
+}
+
 /// Looks again at the messages of what has another name, or is about something else.
 /// The alerts that leave theirs, by their number, have none until they share again.
 fn rekey(
     t: &Transaction<'_>,
     destination: &str,
     grouping: &Grouping,
+    now: i64,
 ) -> Result<BTreeMap<i64, Left>> {
     let mut left = BTreeMap::new();
     let stale = t
         .prepare(
-            "SELECT id, nature, key, sent, renamed & 1 AS named FROM shared_messages
-             WHERE destination = ?1 AND renamed <> 0",
+            // First the sent ones, which the others may join.
+            "SELECT id, nature, key, ifnull(new_key, key) AS new_key, sent, renamed & 1 AS named
+             FROM shared_messages WHERE destination = ?1 AND renamed <> 0
+             ORDER BY sent DESC, id",
         )?
         .query_map(params![destination], |row| {
             Ok((
                 row.get::<_, i64>("id")?,
                 required(row, "nature", parse)?,
                 row.get::<_, String>("key")?,
+                row.get::<_, String>("new_key")?,
                 row.get::<_, bool>("sent")?,
                 row.get::<_, bool>("named")?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    for (id, nature, key, sent, named) in stale {
+    for (id, nature, key, called, sent, named) in stale {
         // Without groups for now, it waits until there are again.
         let Some(rules) = grouping.get(&nature) else {
             continue;
@@ -1447,7 +1498,7 @@ fn rekey(
             })
             .collect::<Result<Vec<_>>>()?;
         t.execute(
-            "UPDATE shared_messages SET renamed = 0 WHERE id = ?1",
+            "UPDATE shared_messages SET renamed = 0, new_key = NULL WHERE id = ?1",
             params![id],
         )?;
         t.execute(
@@ -1457,61 +1508,54 @@ fn rekey(
         if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
             continue;
         }
-        // The ones that at most got a name say which one the message has now. If it was
-        // sent, the ones that it told.
+        // The ones that at most got a name: if the message was sent, that it told.
         let any_told = sent && members.iter().any(|member| member.told);
         let others = || {
             let others = members.iter();
             others.filter(move |one| !one.moved && (one.told || !any_told))
         };
-        let like = |member: &&Member| rules.alike(&key, &member.key);
-        let name = others().find(like).or_else(|| others().next());
-        let name = name.filter(|_| named).map_or(&key, |member| &member.key);
-        let now = if sent {
-            // What it told stays in it, even if now it is of more than one.
-            let same = others().all(|member| rules.alike(name, &member.key));
-            if named && same {
-                t.execute(
-                    "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
-                    params![id, rules.as_severe_as(&key, name)],
-                )?;
-            }
-            if same { name } else { &key }
+        // The only key of some of them, if it is only one.
+        fn only<'a>(rules: &Rules, mut all: impl Iterator<Item = &'a Member>) -> Option<&'a str> {
+            let first = &all.next()?.key;
+            all.all(|one| rules.alike(first, &one.key)).then_some(first)
+        }
+        let like = |member: &Member| rules.alike(&called, &member.key);
+        // It is the message of what it was, with its name of now, whoever came first.
+        // Unless all of them are now of something else.
+        let name = if named && !others().any(like) {
+            only(rules, others()).unwrap_or(&called)
         } else {
-            let Some(first) = members.first() else {
-                continue;
-            };
-            let same = members.iter().all(|one| rules.alike(&first.key, &one.key));
-            let next = if named && others().next().is_some() {
-                name
-            } else {
-                members.iter().find(like).map_or(&first.key, |one| &one.key)
-            };
-            // The message goes with them, and still waits for as long as it had to. If
-            // there is another one of the same, they go to that one, as many as it may
-            // have.
-            let goes = (same || named)
-                && t.execute(
-                    "UPDATE shared_messages SET key = ?2
-                     WHERE id = ?1 AND NOT EXISTS (
-                         SELECT 1 FROM shared_messages s
-                         WHERE destination = ?3 AND nature = ?4 AND key = ?2 AND NOT sent
-                           AND id <> ?1
-                           AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id))",
-                    params![
-                        id,
-                        rules.as_severe_as(&key, next),
-                        destination,
-                        nature.as_str()
-                    ],
-                )? > 0;
-            if goes { next } else { &key }
+            &called
         };
+        let next = if sent || named && others().next().is_some() || members.iter().any(like) {
+            name
+        } else {
+            only(rules, members.iter()).unwrap_or(name)
+        };
+        let new_key = rules.as_severe_as(&key, next);
+        let joins = Joins {
+            destination,
+            nature,
+            rules,
+            now,
+        };
+        // The message goes with them, and still waits for as long as it had to. If another
+        // one takes them, they go to that one, as many as it may have. What a message
+        // told stays in it, even if now it is of more than one.
+        let another = !sent
+            && !rules.alike(&key, next)
+            && joins.message(t, &new_key, None, None, Some(id))?.is_some();
+        if !another {
+            t.execute(
+                "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
+                params![id, new_key],
+            )?;
+        }
         for member in &members {
             if sent && member.told {
                 continue;
             }
-            let leaves = !rules.alike(now, &member.key);
+            let leaves = another || !rules.alike(next, &member.key);
             // Where it is now nothing was heard of it, unless it only got the same name as
             // the others. One that leaves a sent message begins again: nobody would tell
             // it later.
