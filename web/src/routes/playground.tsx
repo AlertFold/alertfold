@@ -33,7 +33,9 @@ export function Playground() {
 
 function Bench({ destinations }: { destinations: string[] }) {
   const { data: samples = [] } = useQuery(samplesQuery)
-  const [destination, setDestination] = useState(destinations[0])
+  const [wanted, setWanted] = useState(destinations[0])
+  // It may have gone, or have another name, since Alertfold was started again.
+  const destination = destinations.includes(wanted) ? wanted : destinations[0]
   const [incident, setIncident] = useState<number | null>(null)
   const [nature, setNature] = useState<Nature>('outage')
   const [severity, setSeverity] = useState<Severity>('critical')
@@ -48,15 +50,15 @@ function Bench({ destinations }: { destinations: string[] }) {
   )
   const { answer, message, refused, settled } = usePreview(asked)
   const writer = useRef<TemplateHandle>(null)
+  // A real one may have changed since the list was read.
+  const shown = incident !== null && answer?.values.id === incident ? answer.values : { nature, severity }
 
   const choose = (id: string) => {
     const real = samples.find((sample) => String(sample.id) === id)
     setIncident(real?.id ?? null)
     setStatus(real?.status ?? 'open')
-    if (real) {
-      setNature(real.nature)
-      setSeverity(real.severity)
-    }
+    setNature((real ?? shown).nature)
+    setSeverity((real ?? shown).severity)
     setWritten({})
   }
 
@@ -65,7 +67,7 @@ function Bench({ destinations }: { destinations: string[] }) {
   return (
     <>
       <div className="mb-8 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-3">
-        <Choice title="Destination" value={destination} onChange={setDestination}>
+        <Choice title="Destination" value={destination} onChange={setWanted}>
           {destinations.map((name) => (
             <option key={name}>{name}</option>
           ))}
@@ -84,7 +86,7 @@ function Bench({ destinations }: { destinations: string[] }) {
         </Choice>
         <Choice
           title="Kind"
-          value={nature}
+          value={shown.nature}
           disabled={incident !== null}
           onChange={(value) => {
             setNature(value as Nature)
@@ -95,7 +97,7 @@ function Bench({ destinations }: { destinations: string[] }) {
         </Choice>
         <Choice
           title="Severity"
-          value={severity}
+          value={shown.severity}
           disabled={incident !== null}
           onChange={(value) => setSeverity(value as Severity)}
         >
