@@ -5,6 +5,10 @@ import type { Variables } from '../src/lib/types'
 const values = {
   labels: { team: 'platform', query: 'a=b' },
   links: [{ title: 'The graph', url: 'https://example.com' }],
+  about: [
+    { kind: 'server', value: 'app-1' },
+    { kind: 'advisory', value: 'CVE-2099-0001' },
+  ],
   count: 3,
   service: null,
   silenced: { by: 'Mira', until: null },
@@ -16,6 +20,9 @@ describe('the values of the playground', () => {
     const links = original(values, 'links')
     expect(labels).toBe('team = platform\nquery = a=b')
     expect(readValues({ labels, links })).toEqual({ labels: values.labels, links: values.links })
+    const about = original(values, 'about')
+    expect(about).toBe('server app-1\nadvisory CVE-2099-0001')
+    expect(readValues({ about })).toEqual({ about: values.about })
     expect(original(values, 'count')).toBe('3')
     expect(original(values, 'service')).toBe('')
     expect(original(values, 'silenced_by')).toBe('Mira')
@@ -31,6 +38,9 @@ describe('the values of the playground', () => {
     expect(readValues({ count: '', episode: '2.7' })).toEqual({ count: 1, episode: 2 })
     const most = Number.MAX_SAFE_INTEGER
     expect(readValues({ count: '1e309', episode: '1e20' })).toEqual({ count: most, episode: most })
+    expect(readValues({ about: 'serv\nserver\nsite  [prod] shop' }).about).toEqual([
+      { kind: 'site', value: '[prod] shop' },
+    ])
     expect(readValues({ links: 'https://example.com' }).links).toEqual([
       { title: 'https://example.com', url: 'https://example.com' },
     ])
@@ -41,6 +51,7 @@ test('a variable is added in a way that works', () => {
   expect(use('title', values)).toBe('{{ title }}')
   expect(use('labels', values)).toBe('{{ labels.team }}')
   expect(use('labels', { ...values, labels: { 'k8s/app': 'x' } })).toBe('{{ labels["k8s/app"] }}')
+  expect(use('about', values)).toContain('{% for thing in about %}')
   expect(use('links', values)).toContain('{% for link in links %}')
 })
 

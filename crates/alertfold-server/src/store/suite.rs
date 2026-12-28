@@ -13,7 +13,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 
 use super::{
@@ -22,7 +22,9 @@ use super::{
 };
 use crate::{
     grouping::GroupingConfig,
-    incident::{ChangeKind, Incident, Status},
+    incident::{ChangeKind, Incident, Related, Relatives, Status},
+    settings::Server,
+    subjects::Known,
 };
 
 #[macro_export]
@@ -53,6 +55,12 @@ macro_rules! store_suite {
             some_sources_can_be_read_apart,
             a_destination_is_stuck_until_something_arrives,
             who_shares_a_message_can_be_chosen,
+            what_is_known_to_be_the_same_can_share_a_message,
+            what_others_say_of_the_same_thing_is_found,
+            what_happens_near_is_found_only_if_it_was_then,
+            an_attack_is_only_related_to_its_attacker,
+            a_notice_told_again_is_not_near_what_came_in_between,
+            a_server_can_get_its_name_later,
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
             one_that_waits_is_told_at_once_when_it_becomes_urgent,
@@ -68,6 +76,38 @@ macro_rules! store_suite {
             only_what_waits_after_a_failure_uses_the_early_attempt,
             another_try_by_hand_gives_another_early_attempt,
             a_button_of_a_group_is_for_the_ones_it_shows,
+            a_recurring_alert_does_not_join_another_servers_message,
+            renaming_a_server_keeps_its_group_retry_backoff,
+            a_quietly_closed_alert_stays_related_to_overlapping_ones,
+            a_website_named_like_a_server_gets_its_server_on_rename,
+            a_website_that_moves_takes_its_alerts_to_the_other_server,
+            a_website_that_moves_leaves_no_alert_in_both_servers,
+            each_host_of_an_alert_changes_of_server_on_its_own,
+            a_website_that_moves_goes_with_the_others_of_its_server,
+            one_that_changes_of_server_while_it_waits_changes_of_message,
+            what_a_sent_message_did_not_tell_changes_of_message,
+            a_name_takes_what_was_not_told_out_of_a_sent_message,
+            a_name_keeps_together_what_got_worse,
+            a_name_and_another_server_at_once_do_not_mix,
+            one_that_changes_of_server_while_it_is_sent_stays_in_its_message,
+            what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was,
+            what_leaves_a_message_leaves_what_it_told_of_the_last_time,
+            only_what_failed_takes_its_early_attempt_along,
+            a_website_does_not_join_a_server_when_the_rules_change,
+            one_that_leaves_an_urgent_message_waits_as_it_had_to,
+            one_that_changes_of_server_after_a_failure_still_waits,
+            one_that_waits_alone_takes_its_message_to_the_other_server,
+            a_name_that_tells_apart_what_waits_splits_its_message,
+            a_message_that_was_left_empty_takes_nobody,
+            what_leaves_a_message_does_not_wait_again,
+            what_waits_goes_together_once_it_has_the_same_name,
+            what_leaves_a_message_after_a_failure_is_no_news,
+            what_got_worse_since_it_failed_is_news_where_it_goes,
+            one_that_goes_alone_finds_its_message_after_a_name,
+            what_was_heard_does_not_go_with_a_name_to_another_server,
+            what_waits_joins_the_sent_message_of_where_it_goes,
+            what_got_worse_goes_with_the_others_of_its_message,
+            whatever_happens_a_message_is_of_one_server_and_in_time,
         }
     };
     ($new:path => $($name:ident,)*) => {$(
@@ -88,6 +128,7 @@ pub fn details(key: &str, severity: Severity) -> Details {
 
 pub async fn send(store: &dyn Store, event: Event, second: i64) {
     let events = vec![Routed {
+        hosts: Default::default(),
         event,
         destinations: vec!["ops".into()],
     }];
@@ -285,7 +326,7 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
     send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
     let id = pending(&store, 0).await.unwrap().incident.id;
     store
-        .failed("ops", vec![id], "no".into(), at(10))
+        .failed("ops", vec![(id, Severity::Warning)], "no".into(), at(10))
         .await
         .unwrap();
     assert!(pending(&store, 9).await.is_none());
@@ -302,7 +343,7 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
 
     for _ in 1..101 {
         store
-            .failed("ops", vec![id], "no".into(), at(10))
+            .failed("ops", vec![(id, Severity::Warning)], "no".into(), at(10))
             .await
             .unwrap();
     }
@@ -317,7 +358,7 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
     assert!(pending(&store, 1_000).await.is_some());
 
     store
-        .failed("ops", vec![id], "no".into(), at(5_000))
+        .failed("ops", vec![(id, Severity::Warning)], "no".into(), at(5_000))
         .await
         .unwrap();
     store.retry_now("ops").await.unwrap();
@@ -336,6 +377,7 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     }
     let event = Event::Firing(details("old", Severity::Warning));
     let routed = Routed {
+        hosts: Default::default(),
         event,
         destinations: vec!["ops".into(), "keep".into()],
     };
@@ -702,7 +744,7 @@ pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: 
             assert_eq!(end.told, Some((Status::Open, Severity::Warning)));
             assert_eq!(end.refs, ["m1"]);
         } else {
-            let failed = store.failed("ops", vec![id], "no".into(), at(2));
+            let failed = store.failed("ops", vec![(id, Severity::Warning)], "no".into(), at(2));
             failed.await.unwrap();
         }
         assert!(pending(&store, 9).await.is_none());
@@ -877,6 +919,7 @@ pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) 
         ("a", "z", 30),
     ] {
         let events = vec![Routed {
+            hosts: Default::default(),
             event: Event::Notice(details(key, Severity::Info)),
             destinations: vec![],
         }];
@@ -903,7 +946,7 @@ pub async fn a_destination_is_stuck_until_something_arrives<S: Store>(new: impl 
     for _ in 0..MANY_ATTEMPTS {
         assert!(!store.stuck("ops").await.unwrap());
         store
-            .failed("ops", vec![id], "no".into(), at(0))
+            .failed("ops", vec![(id, Severity::Warning)], "no".into(), at(0))
             .await
             .unwrap();
     }
@@ -1019,6 +1062,190 @@ pub async fn who_shares_a_message_can_be_chosen<S: Store>(new: impl AsyncFn() ->
     assert_eq!(messages(&new, "by = [\"labels.team\"]", 0, team).await, 2);
 }
 
+pub async fn what_is_known_to_be_the_same_can_share_a_message<S: Store>(new: impl AsyncFn() -> S) {
+    let by = "by = [\"server\"]";
+    // It is not known where they are, so nothing says that they go together.
+    assert_eq!(messages(&new, by, 0, |_| {}).await, 2);
+
+    for (server, expected) in [("db-1", 1), ("db-2", 2)] {
+        let store = new().await;
+        for (key, server) in [("a", "db-1"), ("b", server)] {
+            let details = details(key, Severity::Warning).about(SubjectKind::Server, server);
+            send(&store, Event::Firing(details), 0).await;
+        }
+        share(&store, by, 0).await;
+        let mut messages = 0;
+        while !keys(&store, 0).await.is_empty() {
+            messages += 1;
+        }
+        assert_eq!(messages, expected, "{server}");
+    }
+}
+
+/// What is related to the alert of this key, by title.
+async fn related(store: &dyn Store, key: &str) -> (Vec<String>, Vec<String>) {
+    let title = format!("{key} is down");
+    let all = all(store).await;
+    let one = all.iter().find(|incident| incident.title == title).unwrap();
+    let Related { same, nearby } = store.related(one.id).await.unwrap();
+    let titles = |found: Relatives| found.some.into_iter().map(|one| one.title).collect();
+    (titles(same), titles(nearby))
+}
+
+async fn tell(store: &dyn Store, key: &str, second: i64, about: &[(SubjectKind, &str)]) {
+    let mut details = details(key, Severity::Warning);
+    for (kind, value) in about {
+        details = details.about(*kind, *value);
+    }
+    send(store, Event::Firing(details), second).await;
+}
+
+pub async fn what_others_say_of_the_same_thing_is_found<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Advisory, Image, Server};
+    let store = new().await;
+    let flaws = [(Advisory, "CVE-2"), (Advisory, "CVE-1"), (Image, "nginx")];
+    tell(&store, "old", 0, &[(Image, "nginx")]).await;
+    send(&store, Event::resolved("old"), 1).await;
+    tell(&store, "scan", 2, &flaws).await;
+    tell(
+        &store,
+        "code",
+        3,
+        &[(Advisory, "CVE-2"), (Advisory, "CVE-1")],
+    )
+    .await;
+    tell(&store, "other", 4, &[(Image, "redis"), (Server, "nginx")]).await;
+    // The open ones first, whatever how long ago the others were.
+    let (same, nearby) = related(&store, "scan").await;
+    assert_eq!(same, ["code is down", "old is down"]);
+    assert!(nearby.is_empty());
+
+    let scan = all(&store).await;
+    let scan = scan.iter().find(|one| one.title == "scan is down").unwrap();
+    assert_eq!(scan.about.len(), 3);
+    let same = store.related(scan.id).await.unwrap().same;
+    assert_eq!((same.total, same.some[0].shared.len()), (2, 2));
+
+    // What is no longer about it is not, and the same problem is not another one.
+    tell(&store, "code", 5, &[]).await;
+    send(&store, Event::resolved("scan"), 6).await;
+    tell(&store, "scan", 7, &flaws).await;
+    assert_eq!(related(&store, "scan").await.0, ["old is down"]);
+
+    for n in 0..12 {
+        tell(&store, &format!("more-{n}"), 8, &[(Image, "nginx")]).await;
+    }
+    let scan = all(&store).await;
+    let scan = scan.iter().find(|one| one.title == "scan is down").unwrap();
+    let same = store.related(scan.id).await.unwrap().same;
+    assert_eq!((same.total, same.some.len()), (13, 5));
+
+    // The image goes before what is wrong with it.
+    let store = new().await;
+    tell(&store, "scan", 0, &flaws).await;
+    tell(&store, "twin", 0, &flaws).await;
+    let scan = all(&store).await.remove(0);
+    let same = store.related(scan.id).await.unwrap().same;
+    let shared: Vec<_> = same.some[0].shared.iter().map(|one| &*one.value).collect();
+    assert_eq!(shared, ["nginx", "CVE-1", "CVE-2"]);
+    assert_eq!(scan.about, same.some[0].shared);
+}
+
+pub async fn what_happens_near_is_found_only_if_it_was_then<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server, Site};
+    const HOUR: i64 = 3_600;
+    let store = new().await;
+    let here = [(Server, "db-1")];
+    tell(&store, "long-ago", 0, &here).await;
+    send(&store, Event::resolved("long-ago"), 60).await;
+    tell(&store, "still-open", 61, &here).await;
+    tell(&store, "just-before", 9 * HOUR, &here).await;
+    send(&store, Event::resolved("just-before"), 10 * HOUR - 60).await;
+    tell(&store, "elsewhere", 10 * HOUR, &[(Server, "db-10")]).await;
+    let both = [(Server, "db-1"), (Site, "shop.example.com")];
+    tell(&store, "shop", 10 * HOUR, &both).await;
+    tell(&store, "shop-too", 10 * HOUR, &both).await;
+    let (same, nearby) = related(&store, "shop").await;
+    assert_eq!(same, ["shop-too is down"]);
+    assert_eq!(nearby, ["still-open is down", "just-before is down"]);
+    // It ended long before the others began.
+    assert_eq!(related(&store, "long-ago").await.1, ["still-open is down"]);
+}
+
+pub async fn a_notice_told_again_is_not_near_what_came_in_between<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    let backup = || Event::Notice(details("backup", Severity::Info).about(Server, "db-1"));
+    let minute = 60;
+    send(&store, backup(), 0).await;
+    tell(&store, "soon", 10 * minute, &[(Server, "db-1")]).await;
+    send(&store, Event::resolved("soon"), 11 * minute).await;
+    tell(&store, "between", 60 * minute, &[(Server, "db-1")]).await;
+    send(&store, Event::resolved("between"), 61 * minute).await;
+    send(&store, backup(), 120 * minute).await;
+    assert_eq!(related(&store, "backup").await.1, ["soon is down"]);
+    assert!(related(&store, "between").await.1.is_empty());
+}
+
+pub async fn an_attack_is_only_related_to_its_attacker<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Address, Server, Site};
+    let store = new().await;
+    let edge = [(Server, "edge-1"), (Site, "shop.example.com")];
+    let from = |ip| [edge[0], edge[1], (Address, ip)];
+    tell(&store, "shop", 0, &edge).await;
+    tell(&store, "attack", 0, &from("198.51.100.23")).await;
+    tell(&store, "again", 1, &from("198.51.100.23")).await;
+    tell(&store, "another", 2, &from("198.51.100.24")).await;
+    let none = Vec::<String>::new();
+    assert_eq!(related(&store, "shop").await, (none.clone(), none.clone()));
+    let again = vec!["again is down".to_owned()];
+    assert_eq!(related(&store, "attack").await, (again, none));
+}
+
+pub async fn a_server_can_get_its_name_later<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.11")]).await;
+    tell(&store, "b", 0, &[(Site, "shop.example.com")]).await;
+    // It already has both names.
+    tell(
+        &store,
+        "c",
+        0,
+        &[(Machine, "10.20.0.11"), (Machine, "edge-1")],
+    )
+    .await;
+    assert_eq!(related(&store, "a").await.1, ["c is down"]);
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: vec!["shop.example.com".into()],
+    };
+    for _ in 0..2 {
+        let known = Known::new(std::slice::from_ref(&server)).unwrap();
+        store.rename(known).await.unwrap();
+        assert_eq!(related(&store, "a").await.1, ["c is down", "b is down"]);
+        let about = all(&store).await.into_iter().map(|one| one.about.len());
+        assert_eq!(about.sum::<usize>(), 4);
+    }
+
+    // The server takes the place of another thing if there are too many.
+    let store = new().await;
+    let mut full = details("full", Severity::Warning).about(Site, "shop.example.com");
+    for n in 1..Details::MAX_ABOUT {
+        full = full.about(SubjectKind::Advisory, format!("CVE-2099-{n}"));
+    }
+    send(&store, Event::Firing(full), 0).await;
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known).await.unwrap();
+    let about = all(&store).await.remove(0).about;
+    assert_eq!(about.len(), Details::MAX_ABOUT);
+    let is = |kind| about.iter().filter(|one| one.kind == kind).count();
+    assert_eq!((is(Machine), is(Site)), (1, 1));
+}
+
 pub async fn a_message_does_not_take_more_than_it_may<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
     for key in ["a", "b", "c"] {
@@ -1115,7 +1342,7 @@ pub async fn a_group_that_failed_is_tried_again_as_a_whole<S: Store>(new: impl A
     share(&store, "", 0).await;
     let a = next_group(&store, 0).await.unwrap().members[0].incident.id;
     store
-        .failed("ops", vec![a], "no".into(), at(10))
+        .failed("ops", vec![(a, Severity::Warning)], "no".into(), at(10))
         .await
         .unwrap();
     send(&store, Event::Firing(details("b", Severity::Warning)), 5).await;
@@ -1136,7 +1363,7 @@ pub async fn a_group_that_failed_is_tried_again_as_a_whole<S: Store>(new: impl A
     assert_eq!(store.next_attempt("ops").await.unwrap(), None);
 
     // One that is up to date does not hold back the rest.
-    let failed = store.failed("ops", vec![a], "no".into(), at(99));
+    let failed = store.failed("ops", vec![(a, Severity::Warning)], "no".into(), at(99));
     failed.await.unwrap();
     send(&store, Event::resolved("b"), 11).await;
     assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(10)));
@@ -1154,7 +1381,11 @@ pub async fn repeats_after_a_long_outage_allow_at_most_one_early_retry<S: Store>
     }
     share(&store, "", 0).await;
     let group = next_group(&store, 0).await.unwrap();
-    let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+    let ids: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| (m.incident.id, m.incident.severity))
+        .collect();
     let fail = async |retry| {
         store
             .failed("ops", ids.clone(), "offline".into(), at(retry))
@@ -1190,7 +1421,11 @@ pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
     }
     share(&store, "", 0).await;
     let group = next_group(&store, 0).await.unwrap();
-    let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+    let ids: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| (m.incident.id, m.incident.severity))
+        .collect();
     let fail = async || {
         let failed = store.failed("ops", ids.clone(), "no".into(), at(900));
         failed.await.unwrap();
@@ -1215,7 +1450,9 @@ pub async fn an_urgent_one_gets_one_early_attempt_for_its_group<S: Store>(
     let fail = async |store: &S, second, next| {
         let group = next_group(store, second).await.unwrap();
         let waiting = group.members.iter().filter(|member| member.waits());
-        let ids = waiting.map(|member| member.incident.id).collect();
+        let ids = waiting
+            .map(|member| (member.incident.id, member.incident.severity))
+            .collect();
         let failed = store.failed("ops", ids, "no".into(), at(next));
         failed.await.unwrap();
     };
@@ -1278,7 +1515,11 @@ pub async fn what_happens_to_an_urgent_one_gives_no_other_early_attempt<S: Store
             send(&store, firing(key, severity), second).await;
             share(&store, "", second).await;
             let group = next_group(&store, second).await.unwrap();
-            let ids = group.members.iter().map(|m| m.incident.id).collect();
+            let ids = group
+                .members
+                .iter()
+                .map(|m| (m.incident.id, m.incident.severity))
+                .collect();
             let failed = store.failed("ops", ids, "no".into(), at(second + 900));
             failed.await.unwrap();
         }
@@ -1301,7 +1542,12 @@ pub async fn one_that_comes_back_was_still_not_delivered<S: Store>(new: impl Asy
     send(&store, warning(), 0).await;
     share(&store, "", 0).await;
     let id = next_group(&store, 0).await.unwrap().members[0].incident.id;
-    let failed = store.failed("ops", vec![id], "offline".into(), at(900));
+    let failed = store.failed(
+        "ops",
+        vec![(id, Severity::Warning)],
+        "offline".into(),
+        at(900),
+    );
     failed.await.unwrap();
     send(&store, Event::resolved("a"), 1).await;
     send(&store, warning(), 2).await;
@@ -1324,7 +1570,7 @@ pub async fn one_that_comes_back_does_not_use_the_early_attempt<S: Store>(
         send(&store, firing("a", before), 0).await;
         share(&store, "", 0).await;
         let id = next_group(&store, 0).await.unwrap().members[0].incident.id;
-        let failed = store.failed("ops", vec![id], "no".into(), at(900));
+        let failed = store.failed("ops", vec![(id, Severity::Warning)], "no".into(), at(900));
         failed.await.unwrap();
         send(&store, Event::resolved("a"), 5).await;
         send(&store, firing("a", critical), 6).await;
@@ -1350,7 +1596,9 @@ pub async fn one_that_comes_back_does_not_use_the_early_attempt<S: Store>(
     share(&store, "", 2).await;
     let group = next_group(&store, 2).await.unwrap();
     let waiting = group.members.iter().filter(|member| member.waits());
-    let ids = waiting.map(|member| member.incident.id).collect();
+    let ids = waiting
+        .map(|member| (member.incident.id, member.incident.severity))
+        .collect();
     let failed = store.failed("ops", ids, "no".into(), at(900));
     failed.await.unwrap();
     send(&store, firing("a", critical), 3).await;
@@ -1369,7 +1617,11 @@ pub async fn one_that_comes_back_has_a_place_in_a_full_group<S: Store>(new: impl
         }
         share(&store, config, 0).await;
         let group = next_group(&store, 0).await.unwrap();
-        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let ids = group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect();
         let failed = store.failed("ops", ids, "no".into(), at(900));
         failed.await.unwrap();
         if another {
@@ -1401,7 +1653,7 @@ pub async fn only_what_waits_after_a_failure_uses_the_early_attempt<S: Store>(
         let ids = group
             .members
             .iter()
-            .map(|m| m.incident.id)
+            .map(|m| (m.incident.id, m.incident.severity))
             .collect::<Vec<_>>();
         let failed = store.failed("ops", ids.clone(), "no".into(), at(next));
         failed.await.unwrap();
@@ -1413,7 +1665,7 @@ pub async fn only_what_waits_after_a_failure_uses_the_early_attempt<S: Store>(
     send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
     share(&store, "", 0).await;
     let a = fail(&store, 0, 900).await[0];
-    assert!(act(&store, a, Action::Silence(None), 1).await);
+    assert!(act(&store, a.0, Action::Silence(None), 1).await);
     send(&store, critical("b"), 5).await;
     share(&store, "", 5).await;
     fail(&store, 5, 905).await;
@@ -1435,7 +1687,11 @@ pub async fn another_try_by_hand_gives_another_early_attempt<S: Store>(new: impl
     let store = new().await;
     let fail = async |second, next| {
         let group = next_group(&store, second).await.unwrap();
-        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let ids = group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect();
         let failed = store.failed("ops", ids, "no".into(), at(next));
         failed.await.unwrap();
     };
@@ -1490,5 +1746,1110 @@ pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl As
         let changes = store.changes(incident.id).await.unwrap();
         let kept = changes.iter().any(|c| c.kind == ChangeKind::Acknowledged);
         assert_eq!(kept, expected, "{incident:?}");
+    }
+}
+
+pub async fn a_recurring_alert_does_not_join_another_servers_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    let rules = "by = [\"server\"]";
+    let mut second = 0;
+    for _ in 0..3 {
+        tell(&store, "a", second, &[(Server, "db-1")]).await;
+        share(&store, rules, second).await;
+        if let Some(group) = next_group(&store, second).await {
+            let told = store.group_delivered("ops", group, vec!["m1".into()], at(second));
+            told.await.unwrap();
+        }
+        second += 1;
+        send(&store, Event::resolved("a"), second).await;
+        second += 1;
+    }
+    // Keep another alert open in db-1's message.
+    tell(&store, "b", second, &[(Server, "db-1")]).await;
+    share(&store, rules, second).await;
+    let db_group = next_group(&store, second).await.unwrap();
+    assert!(
+        db_group
+            .members
+            .iter()
+            .any(|m| m.incident.title == "b is down")
+    );
+    let db_id = db_group.id;
+    let told = store.group_delivered("ops", db_group, vec!["m1".into()], at(second));
+    told.await.unwrap();
+
+    // Reopen A on app-1: it must get its own message instead of joining db-1's.
+    second += 1;
+    tell(&store, "a", second, &[(Server, "app-1")]).await;
+    share(&store, rules, second).await;
+    let app_group = next_group(&store, second).await.unwrap();
+    assert_ne!(app_group.id, db_id);
+    assert_eq!(
+        app_group
+            .members
+            .iter()
+            .map(|m| m.incident.title.as_str())
+            .collect::<Vec<_>>(),
+        ["a is down"]
+    );
+}
+
+pub async fn renaming_a_server_keeps_its_group_retry_backoff<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let store = new().await;
+    let rules = "by = [\"server\"]";
+    tell(&store, "a", 0, &[(Machine, "10.20.0.11")]).await;
+    share(&store, rules, 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids = group
+        .members
+        .iter()
+        .map(|m| (m.incident.id, m.incident.severity))
+        .collect();
+    store
+        .failed("ops", ids, "down".into(), at(900))
+        .await
+        .unwrap();
+
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: Vec::new(),
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known).await.unwrap();
+
+    tell(&store, "b", 5, &[(Machine, "edge-1")]).await;
+    share(&store, rules, 5).await;
+    assert!(next_group(&store, 5).await.is_none());
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    let group = next_group(&store, 900).await.unwrap();
+    let titles: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| m.incident.title.as_str())
+        .collect();
+    assert_eq!(titles, ["a is down", "b is down"]);
+}
+
+pub async fn a_quietly_closed_alert_stays_related_to_overlapping_ones<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    tell(&store, "disk", 0, &[(Server, "db-1")]).await;
+    tell(&store, "backup", 58 * 60, &[(Server, "db-1")]).await;
+    assert_eq!(
+        store.close_quiet("test", at(0), at(60 * 60)).await.unwrap(),
+        1
+    );
+    assert_eq!(related(&store, "disk").await.1, ["backup is down"]);
+    assert_eq!(related(&store, "backup").await.1, ["disk is down"]);
+}
+
+/// As it comes in, with the servers that are known.
+async fn tell_as(
+    store: &impl Store,
+    known: &Known,
+    key: &str,
+    about: &[(SubjectKind, &str)],
+    second: i64,
+) {
+    let mut details = details(key, Severity::Warning);
+    for (kind, value) in about {
+        details = details.about(*kind, *value);
+    }
+    let event = Event::Firing(details);
+    let events = vec![Routed {
+        hosts: known.hosts_of(&event),
+        event: known.read(event),
+        destinations: vec!["ops".into()],
+    }];
+    store.ingest("test", events, at(second)).await.unwrap();
+}
+
+pub async fn a_website_that_moves_takes_its_alerts_to_the_other_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let on = |name: &str| known(&[(name, "10.20.0.31", &["shop.example.com"])]);
+    let store = new().await;
+    let servers = async || {
+        let mut found = Vec::new();
+        for one in all(&store).await {
+            let names = one.about.iter().filter(|one| one.kind == Machine);
+            let names: Vec<_> = names.map(|one| one.value.clone()).collect();
+            found.push(format!("{} {}", &one.title[..1], names.join("+")));
+        }
+        found.sort();
+        found
+    };
+    let shop = (Site, "shop.example.com");
+    let one = on("edge-1");
+    store.rename(one.clone()).await.unwrap();
+    // Of the second one, somebody says on which server it is, and of the last one later.
+    tell_as(&store, &one, "a", &[shop], 0).await;
+    tell_as(&store, &one, "b", &[shop, (Machine, "edge-1")], 0).await;
+    tell_as(&store, &one, "c", &[shop], 0).await;
+    tell_as(&store, &one, "c", &[shop, (Machine, "edge-1")], 1).await;
+    assert_eq!(servers().await, ["a edge-1", "b edge-1", "c edge-1"]);
+
+    let two = on("edge-2");
+    for _ in 0..2 {
+        store.rename(two.clone()).await.unwrap();
+        let expected = ["a edge-2", "b edge-1+edge-2", "c edge-1+edge-2"];
+        assert_eq!(servers().await, expected);
+    }
+    // One that is on no server anymore stays, with the name that the server has now.
+    let gone = known(&[("web-2", "edge-2", &[])]);
+    store.rename(gone).await.unwrap();
+    let expected = ["a web-2", "b edge-1+web-2", "c edge-1+web-2"];
+    assert_eq!(servers().await, expected);
+    store.rename(on("edge-3")).await.unwrap();
+    assert_eq!(servers().await[0], "a edge-3");
+}
+
+pub async fn a_website_that_moves_leaves_no_alert_in_both_servers<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let known = |edge_1: &[&str], edge_2: &[&str]| {
+        known(&[
+            ("edge-1", "10.20.0.11", edge_1),
+            ("edge-2", "10.20.0.12", edge_2),
+        ])
+    };
+    let shop = "shop.example.com";
+    for about in [
+        // As a check without a page says it, which only knows the name of the website.
+        [(Machine, shop), (Site, shop)],
+        // Somebody already said on which one it is.
+        [(Machine, "edge-2"), (Site, shop)],
+        // As Prometheus says it, without its scheme.
+        [(Machine, "shop.example.com:443"), (Machine, shop)],
+    ] {
+        let store = new().await;
+        tell_as(&store, &known(&[shop], &[]), "a", &about, 0).await;
+        for _ in 0..2 {
+            store.rename(known(&[], &[shop])).await.unwrap();
+            let all = all(&store).await;
+            let servers = all[0].about.iter().filter(|one| one.kind == Machine);
+            let servers: Vec<_> = servers.map(|one| &*one.value).collect();
+            assert_eq!(servers, ["edge-2"], "{about:?}");
+        }
+    }
+}
+
+pub async fn each_host_of_an_alert_changes_of_server_on_its_own<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let known = |edge_1: &[&str], edge_2: &[&str]| {
+        known(&[
+            ("edge-1", "10.20.0.11", edge_1),
+            ("edge-2", "10.20.0.12", edge_2),
+        ])
+    };
+    let (shop, blog) = ("shop.example.com", "blog.example.com");
+    let store = new().await;
+    let about = [(Site, shop), (Site, blog), (Machine, "10.20.0.31")];
+    tell_as(&store, &known(&[shop], &[]), "a", &about, 0).await;
+    let servers = async || {
+        let all = all(&store).await;
+        let servers = all[0].about.iter().filter(|one| one.kind == Machine);
+        let servers: Vec<_> = servers.map(|one| one.value.clone()).collect();
+        servers.join("+")
+    };
+    assert_eq!(servers().await, "10.20.0.31+edge-1");
+    // One website is on no server now, and it is known where the other one is.
+    store.rename(known(&[], &[blog])).await.unwrap();
+    assert_eq!(servers().await, "10.20.0.31+edge-1+edge-2");
+    // The address was given to the wrong server, and then to the right one.
+    for name in ["db-1", "db-2"] {
+        let known = self::known(&[(name, "10.20.0.31", &[])]);
+        store.rename(known).await.unwrap();
+        assert_eq!(servers().await, format!("{name}+edge-1+edge-2"));
+    }
+}
+
+pub async fn a_website_that_moves_goes_with_the_others_of_its_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let on = |name: &str| known(&[(name, "10.20.0.31", &["shop.example.com"])]);
+    let store = new().await;
+    tell_as(&store, &on("edge-1"), "a", &[(Site, "shop.example.com")], 0).await;
+    share(&store, rules, 0).await;
+    let two = on("edge-2");
+    store.rename(two.clone()).await.unwrap();
+    tell_as(&store, &two, "b", &[(Machine, "edge-1")], 1).await;
+    tell_as(&store, &two, "c", &[(Machine, "edge-2")], 1).await;
+    share(&store, rules, 1).await;
+    let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 20).await, expected);
+}
+
+pub async fn a_website_named_like_a_server_gets_its_server_on_rename<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    tell(&store, "site", 0, &[(Site, "edge.example.com")]).await;
+    let server = Server {
+        name: "edge.example.com".into(),
+        aliases: Vec::new(),
+        sites: Vec::new(),
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known.clone()).await.unwrap();
+    let event = known.read(Event::Firing(
+        details("new-site", Severity::Warning).about(Site, "edge.example.com"),
+    ));
+    send(&store, event, 1).await;
+
+    let all = all(&store).await;
+    let existing = all.iter().find(|i| i.title == "site is down").unwrap();
+    let fresh = all.iter().find(|i| i.title == "new-site is down").unwrap();
+    assert_eq!(existing.about, fresh.about);
+    assert!(
+        existing
+            .about
+            .iter()
+            .any(|s| s.kind == Machine && s.value == "edge.example.com")
+    );
+}
+
+/// The titles of each message that is sent at this time.
+async fn messages_at<S: Store>(store: &S, rules: &str, second: i64) -> Vec<Vec<String>> {
+    share(store, rules, second).await;
+    let mut messages = Vec::new();
+    while let Some(group) = next_group(store, second).await {
+        let titles = group.members.iter().map(|m| m.incident.title.clone());
+        messages.push(titles.collect());
+        let refs = vec![format!("m{}", group.id)];
+        let told = store.group_delivered("ops", group, refs, at(second));
+        told.await.unwrap();
+    }
+    messages.sort();
+    messages
+}
+
+pub async fn one_that_changes_of_server_while_it_waits_changes_of_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Image, Server};
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // Another image does not matter.
+    for (about, expected) in [
+        (
+            vec![(Server, "app-1")],
+            vec![vec!["a is down"], vec!["b is down", "c is down"]],
+        ),
+        (
+            vec![(Server, "db-1"), (Image, "nginx")],
+            vec![vec!["a is down", "b is down", "c is down"]],
+        ),
+    ] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Server, "db-1")]).await;
+        tell(&store, "b", 0, &[(Server, "db-1")]).await;
+        share(&store, rules, 0).await;
+        tell(&store, "a", 1, &about).await;
+        tell(&store, "c", 2, &[(Server, "db-1")]).await;
+        share(&store, rules, 2).await;
+        assert_eq!(messages_at(&store, rules, 60).await, expected);
+    }
+
+    // As it was alone, the message is now about the other one.
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    tell(&store, "b", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
+pub async fn what_a_sent_message_did_not_tell_changes_of_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    tell(&store, "b", 1, &[(Server, "db-1")]).await;
+    share(&store, rules, 1).await;
+    for key in ["a", "b"] {
+        tell(&store, key, 2, &[(Server, "app-1")]).await;
+    }
+    share(&store, rules, 2).await;
+    // The first one was told, so it stays.
+    let group = next_group(&store, 2).await.unwrap();
+    assert!(group.refs.is_empty(), "{group:?}");
+    assert_eq!(group.members.len(), 1);
+    assert_eq!(group.members[0].incident.title, "b is down");
+}
+
+pub async fn one_that_changes_of_server_while_it_is_sent_stays_in_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\"]";
+    for named in [false, true] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+        share(&store, rules, 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let id = group.id;
+        tell(&store, "a", 1, &[(Machine, "app-1")]).await;
+        if named {
+            let known = known(&[("app-2", "app-1", &[])]);
+            store.rename(known).await.unwrap();
+        }
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(1));
+        told.await.unwrap();
+        share(&store, rules, 2).await;
+        send(&store, Event::resolved("a"), 3).await;
+        share(&store, rules, 3).await;
+        // Its end is told where it was.
+        let group = next_group(&store, 3).await.unwrap();
+        assert_eq!((group.id, group.refs.as_slice()), (id, &["m1".into()][..]));
+        assert_eq!(group.members[0].incident.status, Status::Resolved);
+    }
+}
+
+pub async fn what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    // It takes the place of the last time, and could not be told.
+    send(&store, Event::resolved("a"), 1).await;
+    tell(&store, "a", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    let group = next_group(&store, 2).await.unwrap();
+    let (id, ids) = (
+        group.id,
+        group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect(),
+    );
+    let failed = store.failed("ops", ids, "down".into(), at(900));
+    failed.await.unwrap();
+    tell(&store, "a", 3, &[(Server, "app-1")]).await;
+    assert!(messages_at(&store, rules, 3).await.is_empty());
+    let mut found = false;
+    while let Some(group) = next_group(&store, 900).await {
+        assert!(group.members.iter().all(|m| m.attempts == 1), "{group:?}");
+        found |= group.id == id;
+        let refs = vec!["m1".into()];
+        let told = store.group_delivered("ops", group, refs, at(900));
+        told.await.unwrap();
+    }
+    assert!(found);
+}
+
+pub async fn what_leaves_a_message_leaves_what_it_told_of_the_last_time<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let mut group = next_group(&store, 0).await.unwrap();
+    group.members[0].heard = Some(Severity::Warning);
+    group.members[0].knows = true;
+    let id = group.id;
+    let told = store.group_delivered("ops", group, vec!["m1".into()], at(0));
+    told.await.unwrap();
+    // It ends and comes back twice, but the message only told that it was open.
+    for second in [1, 3] {
+        send(&store, Event::resolved("a"), second).await;
+        tell(&store, "a", second + 1, &[(Server, "db-1")]).await;
+        share(&store, rules, second + 1).await;
+    }
+    tell(&store, "a", 5, &[(Server, "app-1")]).await;
+    share(&store, rules, 5).await;
+    let mut last = None;
+    while let Some(group) = next_group(&store, 5).await {
+        if group.id == id {
+            last = Some(group.members[0].clone());
+        }
+        let refs = vec!["m2".into()];
+        let told = store.group_delivered("ops", group, refs, at(5));
+        told.await.unwrap();
+    }
+    let last = last.unwrap();
+    assert_eq!(last.incident.status, Status::Resolved);
+    assert_eq!(last.told, Some((Status::Open, Severity::Warning)));
+    assert_eq!((last.heard, last.knows), (Some(Severity::Warning), true));
+}
+
+pub async fn only_what_failed_takes_its_early_attempt_along<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    let critical = |key: &str, server: &str| {
+        Event::Firing(details(key, Severity::Critical).about(Server, server))
+    };
+    let fail = async |second, next| {
+        let group = next_group(&store, second).await.unwrap();
+        let ids = group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect();
+        let failed = store.failed("ops", ids, "down".into(), at(next));
+        failed.await.unwrap();
+    };
+    send(&store, critical("a", "db-1"), 0).await;
+    share(&store, rules, 0).await;
+    fail(0, 900).await;
+    // This one uses the early attempt, which fails before the last one comes.
+    send(&store, critical("b", "db-1"), 1).await;
+    share(&store, rules, 1).await;
+    fail(1, 901).await;
+    tell(&store, "c", 2, &[(Server, "db-1")]).await;
+    share(&store, rules, 2).await;
+    tell(&store, "c", 3, &[(Server, "app-1")]).await;
+    share(&store, rules, 3).await;
+    fail(3, 903).await;
+    // Nobody used the one of the new message.
+    send(&store, critical("d", "app-1"), 4).await;
+    share(&store, rules, 4).await;
+    let group = next_group(&store, 4).await.unwrap();
+    assert_eq!(group.members.len(), 2, "{group:?}");
+}
+
+pub async fn a_website_does_not_join_a_server_when_the_rules_change<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server, Site};
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "shop.example.com")]).await;
+    share(&store, "by = [\"server\"]\nwait_seconds = 10", 0).await;
+    tell(&store, "b", 1, &[(Site, "shop.example.com")]).await;
+    let rules = "by = [\"site\"]\nwait_seconds = 10";
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert!(messages_at(&store, rules, 1).await.is_empty());
+    assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
+pub async fn a_name_takes_what_was_not_told_out_of_a_sent_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]";
+    let names = known(&[
+        ("db-1", "10.20.0.31", &[]),
+        ("app-1", "10.20.0.21", &["shop.example.com"]),
+    ]);
+    // The name that they share may be another one too.
+    for alias in ["db-1", "10.20.0.31"] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, alias)]).await;
+        assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+        let shop = [(Machine, alias), (Site, "shop.example.com")];
+        tell(&store, "b", 1, &shop).await;
+        tell(&store, "c", 1, &[(Machine, alias)]).await;
+        share(&store, rules, 1).await;
+        store.rename(names.clone()).await.unwrap();
+        let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+        assert_eq!(messages_at(&store, rules, 2).await, expected, "{alias}");
+    }
+
+    // With nobody else in it, one that comes back is still in its message.
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    send(&store, Event::resolved("a"), 1).await;
+    tell(&store, "a", 2, &[(Machine, "10.20.0.31")]).await;
+    share(&store, rules, 2).await;
+    store.rename(names).await.unwrap();
+    share(&store, rules, 3).await;
+    let group = next_group(&store, 3).await.unwrap();
+    assert!(!group.refs.is_empty(), "{group:?}");
+}
+
+pub async fn a_name_keeps_together_what_got_worse<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\", \"severity\"]";
+    for sent in [true, false] {
+        let store = new().await;
+        for key in ["a", "b"] {
+            tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+        }
+        share(&store, rules, 0).await;
+        if sent {
+            assert_eq!(messages_at(&store, rules, 0).await.len(), 1);
+        }
+        let worse = details("a", Severity::Critical).about(Machine, "10.20.0.31");
+        send(&store, Event::Firing(worse), 1).await;
+        tell(&store, "c", 1, &[(Machine, "10.20.0.31")]).await;
+        share(&store, rules, 1).await;
+        store
+            .rename(known(&[("db-1", "10.20.0.31", &[])]))
+            .await
+            .unwrap();
+        // It is still the message of the warnings.
+        tell(&store, "d", 2, &[(Machine, "db-1")]).await;
+        let all = ["a", "b", "c", "d"].map(|key| format!("{key} is down"));
+        assert_eq!(messages_at(&store, rules, 2).await, [all], "{sent}");
+    }
+}
+
+pub async fn a_name_and_another_server_at_once_do_not_mix<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // Whichever is first.
+    for (moves, stay) in [("a", ["b", "c"]), ("c", ["a", "b"])] {
+        let store = new().await;
+        for key in ["a", "b", "c"] {
+            tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+        }
+        share(&store, rules, 0).await;
+        let id = |group: PendingGroup| group.id;
+        let before = next_group(&store, 10).await.map(id);
+        let known = known(&[("db-1", "10.20.0.31", &[])]);
+        store.rename(known).await.unwrap();
+        tell(&store, moves, 1, &[(Machine, "app-1")]).await;
+        share(&store, rules, 1).await;
+        let mut found = Vec::new();
+        while let Some(group) = next_group(&store, 10).await {
+            let titles = group.members.iter().map(|m| m.incident.title.clone());
+            let titles: Vec<_> = titles.collect();
+            // The ones that only got a name keep their message.
+            assert_eq!(Some(group.id) == before, titles.len() == 2, "{group:?}");
+            found.push(titles);
+            let told = store.group_delivered("ops", group, vec!["m".into()], at(10));
+            told.await.unwrap();
+        }
+        found.sort_by_key(Vec::len);
+        let stay = stay.map(|key| format!("{key} is down")).to_vec();
+        assert_eq!(found, [vec![format!("{moves} is down")], stay]);
+    }
+}
+
+pub async fn one_that_leaves_an_urgent_message_waits_as_it_had_to<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let urgent = details("b", Severity::Critical).about(Server, "db-1");
+    send(&store, Event::Firing(urgent), 1).await;
+    tell(&store, "c", 1, &[(Server, "app-1")]).await;
+    share(&store, rules, 1).await;
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    assert_eq!(messages_at(&store, rules, 2).await, [["b is down"]]);
+    assert!(messages_at(&store, rules, 9).await.is_empty());
+    let expected = vec![vec!["a is down", "c is down"]];
+    assert_eq!(messages_at(&store, rules, 10).await, expected);
+}
+
+pub async fn one_that_changes_of_server_after_a_failure_still_waits<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    for key in ["a", "b"] {
+        tell(&store, key, 0, &[(Server, "db-1")]).await;
+    }
+    share(&store, rules, 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids = group
+        .members
+        .iter()
+        .map(|m| (m.incident.id, m.incident.severity))
+        .collect();
+    let failed = store.failed("ops", ids, "down".into(), at(900));
+    failed.await.unwrap();
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    assert!(messages_at(&store, rules, 2).await.is_empty());
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 900).await, expected);
+}
+
+pub async fn one_that_waits_alone_takes_its_message_to_the_other_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let store = new().await;
+    // It changes all the time, and is told when it had to be.
+    for second in 0..10 {
+        let server = ["db-1", "app-1"][second as usize % 2];
+        tell(&store, "a", second, &[(Server, server)]).await;
+        assert!(messages_at(&store, rules, second).await.is_empty());
+    }
+    assert_eq!(messages_at(&store, rules, 10).await, [["a is down"]]);
+}
+
+pub async fn a_name_that_tells_apart_what_waits_splits_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]";
+    // The name that they share may be another one too.
+    for alias in ["db-1", "10.20.0.31"] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, alias)]).await;
+        let shop = [(Machine, alias), (Site, "shop.example.com")];
+        tell(&store, "b", 0, &shop).await;
+        share(&store, rules, 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let ids: Vec<_> = group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let failed = store.failed("ops", ids, "down".into(), at(900));
+        failed.await.unwrap();
+
+        let server = |name: &str, alias: &str, sites: &[&str]| Server {
+            name: name.into(),
+            aliases: vec![alias.into()],
+            sites: sites.iter().map(|&site| site.into()).collect(),
+        };
+        let known = Known::new(&[
+            server("db-1", "10.20.0.31", &[]),
+            server("app-1", "10.20.0.21", &["shop.example.com"]),
+        ]);
+        store.rename(known.unwrap()).await.unwrap();
+        tell(&store, "c", 5, &[(Machine, "db-1")]).await;
+        assert!(messages_at(&store, rules, 5).await.is_empty(), "{alias}");
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+        let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+        assert_eq!(messages_at(&store, rules, 900).await, expected, "{alias}");
+    }
+}
+
+pub async fn a_message_that_was_left_empty_takes_nobody<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // It goes to the message of the other server, or ends while it is silenced.
+    for moves in [true, false] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Server, "db-1")]).await;
+        tell(&store, "b", 0, &[(Server, "app-1")]).await;
+        share(&store, rules, 0).await;
+        if moves {
+            tell(&store, "a", 1, &[(Server, "app-1")]).await;
+        } else {
+            let all = all(&store).await;
+            let a = all.iter().find(|one| one.title == "a is down").unwrap();
+            assert!(act(&store, a.id, Action::Silence(None), 1).await);
+            send(&store, Event::resolved("a"), 1).await;
+        }
+        assert_eq!(messages_at(&store, rules, 60).await.len(), 1, "{moves}");
+        tell(&store, "c", 3_600, &[(Server, "db-1")]).await;
+        assert!(
+            messages_at(&store, rules, 3_600).await.is_empty(),
+            "{moves}"
+        );
+        assert_eq!(messages_at(&store, rules, 3_610).await, [["c is down"]]);
+    }
+}
+
+fn known(servers: &[(&str, &str, &[&str])]) -> Known {
+    let servers: Vec<_> = servers
+        .iter()
+        .map(|(name, alias, sites)| Server {
+            name: (*name).into(),
+            aliases: vec![(*alias).into()],
+            sites: sites.iter().map(|&site| site.into()).collect(),
+        })
+        .collect();
+    Known::new(&servers).unwrap()
+}
+
+pub async fn what_leaves_a_message_does_not_wait_again<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let expected = vec![vec!["a is down"], vec!["b is down"]];
+    for renamed in [true, false] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, "db-1")]).await;
+        let shop = [(Machine, "db-1"), (Site, "shop.example.com")];
+        tell(&store, "b", 0, &shop).await;
+        share(&store, rules, 0).await;
+        if renamed {
+            let known = known(&[("app-1", "10.20.0.21", &["shop.example.com"])]);
+            store.rename(known).await.unwrap();
+        } else {
+            tell(&store, "b", 5, &[(Machine, "app-1")]).await;
+        }
+        assert!(messages_at(&store, rules, 6).await.is_empty(), "{renamed}");
+        assert_eq!(messages_at(&store, rules, 10).await, expected, "{renamed}");
+    }
+}
+
+pub async fn what_waits_goes_together_once_it_has_the_same_name<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    // The first one began to wait before, and there may be no place for all.
+    for (most, expected) in [
+        (10, vec![vec!["a is down", "b is down", "c is down"]]),
+        (2, vec![vec!["a is down", "b is down"], vec!["c is down"]]),
+    ] {
+        let rules = &format!("by = [\"server\"]\nwait_seconds = 10\nmax_alerts = {most}");
+        for names in [["10.20.0.31", "db-1"], ["db-1", "10.20.0.31"]] {
+            let store = new().await;
+            tell(&store, "a", 0, &[(Machine, names[0])]).await;
+            share(&store, rules, 0).await;
+            for key in ["b", "c"] {
+                tell(&store, key, 5, &[(Machine, names[1])]).await;
+            }
+            share(&store, rules, 5).await;
+            let known = known(&[("db-1", "10.20.0.31", &[])]);
+            store.rename(known).await.unwrap();
+            assert!(messages_at(&store, rules, 9).await.is_empty());
+            let mut all = messages_at(&store, rules, 10).await;
+            all.extend(messages_at(&store, rules, 15).await);
+            let count: usize = all.iter().map(Vec::len).sum();
+            assert_eq!((count, all.len()), (3, expected.len()), "{names:?} {all:?}");
+            assert!(all.iter().all(|one| one.len() <= most));
+        }
+    }
+
+    // One of them failed, so the message waits until it can be tried again.
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+    share(&store, rules, 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids = group
+        .members
+        .iter()
+        .map(|m| (m.incident.id, m.incident.severity))
+        .collect();
+    let failed = store.failed("ops", ids, "down".into(), at(900));
+    failed.await.unwrap();
+    tell(&store, "b", 1, &[(Machine, "db-1")]).await;
+    share(&store, rules, 1).await;
+    let known = known(&[("db-1", "10.20.0.31", &[])]);
+    store.rename(known).await.unwrap();
+    assert!(messages_at(&store, rules, 2).await.is_empty());
+    let expected = vec![vec!["a is down", "b is down"]];
+    assert_eq!(messages_at(&store, rules, 900).await, expected);
+}
+
+pub async fn what_leaves_a_message_after_a_failure_is_no_news<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    let critical = |server: &str| {
+        let details = details("a", Severity::Critical).about(Server, server);
+        Event::Firing(details)
+    };
+    send(&store, critical("db-1"), 0).await;
+    tell(&store, "b", 0, &[(Server, "app-1")]).await;
+    share(&store, rules, 0).await;
+    while let Some(group) = next_group(&store, 0).await {
+        let ids = group
+            .members
+            .iter()
+            .map(|m| (m.incident.id, m.incident.severity))
+            .collect();
+        let failed = store.failed("ops", ids, "down".into(), at(900));
+        failed.await.unwrap();
+    }
+    // A critical one that joins skips the wait, but this one already failed.
+    send(&store, critical("app-1"), 1).await;
+    assert!(messages_at(&store, rules, 2).await.is_empty());
+    let expected = vec![vec!["a is down", "b is down"]];
+    assert_eq!(messages_at(&store, rules, 900).await, expected);
+}
+
+pub async fn what_got_worse_since_it_failed_is_news_where_it_goes<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    // Even if it did while its message was on its way.
+    for meanwhile in [false, true] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Server, "db-1")]).await;
+        tell(&store, "b", 0, &[(Server, "app-1")]).await;
+        share(&store, rules, 0).await;
+        let worse = details("a", Severity::Critical).about(Server, "app-1");
+        let worse = Event::Firing(worse);
+        while let Some(group) = next_group(&store, 0).await {
+            if meanwhile && group.members[0].incident.title == "a is down" {
+                send(&store, worse.clone(), 0).await;
+            }
+            let ids = group.members.iter();
+            let ids = ids.map(|m| (m.incident.id, m.incident.severity)).collect();
+            let failed = store.failed("ops", ids, "down".into(), at(900));
+            failed.await.unwrap();
+        }
+        send(&store, worse, 1).await;
+        let expected = vec![vec!["a is down", "b is down"]];
+        assert_eq!(messages_at(&store, rules, 2).await, expected, "{meanwhile}");
+    }
+}
+
+pub async fn one_that_goes_alone_finds_its_message_after_a_name<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    // Its website is not known.
+    let rules = "by = [\"server\", \"site\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    let known = known(&[("db-1", "10.20.0.31", &[])]);
+    store.rename(known).await.unwrap();
+    send(&store, Event::resolved("a"), 1).await;
+    assert_eq!(messages_at(&store, rules, 1).await, [["a is down"]]);
+    tell(&store, "a", 2, &[(Machine, "db-1")]).await;
+    share(&store, rules, 2).await;
+    let group = next_group(&store, 2).await.unwrap();
+    assert!(!group.refs.is_empty(), "{group:?}");
+}
+
+pub async fn what_was_heard_does_not_go_with_a_name_to_another_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    // Each time has its own message, which waits.
+    let rules = "by = [\"server\"]\nwindow_seconds = 1\nwait_seconds = 10";
+    // It does not matter which one is first.
+    let (shop, wiki) = ("shop.example.com", "wiki.example.com");
+    let critical = Some(Severity::Critical);
+    for (site, expected, order) in [
+        (shop, None, ["c", "a"]),
+        (shop, None, ["a", "c"]),
+        (wiki, critical, ["c", "a"]),
+        (wiki, critical, ["a", "c"]),
+    ] {
+        let store = new().await;
+        let on = |key: &str, severity| {
+            let details = details(key, severity).about(Machine, "10.20.0.31");
+            Event::Firing(if key == "a" {
+                details.about(Site, site)
+            } else {
+                details
+            })
+        };
+        // With another one, so its message is still of the first server.
+        for key in ["b", "a"] {
+            send(&store, on(key, Severity::Critical), 0).await;
+        }
+        share(&store, rules, 0).await;
+        let mut group = next_group(&store, 10).await.unwrap();
+        for member in &mut group.members {
+            member.heard = Some(Severity::Critical);
+        }
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(10));
+        told.await.unwrap();
+        send(&store, Event::resolved("a"), 11).await;
+        messages_at(&store, rules, 11).await;
+        for key in order {
+            send(&store, on(key, Severity::Warning), 60).await;
+        }
+        share(&store, rules, 60).await;
+        let known = known(&[
+            ("db-1", "10.20.0.31", &[]),
+            ("app-1", "10.20.0.21", &["shop.example.com"]),
+        ]);
+        store.rename(known).await.unwrap();
+        share(&store, rules, 61).await;
+        let mut heard = Vec::new();
+        while let Some(group) = next_group(&store, 70).await {
+            let a = group
+                .members
+                .iter()
+                .filter(|m| m.incident.title == "a is down" && m.incident.status == Status::Open);
+            heard.extend(a.map(|member| member.heard));
+            let told = store.group_delivered("ops", group, vec!["m2".into()], at(70));
+            told.await.unwrap();
+        }
+        assert_eq!(heard, [expected], "{site} {order:?}");
+    }
+}
+
+pub async fn what_waits_joins_the_sent_message_of_where_it_goes<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]\nwait_seconds = 10\nwindow_seconds = 60";
+    for named in [false, true] {
+        let store = new().await;
+        let both = [(Machine, "app-1"), (Machine, "db-1")];
+        tell(&store, "a", 0, &both).await;
+        share(&store, rules, 0).await;
+        assert_eq!(messages_at(&store, rules, 10).await, [["a is down"]]);
+        let shop = [(Machine, "db-1"), (Site, "shop.example.com")];
+        tell(&store, "b", 11, &shop).await;
+        share(&store, rules, 11).await;
+        if named {
+            let known = known(&[("app-1", "10.20.0.21", &["shop.example.com"])]);
+            store.rename(known).await.unwrap();
+        } else {
+            tell(&store, "b", 12, &both).await;
+        }
+        let expected = vec![vec!["a is down", "b is down"]];
+        assert_eq!(messages_at(&store, rules, 30).await, expected, "{named}");
+    }
+}
+
+pub async fn what_got_worse_goes_with_the_others_of_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\", \"severity\"]\nwait_seconds = 10";
+    let store = new().await;
+    for key in ["a", "b"] {
+        tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+    }
+    tell(&store, "c", 0, &[(Machine, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let worse = details("a", Severity::Critical).about(Machine, "10.20.0.31");
+    send(&store, Event::Firing(worse), 1).await;
+    let known = known(&[("db-1", "10.20.0.31", &[])]);
+    store.rename(known).await.unwrap();
+    let expected = vec![vec!["a is down", "b is down", "c is down"]];
+    assert_eq!(messages_at(&store, rules, 10).await, expected);
+}
+
+/// Many times, what happens at random: alerts that come, change of server, get worse or
+/// get a name, and messages that fail.
+pub async fn whatever_happens_a_message_is_of_one_server_and_in_time<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use std::collections::BTreeMap;
+
+    use SubjectKind::{Server as Machine, Site};
+    const WAIT: i64 = 10;
+    const RETRY: i64 = 40;
+    const MOST: usize = 3;
+    let rules = &format!("by = [\"server\"]\nwait_seconds = {WAIT}\nmax_alerts = {MOST}");
+    let names = known(&[
+        ("db-1", "10.20.0.31", &[]),
+        ("app-1", "10.20.0.21", &["shop.example.com"]),
+    ]);
+    let places = [
+        (Machine, "db-1"),
+        (Machine, "10.20.0.31"),
+        (Machine, "app-1"),
+        (Site, "shop.example.com"),
+    ];
+    for seed in 1..=30_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut any = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let fails = seed % 2 == 0;
+        let store = new().await;
+        let mut known = Known::default();
+        // When each one that was not told has to be.
+        let mut untold: BTreeMap<String, i64> = BTreeMap::new();
+        for second in 0..60 {
+            if second == 20 {
+                known = names.clone();
+                store.rename(known.clone()).await.unwrap();
+            }
+            if second < 40 && any(2) == 0 {
+                let key = format!("k{}", any(6));
+                let severity = [Severity::Warning, Severity::Critical][usize::from(any(8) == 0)];
+                let mut details = details(&key, severity);
+                // It is always known on which server it is.
+                details = details.about(Machine, places[any(3) as usize].1);
+                if any(3) == 0 {
+                    details = details.about(places[3].0, places[3].1);
+                }
+                let title = details.title.clone();
+                let new = all(&store).await.iter().all(|one| one.title != title);
+                if new {
+                    untold.insert(title, second + WAIT);
+                }
+                send(&store, known.read(Event::Firing(details)), second).await;
+            }
+            share(&store, rules, second).await;
+            while let Some(group) = next_group(&store, second).await {
+                let what = format!("seed {seed}, second {second}: {group:?}");
+                let first = group.refs.is_empty();
+                if first {
+                    assert!(group.members.len() <= MOST, "{what}");
+                    let servers = |one: &Pending| {
+                        let about = one.incident.about.iter();
+                        let servers = about.filter(|one| one.kind == Machine);
+                        servers.map(|one| one.value.clone()).collect::<Vec<_>>()
+                    };
+                    let one = servers(&group.members[0]);
+                    let same = group.members.iter().all(|member| servers(member) == one);
+                    assert!(same, "{what}");
+                }
+                // It may change while the message is on its way.
+                if second < 40 && any(4) == 0 {
+                    let one = &group.members[0].incident;
+                    let key = one.title.trim_end_matches(" is down");
+                    let details = details(key, one.severity);
+                    let details = details.about(Machine, places[any(3) as usize].1);
+                    send(&store, known.read(Event::Firing(details)), second).await;
+                }
+                if fails && first && any(3) == 0 {
+                    let next = second + RETRY;
+                    let ids = group
+                        .members
+                        .iter()
+                        .map(|m| (m.incident.id, m.incident.severity))
+                        .collect();
+                    let failed = store.failed("ops", ids, "down".into(), at(next));
+                    failed.await.unwrap();
+                    continue;
+                }
+                for member in &group.members {
+                    untold.remove(&member.incident.title);
+                }
+                let refs = vec![format!("m{}", group.id)];
+                let told = store.group_delivered("ops", group, refs, at(second));
+                told.await.unwrap();
+            }
+            // One that failed holds the others of its message.
+            if !fails {
+                let late = untold.iter().find(|(_, until)| **until <= second);
+                assert_eq!(late, None, "seed {seed}, second {second}");
+            }
+        }
+        // Nothing is ever lost.
+        for second in [100, 150, 200] {
+            messages_at(&store, rules, second).await;
+        }
+        let left = store.next_attempt("ops").await.unwrap();
+        assert_eq!(left, None, "seed {seed}");
+        // And the end of each one is told where it was.
+        for key in 0..6 {
+            send(&store, Event::resolved(format!("k{key}")), 300).await;
+        }
+        share(&store, rules, 300).await;
+        while let Some(group) = next_group(&store, 300).await {
+            assert!(!group.refs.is_empty(), "seed {seed}: {group:?}");
+            let refs = group.refs.clone();
+            let told = store.group_delivered("ops", group, refs, at(300));
+            told.await.unwrap();
+        }
     }
 }

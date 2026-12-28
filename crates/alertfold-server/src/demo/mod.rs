@@ -30,6 +30,7 @@ use crate::{
     http,
     settings::{Secret, SourceKind},
     store::{Filter, Routed, Sqlite, Store, StoreError, Target},
+    subjects::Known,
 };
 
 /// How long until it starts over. The pages say it too.
@@ -118,8 +119,9 @@ impl Round {
         let start = Timestamp::now();
         let mut steps = story::all();
         let next = steps.split_off(steps.partition_point(|step| step.at <= SignedDuration::ZERO));
+        let known = Known::new(&config.settings.servers).map_err(ConfigError::Invalid)?;
         for step in steps {
-            before(&*store, step, start).await?;
+            before(&*store, &known, step, start).await?;
         }
         for source in &config.settings.sources {
             for job in &source.jobs {
@@ -186,13 +188,19 @@ impl Round {
 
 /// Something that had already happened when the round started. No destination hears
 /// of it: that would be thousands of messages.
-async fn before(store: &dyn Store, step: Step, start: Timestamp) -> Result<(), StoreError> {
+async fn before(
+    store: &dyn Store,
+    known: &Known,
+    step: Step,
+    start: Timestamp,
+) -> Result<(), StoreError> {
     let at = start + step.at;
     match step.what {
         What::Tells(event) => {
             let destinations = Vec::new();
             let told = Routed {
-                event,
+                hosts: known.hosts_of(&event),
+                event: known.read(event),
                 destinations,
             };
             store.ingest(step.source, vec![told], at).await

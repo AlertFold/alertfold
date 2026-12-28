@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use alertfold_sdk::{Nature, Severity};
+use alertfold_sdk::{Nature, Severity, Subject, SubjectKind};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::incident::Incident;
+use crate::{incident::Incident, subjects::Known};
 
 /// More would not fit in a message.
 const MAX_LIST: u32 = 50;
@@ -44,6 +45,8 @@ pub enum By {
     Service,
     Severity,
     Label(String),
+    /// What it is about, whatever each tool calls it.
+    Subject(SubjectKind),
 }
 
 /// From which severity, if any.
@@ -93,10 +96,14 @@ impl TryFrom<String> for By {
             "source" => Ok(Self::Source),
             "service" => Ok(Self::Service),
             "severity" => Ok(Self::Severity),
-            _ => match text.strip_prefix("labels.") {
-                Some(label) if !label.is_empty() => Ok(Self::Label(label.to_owned())),
+            // An alert may be about many of them, and hardly ever the same ones.
+            "advisory" => Err("cannot group by advisory".to_owned()),
+            _ => match (text.strip_prefix("labels."), text.parse()) {
+                (Some(label), _) if !label.is_empty() => Ok(Self::Label(label.to_owned())),
+                (_, Ok(kind)) => Ok(Self::Subject(kind)),
                 _ => Err(format!(
-                    "cannot group by {text:?}: use source, service, severity or labels.NAME"
+                    "cannot group by {text:?}: use source, service, severity, server, site, \
+                     image, repository, address or labels.NAME"
                 )),
             },
         }
@@ -172,6 +179,31 @@ impl Rules {
         steps.any(|&step| before < step && step <= now)
     }
 
+    /// Whether two keys are of the same, apart from how severe it is: a problem may come
+    /// back more or less severe, but in another server it is another one.
+    pub fn alike(&self, one: &str, other: &str) -> bool {
+        // What they have in common, and which alert it is if it goes alone.
+        let read = |key| match serde_json::from_str(key).ok()? {
+            Value::Array(values) => Some((values, Value::Null)),
+            Value::Object(mut own) => match own.remove("by")? {
+                Value::Array(values) => Some((values, Value::Object(own))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (Some((a, one)), Some((b, other))) = (read(one), read(other)) else {
+            return false;
+        };
+        one == other
+            && a.len() == b.len()
+            && a.len() == self.by.len()
+            && self
+                .by
+                .iter()
+                .zip(a.iter().zip(&b))
+                .all(|(by, (a, b))| matches!(by, By::Severity) || a == b)
+    }
+
     /// Whether to tell again what is this severe, if nobody is on it.
     pub fn reminds(&self, severity: Severity) -> bool {
         !self.remind_after.is_empty() && self.remind_from.includes(severity)
@@ -187,20 +219,105 @@ impl Rules {
         since.checked_add(SignedDuration::from_mins(next)).ok()
     }
 
-    /// What an alert has of what they need in common.
-    pub fn key(&self, incident: &Incident) -> String {
-        let values: Vec<Option<&str>> = self
-            .by
-            .iter()
-            .map(|by| match by {
-                By::Source => Some(incident.source.as_str()),
-                By::Service => incident.service.as_deref(),
-                By::Severity => Some(incident.severity.as_str()),
-                By::Label(name) => incident.labels.get(name).map(String::as_str),
-            })
-            .collect();
-        serde_json::json!(values).to_string()
+    /// The second of two keys, with the severity of the first: a message keeps the one
+    /// that it began with.
+    pub fn as_severe_as(&self, old: &str, new: &str) -> String {
+        let both = (serde_json::from_str(old), serde_json::from_str(new));
+        let (Ok(mut old), Ok(mut key)) = both else {
+            return new.to_owned();
+        };
+        if let (Some(old), Some(new)) = (values(&mut old), values(&mut key))
+            && old.len() == self.by.len()
+            && new.len() == self.by.len()
+        {
+            for (by, (old, new)) in self.by.iter().zip(old.iter().zip(new)) {
+                if matches!(by, By::Severity) {
+                    new.clone_from(old);
+                }
+            }
+        }
+        key.to_string()
     }
+
+    /// What an alert has of what they need in common.
+    pub fn key(&self, incident: &Incident) -> Key {
+        let mut values = Vec::new();
+        let mut known = true;
+        for by in &self.by {
+            values.push(match by {
+                By::Source => json!(incident.source),
+                By::Service => json!(incident.service),
+                By::Severity => json!(incident.severity),
+                By::Label(name) => json!(incident.labels.get(name)),
+                By::Subject(kind) => {
+                    let about = incident.about.iter().filter(|s| s.kind == *kind);
+                    let mut about: Vec<_> = about.map(|subject| &subject.value).collect();
+                    known &= !about.is_empty();
+                    about.sort();
+                    // A website may have the name of a server, if the rules change.
+                    json!({ kind.as_str(): about })
+                }
+            });
+        }
+        let values = json!(values).to_string();
+        if known {
+            Key::Shared(values)
+        } else {
+            Key::Alone(values)
+        }
+    }
+}
+
+/// What they have in common, in a key.
+fn values(key: &mut Value) -> Option<&mut Vec<Value>> {
+    match key {
+        Value::Object(own) => own.get_mut("by")?.as_array_mut(),
+        key => key.as_array_mut(),
+    }
+}
+
+/// The same key with the names of now. None if it does not change.
+pub fn renamed(old: &str, known: &Known) -> Option<String> {
+    let mut key: Value = serde_json::from_str(old).ok()?;
+    let by = values(&mut key)?;
+    // Each kind that the rules name, and all that it says of them.
+    let mut kinds = Vec::new();
+    let mut about = Vec::new();
+    for (at, value) in by.iter().enumerate() {
+        for (kind, all) in value.as_object().into_iter().flatten() {
+            let kind: SubjectKind = kind.parse().ok()?;
+            let all = all.as_array()?.iter().filter_map(Value::as_str);
+            about.extend(all.map(|value| Subject {
+                kind,
+                value: value.to_owned(),
+            }));
+            kinds.push((at, kind));
+        }
+    }
+    let about = known.settle(about);
+    let mut complete = true;
+    for (at, kind) in kinds {
+        let all = about.iter().filter(|subject| subject.kind == kind);
+        let all: Vec<_> = all.map(|subject| &subject.value).collect();
+        complete &= !all.is_empty();
+        by[at] = json!({ kind.as_str(): all });
+    }
+    // Now it may be known all that it is about, so others can join. If it was and is not,
+    // because it would be about too much, nothing says who else is like it.
+    match (complete, key.is_object()) {
+        (true, true) => key = key["by"].take(),
+        (false, false) => return None,
+        _ => {}
+    }
+    let new = key.to_string();
+    (new != old).then_some(new)
+}
+
+/// What an alert has in common with others, as JSON.
+pub enum Key {
+    Shared(String),
+    /// It is not known all that it is about, so it goes with no other.
+    Alone(String),
 }
 
 impl GroupingConfig {
@@ -269,6 +386,40 @@ mod tests {
 
     fn config(text: &str) -> GroupingConfig {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_key_gets_the_names_of_now() {
+        let sites: Vec<_> = (0..100).map(|n| format!("s{n}.example.com")).collect();
+        let mut servers: Vec<_> = sites
+            .iter()
+            .enumerate()
+            .map(|(n, site)| crate::settings::Server {
+                name: format!("web-{n}"),
+                aliases: Vec::new(),
+                sites: vec![site.clone()],
+            })
+            .collect();
+        servers[0].aliases = vec!["10.20.0.31".into()];
+        let known = Known::new(&servers).unwrap();
+        let too_many = json!([{ "server": ["db-1"] }, { "site": sites }]).to_string();
+        for (old, new) in [
+            (
+                r#"[{"server":["10.20.0.31"]},"warning"]"#,
+                Some(r#"[{"server":["web-0"]},"warning"]"#),
+            ),
+            (r#"[{"server":["db-1"]}]"#, None),
+            // Its website says which server it is.
+            (
+                r#"{"by":[{"server":[]},{"site":["s1.example.com"]}],"key":"k","source":"s"}"#,
+                Some(r#"[{"server":["web-1"]},{"site":["s1.example.com"]}]"#),
+            ),
+            // There is no place for its websites.
+            (&too_many, None),
+            ("", None),
+        ] {
+            assert_eq!(renamed(old, &known).as_deref(), new, "{old}");
+        }
     }
 
     #[test]
@@ -357,6 +508,8 @@ mod tests {
         }
         for (text, expected) in [
             ("by = [\"team\"]", "labels.NAME"),
+            ("by = [\"labels.\"]", "labels.NAME"),
+            ("by = [\"advisory\"]", "by advisory"),
             ("tell_from = \"high\"", "or never"),
             ("lits = 1", "unknown field"),
         ] {

@@ -2,7 +2,7 @@
 //! its forks send the same, with these differences: some write the name of a
 //! container as "/shop", and one says which version it has.
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -134,11 +134,15 @@ impl Container {
         }
         let details = Details::new(key, nature, severity, title)
             .summary(summary.join("\n"))
-            .service(self.name());
+            .service(self.name())
+            .about(SubjectKind::Image, &self.image_name);
         if host.is_empty() {
             details.clamp()
         } else {
-            details.label("host", host).clamp()
+            details
+                .label("host", host)
+                .about(SubjectKind::Server, host)
+                .clamp()
         }
     }
 }
@@ -161,8 +165,11 @@ fn log(host: &str, entries: &[Entry], default: Option<Nature>, now: Timestamp) -
     };
     let messages: Vec<_> = entries.iter().map(|entry| &*entry.message).collect();
     let key = format!("{host}/log/{}", now.strftime("%FT%H:%M"));
-    let details = Details::new(key, default.unwrap_or(Nature::Task), severity, title)
+    let mut details = Details::new(key, default.unwrap_or(Nature::Task), severity, title)
         .summary(messages.join("\n"));
+    if !host.is_empty() {
+        details = details.about(SubjectKind::Server, host);
+    }
     Some(Event::Notice(details.clamp()))
 }
 

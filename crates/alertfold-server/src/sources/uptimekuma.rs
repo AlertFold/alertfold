@@ -1,11 +1,12 @@
 //! Uptime Kuma's webhook, with its JSON body. What it says of a monitor has the
 //! monitor in it; the rest is only a line of text.
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, about_host};
+use crate::subjects;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -35,6 +36,7 @@ struct Monitor {
     path: Vec<String>,
     /// Those that have no address may have a "https://".
     url: Option<String>,
+    hostname: Option<String>,
     #[serde(default)]
     tags: Vec<Tag>,
 }
@@ -102,9 +104,20 @@ fn down(key: String, monitor: Monitor, why: String, default: Option<Nature>) -> 
         &*monitor.kind,
         "http" | "keyword" | "json-query" | "real-browser"
     ) && let Some(url) = &monitor.url
-        && let Some(page) = page(url)
     {
-        details = details.link("Page", page);
+        if let Some(page) = page(url) {
+            details = details.link("Page", page);
+        }
+        // Without who signs in, so it is known even if there is no link.
+        if let Some(site) = subjects::site(url) {
+            details = details.about(SubjectKind::Site, site);
+        }
+    }
+    // For others it is who to ask, and not what is down.
+    if matches!(&*monitor.kind, "port" | "ping")
+        && let Some(host) = monitor.hostname
+    {
+        details = about_host(details, &host);
     }
     details.clamp()
 }
@@ -122,9 +135,14 @@ fn text(msg: &str, default: Option<Nature>, now: Timestamp) -> Details {
     let certificate = msg
         .strip_prefix('[')
         .and_then(|rest| rest.split_once("]["))
-        .and_then(|(name, rest)| Some((name, rest.split_once("] ")?.1)));
-    let title =
-        certificate.map_or_else(|| msg.to_owned(), |(name, text)| format!("{name}: {text}"));
+        .and_then(|(name, rest)| {
+            let (url, text) = rest.split_once("] ")?;
+            Some((name, url, text))
+        });
+    let title = certificate.map_or_else(
+        || msg.to_owned(),
+        |(name, _, text)| format!("{name}: {text}"),
+    );
     let severity = if msg.ends_with(" Testing") {
         Severity::Info
     } else {
@@ -134,7 +152,7 @@ fn text(msg: &str, default: Option<Nature>, now: Timestamp) -> Details {
     let key = format!("{}/{msg}", now.strftime("%FT%H:%M"));
     let details = Details::new(key, default.unwrap_or(Nature::Task), severity, title);
     match certificate {
-        Some((name, _)) => details.service(name),
+        Some((name, url, _)) => details.service(name).about(SubjectKind::Site, url),
         None => details,
     }
     .clamp()
@@ -214,6 +232,15 @@ mod tests {
         let page = Some("https://shop.example.com/health".to_owned());
         assert_eq!(link("https://shop.example.com/health?key=abc"), page);
         assert_eq!(link("https://mira:abc@shop.example.com"), None);
+        // Which is still known, without who signs in.
+        for url in [
+            "https://mira:abc@shop.example.com/a?b",
+            "https://shop.example.com",
+        ] {
+            let about = firing(json!({"url": url})).about;
+            let about: Vec<_> = about.iter().map(|one| one.value.as_str()).collect();
+            assert_eq!(about, ["shop.example.com"], "{url}");
+        }
         assert_eq!(firing(json!({"url": null})).links, []);
     }
 

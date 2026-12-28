@@ -16,7 +16,7 @@ use tracing::error;
 use crate::{
     app::App,
     channels::telegram::onboarding::{self, Links},
-    incident::{Change, Incident, Span, Status},
+    incident::{Change, Incident, Related, Span, Status},
     jobs, modules,
     settings::{Place, SourceKind},
     store::{Filter, StoreError, Tally},
@@ -67,6 +67,7 @@ pub struct IncidentPage {
     incident: Incident,
     /// Without what happened before Alertfold kept it.
     changes: Vec<Change>,
+    related: Related,
 }
 
 #[derive(Serialize)]
@@ -142,7 +143,12 @@ pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Respo
             return Ok(None);
         };
         let changes = app.store.changes(id).await?;
-        Ok(Some(IncidentPage { incident, changes }))
+        let related = app.store.related(id).await?;
+        Ok(Some(IncidentPage {
+            incident,
+            changes,
+            related,
+        }))
     };
     answer(read.await)
 }
@@ -249,12 +255,12 @@ pub fn answer<T: Serialize>(read: Result<Option<T>, StoreError>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use alertfold_sdk::Link;
+    use alertfold_sdk::{Link, Subject, SubjectKind};
     use ts_rs::{Config, TS};
 
     use super::*;
     use crate::actions::Act;
-    use crate::incident::{ChangeKind, Silence};
+    use crate::incident::{ChangeKind, Relative, Relatives, Silence};
     use crate::playground;
 
     /// The pages are checked against these types, so they cannot be old.
@@ -266,10 +272,15 @@ mod tests {
             Severity::decl(&config),
             Status::decl(&config),
             Link::decl(&config),
+            SubjectKind::decl(&config),
+            Subject::decl(&config),
             Silence::decl(&config),
             Incident::decl(&config),
             ChangeKind::decl(&config),
             Change::decl(&config),
+            Relative::decl(&config),
+            Relatives::decl(&config),
+            Related::decl(&config),
             IncidentPage::decl(&config),
             Span::decl(&config),
             History::decl(&config),

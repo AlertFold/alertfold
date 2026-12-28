@@ -14,7 +14,8 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::{
     grouping::Grouping,
-    incident::{Change, Incident, Span, Status},
+    incident::{Change, Incident, Related, Span, Status},
+    subjects::{Hosts, Known},
 };
 pub use sqlite::Sqlite;
 
@@ -56,6 +57,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// An event and where its incident has to be told.
 pub struct Routed {
     pub event: Event,
+    /// Why it is about each server.
+    pub hosts: Hosts,
     pub destinations: Vec<String>,
 }
 
@@ -179,6 +182,10 @@ pub trait Store: Send + Sync {
     /// Returns the number of delivery records removed, including completed ones.
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64>;
 
+    /// Writes what incidents are about with the names of now, in case somebody said
+    /// that two of them are the same server. What is no longer said is not undone.
+    async fn rename(&self, known: Known) -> Result<()>;
+
     /// Records what a source sent: all of it, or nothing.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 
@@ -230,10 +237,12 @@ pub trait Store: Send + Sync {
         not_before: Timestamp,
     ) -> Result<()>;
 
+    /// With how severe each one was in the message that could not be sent: it may be more
+    /// by now.
     async fn failed(
         &self,
         destination: &str,
-        incidents: Vec<i64>,
+        incidents: Vec<(i64, Severity)>,
         error: String,
         next: Timestamp,
     ) -> Result<()>;
@@ -248,6 +257,10 @@ pub trait Store: Send + Sync {
     async fn tallies(&self) -> Result<Vec<Tally>>;
 
     async fn incident(&self, id: i64) -> Result<Option<Incident>>;
+
+    /// What has to do with an incident. An attack is only related to what else its
+    /// attacker does, or it would be next to all the others.
+    async fn related(&self, id: i64) -> Result<Related>;
 
     /// What happened to an incident, in order.
     async fn changes(&self, id: i64) -> Result<Vec<Change>>;

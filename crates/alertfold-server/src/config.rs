@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use axum::http::HeaderName;
 use serde::Deserialize;
 
-use crate::settings::{Destination, Place, Route, Secret, Settings, Source};
+use crate::settings::{Destination, Place, Route, Secret, Server, Settings, Source};
 
 /// The token of a source and the secret that signs a webhook cannot be shorter. As
 /// hexadecimal it is 128 bits, and a UUID has 122: what is asked of a key is 112.
@@ -51,6 +51,8 @@ struct File {
     routes: Vec<Route>,
     #[serde(default)]
     places: Vec<Place>,
+    #[serde(default)]
+    servers: Vec<Server>,
 }
 
 /// Exactly one of `password` and `no_password` has to be set.
@@ -123,6 +125,7 @@ impl Config<SecretRef> {
             destinations: file.destinations,
             routes: file.routes,
             places: file.places,
+            servers: file.servers,
             demo: false,
         };
         settings.validate().map_err(ConfigError::Invalid)?;
@@ -335,6 +338,13 @@ mod tests {
                      jobs = [{{ name = \"b\", max_silence = \"0h\" }}]\n"
                 ),
                 "is not a time",
+            ),
+            (
+                &format!(
+                    "{open}[[sources]]\nname = \"a\"\nkind = \"jobs\"\ntoken = {{ env = \"X\" }}\n\
+                     jobs = [{{ name = \"b\", max_silence = \"1h\", server = \"localhost\" }}]\n"
+                ),
+                "only one server",
             ),
             (
                 &format!(

@@ -130,6 +130,10 @@ impl Worker {
             Next::Group(group) => group.members.iter().filter(|m| m.waits()).collect(),
         };
         let incidents: Vec<i64> = waiting.iter().map(|pending| pending.incident.id).collect();
+        let tried = waiting.iter().map(|pending| &pending.incident);
+        let tried = tried
+            .map(|incident| (incident.id, incident.severity))
+            .collect();
         let attempts = waiting.iter().map(|pending| pending.attempts).max();
         let wait = match error {
             ChannelError::Wait(wait) => wait,
@@ -140,7 +144,7 @@ impl Worker {
             .checked_add(SignedDuration::from_secs(wait.as_secs() as i64))
             .unwrap_or(Timestamp::MAX);
         self.store
-            .failed(&self.destination, incidents, error.to_string(), next)
+            .failed(&self.destination, tried, error.to_string(), next)
             .await?;
         Ok(matches!(error, ChannelError::Wait(_)).then_some(Wait::Pause(wait)))
     }
@@ -570,7 +574,7 @@ mod tests {
         atomic::{AtomicI64, Ordering},
     };
 
-    use alertfold_sdk::{Details, Event, Nature, Severity};
+    use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
     use async_trait::async_trait;
 
     use super::*;
@@ -658,6 +662,7 @@ mod tests {
 
     async fn report(worker: &Worker, event: Event) {
         let events = vec![Routed {
+            hosts: Default::default(),
             event,
             destinations: vec!["ops".into()],
         }];
@@ -770,6 +775,7 @@ mod tests {
         let worker = worker(&fake);
         let store = &worker.store;
         let event = Routed {
+            hosts: Default::default(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -796,6 +802,7 @@ mod tests {
                 .unwrap()
         );
         let end = Routed {
+            hosts: Default::default(),
             event: Event::resolved("backup"),
             destinations: Vec::new(),
         };
@@ -835,6 +842,7 @@ mod tests {
         let now = Timestamp::now();
         let yesterday = now - SignedDuration::from_hours(24);
         let event = Routed {
+            hosts: Default::default(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -1068,6 +1076,7 @@ mod tests {
         // Ask what is due one second before the retry, regardless of how long the test takes.
         let before = retry - SignedDuration::from_secs(1);
         let event = Routed {
+            hosts: Default::default(),
             event: other("cleanup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -1164,6 +1173,7 @@ mod tests {
         report(&worker, other("a", Severity::Warning)).await;
         let events = [Event::resolved("a"), other("b", Severity::Warning)];
         let events = events.map(|event| Routed {
+            hosts: Default::default(),
             event,
             destinations: vec!["ops".into()],
         });
@@ -1216,6 +1226,7 @@ mod tests {
         async fn arrive(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                hosts: Default::default(),
                 event,
                 destinations: vec!["ops".into()],
             });
@@ -1228,6 +1239,7 @@ mod tests {
         async fn elsewhere(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                hosts: Default::default(),
                 event,
                 destinations: Vec::new(),
             });
@@ -1297,6 +1309,20 @@ mod tests {
         assert_eq!(story.opens(86).await, ["send open warning"]);
     }
 
+    #[tokio::test]
+    async fn what_keeps_coming_back_from_nobody_knows_where_is_quiet_too() {
+        let story = Story::new(true, "by = [\"server\"]");
+        for minute in [0, 10, 20] {
+            assert_eq!(sounds(&story.opens(minute).await), 1, "{minute}");
+            assert_eq!(sounds(&story.ends(minute + 5).await), 0, "{minute}");
+        }
+        for minute in [30, 40] {
+            assert_eq!(sounds(&story.opens(minute).await), 0, "{minute}");
+            assert_eq!(sounds(&story.ends(minute + 5).await), 0, "{minute}");
+        }
+        assert_eq!(sounds(&story.opens(86).await), 1);
+    }
+
     /// Three times with a sound, and a fourth without one that is still open.
     async fn unstable(can_edit: bool, more: &str) -> Story {
         let story = Story::new(can_edit, more);
@@ -1345,6 +1371,214 @@ mod tests {
         assert_eq!(sounds(&story.at(36, worse()).await), 0);
         story.ends(37).await;
         assert_eq!(sounds(&story.at(40, worse()).await), 0);
+    }
+
+    #[tokio::test]
+    async fn on_another_server_it_is_heard_again() {
+        let story = Story::new(true, "by = [\"server\"]");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10, 20] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        let log = story.at(30, on("app-1", Severity::Warning)).await;
+        assert_eq!(sounds(&log), 1);
+        // The other one was, but this one was not.
+        let log = story.at(31, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1);
+    }
+
+    #[tokio::test]
+    async fn on_another_server_it_is_heard_again_even_if_the_last_time_was_not_sent() {
+        // Each time has its own message.
+        let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        story.at(0, on("db-1", Severity::Critical)).await;
+        story.ends(5).await;
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        story.at(10, on("db-1", Severity::Critical)).await;
+        story.arrive(10, vec![Event::resolved("a")]).await;
+        let log = story.at(20, on("app-1", Severity::Warning)).await;
+        assert!(log.contains(&"send open warning".into()), "{log:?}");
+        let log = story.at(21, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn on_another_server_it_is_heard_even_if_its_website_is_not_known() {
+        let story = Story::new(true, "by = [\"server\", \"site\"]");
+        let on = |server: &str| {
+            let details = Details::new("a", Nature::Task, Severity::Warning, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10, 20] {
+            story.at(minute, on("db-1")).await;
+            story.ends(minute + 5).await;
+        }
+        assert_eq!(sounds(&story.at(30, on("db-1")).await), 0);
+        story.ends(35).await;
+        assert_eq!(sounds(&story.at(40, on("app-1")).await), 1);
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_does_not_go_with_one_that_changes_of_server_while_it_waits() {
+        let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        assert_eq!(
+            sounds(&story.at(20, on("db-1", Severity::Warning)).await),
+            0
+        );
+        let log = story.at(25, on("app-1", Severity::Warning)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+        let log = story.at(26, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn what_comes_back_quietly_and_changes_of_server_is_heard_there() {
+        let story = Story::new(true, "by = [\"server\"]");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.at(20, on("db-1", Severity::Critical)).await;
+        // Nobody was told that it ended, nor that it came back.
+        story.arrive(25, vec![Event::resolved("a")]).await;
+        story.arrive(26, on("db-1", Severity::Warning)).await;
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        assert_eq!(sounds(&story.work().await), 0);
+        let log = story.at(30, on("app-1", Severity::Warning)).await;
+        assert!(log.contains(&"send open warning".into()), "{log:?}");
+        // The message of the other server says that it went on in another one.
+        assert!(
+            log.contains(&"edit m1 continued critical".into()),
+            "{log:?}"
+        );
+        let log = story.at(31, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn what_comes_back_quietly_is_heard_where_its_name_says_that_it_is() {
+        let story = Story::new(
+            true,
+            "by = [\"server\"]\nwindow_seconds = 7200\nmax_minutes = 600",
+        );
+        let on = |key: &str, server: &str, severity| {
+            let details = Details::new(key, Nature::Task, severity, "t");
+            Event::Firing(details.about(SubjectKind::Server, server))
+        };
+        let shop = |severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            let details = details.about(SubjectKind::Server, "db-1");
+            Event::Firing(details.about(SubjectKind::Site, "shop.example.com"))
+        };
+        // Others are open where it is, and where it will be.
+        let both = Details::new("c", Nature::Task, Severity::Warning, "t");
+        let both = both.about(SubjectKind::Server, "db-1");
+        let others = vec![
+            on("b", "db-1", Severity::Warning),
+            Event::Firing(both.about(SubjectKind::Server, "app-1")),
+        ];
+        story.at(0, others).await;
+        for minute in [1, 10, 20] {
+            story.at(minute, vec![shop(Severity::Critical)]).await;
+            story.ends(minute + 5).await;
+        }
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        let log = story.at(30, vec![shop(Severity::Warning)]).await;
+        assert_eq!(sounds(&log), 0, "{log:?}");
+
+        let server = crate::settings::Server {
+            name: "app-1".into(),
+            aliases: Vec::new(),
+            sites: vec!["shop.example.com".into()],
+        };
+        let known = crate::subjects::Known::new(&[server]).unwrap();
+        story.worker.store.rename(known).await.unwrap();
+        let log = story.at(35, vec![]).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_goes_with_a_website_that_moves_only_if_its_message_does() {
+        let on = |name: &str| {
+            let server = crate::settings::Server {
+                name: name.into(),
+                aliases: Vec::new(),
+                sites: vec!["shop.example.com".into()],
+            };
+            crate::subjects::Known::new(&[server]).unwrap()
+        };
+        // If others are in the messages of the last times, these are still of the old server.
+        for (others, heard) in [(true, 1), (false, 0)] {
+            let story = Story::new(true, "by = [\"server\"]\nwindow_seconds = 1");
+            let shop = async |known: &crate::subjects::Known, minute: i64, severity| {
+                story.wait_until(minute * 60);
+                let shop = Details::new("a", Nature::Task, severity, "t");
+                let mut events = vec![shop.about(SubjectKind::Site, "shop.example.com")];
+                if others && minute < 20 {
+                    let key = format!("b{minute}");
+                    let other = Details::new(key, Nature::Task, Severity::Warning, "t");
+                    events.push(other.about(SubjectKind::Server, "edge-1"));
+                }
+                let events = events.into_iter().map(Event::Firing).map(|event| Routed {
+                    hosts: known.hosts_of(&event),
+                    event: known.read(event),
+                    destinations: vec!["ops".into()],
+                });
+                let store = &story.worker.store;
+                let done = store.ingest("test", events.collect(), story.now());
+                done.await.unwrap();
+                story.work().await
+            };
+            let (old, new) = (on("edge-1"), on("edge-2"));
+            for minute in [0, 10] {
+                shop(&old, minute, Severity::Critical).await;
+                story.ends(minute + 5).await;
+            }
+            let broken = ChannelError::Failed("broken".into());
+            story.fake.errors.lock().unwrap().push(broken);
+            assert_eq!(sounds(&shop(&old, 20, Severity::Warning).await), 0);
+            story.worker.store.rename(new.clone()).await.unwrap();
+            let log = story.at(25, vec![]).await;
+            assert_eq!(sounds(&log), 1, "{log:?}");
+            // It gets as bad as it was the last times.
+            let log = shop(&new, 26, Severity::Critical).await;
+            assert_eq!(sounds(&log), heard, "{log:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
+        let story = Story::new(true, "by = [\"severity\"]");
+        for minute in [0, 10, 20] {
+            story.at(minute, vec![other("a", Severity::Critical)]).await;
+            story.ends(minute + 5).await;
+        }
+        assert_eq!(sounds(&story.opens(30).await), 0);
     }
 
     #[tokio::test]
@@ -2066,6 +2300,7 @@ mod tests {
             ] {
                 story.wait_until(minute * 60);
                 let events = vec![Routed {
+                    hosts: Default::default(),
                     event: other("a", severity),
                     destinations: destinations.into_iter().map(String::from).collect(),
                 }];
@@ -2218,6 +2453,7 @@ mod tests {
         story.ends(35).await;
         story.wait_until(40 * 60);
         let events = vec![Routed {
+            hosts: Default::default(),
             event: other("a", Severity::Info),
             destinations: Vec::new(),
         }];

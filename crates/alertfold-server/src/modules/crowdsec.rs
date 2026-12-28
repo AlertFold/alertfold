@@ -488,6 +488,7 @@ mod tests {
             service: Some("ssh".into()),
             labels: labels.map(|&(n, v)| (n.into(), v.into())).collect(),
             links: vec![],
+            about: Vec::new(),
             count: 1,
             episode: 1,
             reminder: None,

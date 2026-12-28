@@ -1,6 +1,12 @@
 {
   "1-shop-down.lines": [
     {
+      "about": [
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -25,6 +31,12 @@
   ],
   "2-shop-up.lines": [
     {
+      "about": [
+        {
+          "kind": "site",
+          "value": "shop.example.com"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

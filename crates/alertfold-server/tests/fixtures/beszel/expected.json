@@ -1,6 +1,7 @@
 {
   "1-test-button.json": [
     {
+      "about": [],
       "acknowledged_by": null,
       "count": 1,
       "labels": {},
@@ -22,6 +23,12 @@
   ],
   "2-memory-high.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -45,6 +52,12 @@
   ],
   "3-memory-normal.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -68,6 +81,12 @@
   ],
   "4-system-down.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {
@@ -91,6 +110,12 @@
   ],
   "5-system-up.json": [
     {
+      "about": [
+        {
+          "kind": "server",
+          "value": "db-1"
+        }
+      ],
       "acknowledged_by": null,
       "count": 1,
       "labels": {

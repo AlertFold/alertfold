@@ -1,7 +1,7 @@
 //! Diun's webhook: there is a new version of a container image, or the one of a
 //! version was built again.
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
 use super::{SourceError, name_and_tag};
@@ -50,7 +50,9 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     )
     .summary(summary)
     .service(image)
-    .link("Registry", &payload.hub_link);
+    .link("Registry", &payload.hub_link)
+    // Not its host, which is where Diun runs and maybe not the image.
+    .about(SubjectKind::Image, image);
     for (name, value) in [
         ("digest", payload.digest),
         ("platform", payload.platform),

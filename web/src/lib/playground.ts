@@ -1,4 +1,4 @@
-import type { Values, Variables } from './types'
+import type { Subject, SubjectKind, Values, Variables } from './types'
 
 /** What can be written over an alert, as text until it is sent. */
 export type Field = keyof Values
@@ -21,13 +21,20 @@ function link(line: string) {
   return { title: line.slice(0, -url.length).trim() || url, url }
 }
 
+/** Nothing while its kind is still being written. */
+function subject(line: string): Subject[] {
+  const [, kind, value] = /^(server|site|image|repository|address|advisory)\s+(\S.*)$/.exec(line) ?? []
+  return value ? [{ kind: kind as SubjectKind, value }] : []
+}
+
 const number = (text: string) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(Number(text)) || 1))
 
-export function readValues({ labels, links, count, episode, ...texts }: Written): Values {
+export function readValues({ labels, links, about, count, episode, ...texts }: Written): Values {
   return {
     ...texts,
     ...(labels !== undefined && { labels: Object.fromEntries(lines(labels).map(label)) }),
     ...(links !== undefined && { links: lines(links).map(link) }),
+    ...(about !== undefined && { about: lines(about).flatMap(subject) }),
     ...(count !== undefined && { count: number(count) }),
     ...(episode !== undefined && { episode: number(episode) }),
   }
@@ -42,6 +49,8 @@ export function original(values: Variables, field: Field): string {
         .join('\n')
     case 'links':
       return values.links.map(({ title, url }) => `${title} ${url}`).join('\n')
+    case 'about':
+      return values.about.map(({ kind, value }) => `${kind} ${value}`).join('\n')
     case 'silenced_by':
       return values.silenced?.by ?? ''
     case 'silenced_until':
@@ -56,6 +65,9 @@ export function use(name: string, values: Variables) {
   if (name === 'links') {
     const link = '<a href="{{ link.url }}">{{ link.title }}</a>'
     return `{% for link in links %}{% if not loop.first %} · {% endif %}${link}{% endfor %}`
+  }
+  if (name === 'about') {
+    return '{% for thing in about %}{% if not loop.first %}, {% endif %}{{ thing.value }}{% endfor %}'
   }
   if (name === 'labels') {
     const first = Object.keys(values.labels)[0] ?? 'team'

@@ -6,7 +6,7 @@ use std::{
     net::IpAddr,
 };
 
-use alertfold_sdk::{Details, Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
@@ -65,9 +65,11 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
 
 impl Alert {
     fn details(self, nature: Nature) -> Details {
-        let service = self.service();
+        let site = self.seen("target_fqdn");
+        // What was attacked: the website, or else the kind of service.
+        let service = site.clone().or_else(|| self.seen("service"));
         let source = self.source.unwrap_or_default();
-        let value = source.value.unwrap_or_default();
+        let value = source.value.unwrap_or_default().trim().to_owned();
         let decisions = self.decisions.unwrap_or_default();
         // A list that is imported is one alert with all its addresses.
         let targets: BTreeSet<_> = decisions.iter().map(|d| d.value.as_str()).collect();
@@ -115,7 +117,16 @@ impl Alert {
         if !from.is_empty() {
             lines.push(format!("From: {}", from.join(", ")));
         }
-        let context = context(self.meta.unwrap_or_default());
+        let meta = self.meta.unwrap_or_default();
+        // As `docs/sources.md` says to call it.
+        let servers = meta
+            .iter()
+            .filter(|meta| meta.key.as_deref() == Some("server"));
+        let servers: Vec<_> = servers
+            .filter_map(|meta| meta.value.as_deref())
+            .flat_map(texts)
+            .collect();
+        let context = context(meta);
         lines.extend(
             context
                 .iter()
@@ -127,6 +138,14 @@ impl Alert {
             let start = self.start_at.unwrap_or_default();
             format!("{}/{value}/{start}", self.scenario)
         });
+        // Without the address of who did it, nothing says that it is an attack, and it would
+        // be related to what fails on the same server or website.
+        // It is not of only one if others were banned with it.
+        let several = targets.len() > 1;
+        let address = source
+            .scope
+            .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
+            && value.parse::<IpAddr>().is_ok();
         let mut details =
             Details::new(key, nature, severity, format!("{who} {was} {done}: {rule}"))
                 .summary(lines.join("\n"));
@@ -141,33 +160,32 @@ impl Alert {
         if let Some(service) = service {
             details = details.service(service);
         }
-        if source
-            .scope
-            .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
-            && !value.is_empty()
-        {
+        if let Some(site) = site.filter(|_| address && !several) {
+            details = details.about(SubjectKind::Site, site);
+        }
+        if address {
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
-                .label("ip", value);
+                .label("ip", &value);
+        }
+        if address && !several {
+            details = details.about(SubjectKind::Address, value);
+            for server in servers {
+                details = details.about(SubjectKind::Server, server);
+            }
         }
         details.clamp()
     }
 
-    /// What was attacked: the website, or else the kind of service.
-    fn service(&self) -> Option<String> {
-        let seen = || {
-            self.events
-                .iter()
-                .flatten()
-                .filter_map(|event| event.meta.as_ref())
-                .flatten()
-        };
-        ["target_fqdn", "service"].into_iter().find_map(|name| {
-            seen()
-                .find(|meta| meta.key.as_deref() == Some(name))
-                .and_then(|meta| meta.value.clone())
-                .filter(|value| !value.is_empty())
-        })
+    /// What its events say of something.
+    fn seen(&self, name: &str) -> Option<String> {
+        let events = self.events.iter().flatten();
+        events
+            .filter_map(|event| event.meta.as_ref())
+            .flatten()
+            .find(|meta| meta.key.as_deref() == Some(name))
+            .and_then(|meta| meta.value.clone())
+            .filter(|value| !value.is_empty())
     }
 }
 
@@ -277,16 +295,19 @@ pub fn rule(scenario: &str) -> &str {
     }
 }
 
-/// Each value is a list of texts, written as JSON inside a text.
+/// Each value is a list of texts, written as JSON inside a text. An empty one may be
+/// "null".
+fn texts(value: &str) -> Vec<String> {
+    match serde_json::from_str::<Option<Vec<String>>>(value) {
+        Ok(texts) => texts.unwrap_or_default(),
+        Err(_) => vec![value.to_owned()],
+    }
+}
+
 fn context(meta: Vec<Meta>) -> BTreeMap<String, String> {
     meta.into_iter()
         .filter_map(|meta| Some((meta.key?, meta.value?)))
-        .map(
-            |(name, value)| match serde_json::from_str::<Vec<String>>(&value) {
-                Ok(values) => (name, values.join(", ")),
-                Err(_) => (name, value),
-            },
-        )
+        .map(|(name, value)| (name, texts(&value).join(", ")))
         .filter(|(name, value)| !name.is_empty() && !value.is_empty())
         .collect()
 }
@@ -411,6 +432,54 @@ mod tests {
     }
 
     #[test]
+    fn it_is_about_each_server() {
+        let source = json!({"scope": "Ip", "value": " 198.51.100.23 "});
+        let details = with(json!({"source": source}));
+        let about: Vec<_> = details.about.iter().map(|one| &*one.value).collect();
+        assert_eq!(about, ["198.51.100.23", "app-1", "app-2"]);
+        assert_eq!(details.labels["server"], "app-1, app-2");
+        assert_eq!(details.labels["ip"], "198.51.100.23");
+        assert!(details.links[0].url.ends_with("/198.51.100.23"));
+
+        let details = with(json!({"meta": [{"key": "server", "value": "null"}]}));
+        assert_eq!(details.about.len(), 1);
+        assert!(!details.labels.contains_key("server"));
+        assert!(!details.summary.contains("null"));
+    }
+
+    #[test]
+    fn without_an_address_it_is_about_nothing() {
+        let events = json!([{"meta": [{"key": "target_fqdn", "value": "shop.example.com"}]}]);
+        let meta = json!([{"key": "server", "value": "[\"app-1\"]"}]);
+        for (scope, value, expected) in [
+            ("Ip", "198.51.100.23", 3),
+            ("Range", "198.51.100.0/24", 0),
+            ("Country", "FR", 0),
+            ("", "", 0),
+        ] {
+            let source = json!({"scope": scope, "value": value});
+            let details = with(json!({"events": events, "meta": meta, "source": source}));
+            assert_eq!(details.about.len(), expected, "{scope}");
+            assert_eq!(details.labels["server"], "app-1");
+            assert_eq!(details.service.as_deref(), Some("shop.example.com"));
+        }
+    }
+
+    #[test]
+    fn a_list_of_addresses_is_not_about_one() {
+        let events = json!([{"meta": [{"key": "target_fqdn", "value": "shop.example.com"}]}]);
+        let ban = |value: &str| json!({"type": "ban", "value": value, "scope": "Ip"});
+        for (others, expected) in [
+            (vec![ban("198.51.100.23"), ban("198.51.100.40")], 0),
+            (vec![ban("198.51.100.23"), ban("198.51.100.23")], 4),
+        ] {
+            let details = with(json!({"events": events, "decisions": others}));
+            assert_eq!(details.about.len(), expected);
+            assert_eq!(details.labels["ip"], "198.51.100.23");
+        }
+    }
+
+    #[test]
     fn the_service_is_the_website_if_there_is_one() {
         let events = json!([{"meta": [{"key": "service", "value": "http"}]},
                             {"meta": [{"key": "target_fqdn", "value": "shop.example.com"}]}]);
@@ -441,6 +510,7 @@ mod tests {
             service: details.service,
             labels: details.labels,
             links: details.links,
+            about: Vec::new(),
             count: 1,
             episode: 1,
             reminder: None,

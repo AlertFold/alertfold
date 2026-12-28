@@ -92,7 +92,7 @@ sound_from = "critical"
 # Combine alerts that arrive close together into one message. See
 # docs/grouping.md.
 # [destinations.grouping]
-# by = ["service"]
+# by = ["server"]
 # window_seconds = 120
 # natures.security = { enabled = false }
 
@@ -187,6 +187,14 @@ destinations = ["ops"]
 natures = ["outage", "security"]
 min_severity = "critical"
 destinations = ["archive"]
+
+# ---------------------------------------------------------------- servers
+# Other names of a server, and the websites that only run on it. Alertfold uses them
+# to relate alerts from different tools. See docs/sources.md.
+# [[servers]]
+# name = "edge-1"
+# aliases = ["edge-1.example.com", "10.20.0.11"]
+# sites = ["shop.example.com"]
 
 # ----------------------------------------------------------------- places
 # Server locations for the CrowdSec attack map.
