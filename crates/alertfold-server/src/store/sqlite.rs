@@ -1853,23 +1853,36 @@ impl Previous {
     }
 }
 
+/// The most that a critical alert waits if its message told of another, so that many of
+/// them are not a message each.
+const BETWEEN_CRITICAL: SignedDuration = SignedDuration::from_secs(60);
+
 /// A message does not wait when one that it tells is urgent: neither for others to join
 /// it, nor after a failure if that is news.
 fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
     let mut waiting = t.prepare(
-        "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds, i.severity,
+        "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds,
+                s.sent AND s.not_before > ?2 AS paced, i.id AS incident, i.severity,
+                EXISTS (SELECT 1 FROM deliveries o
+                        WHERE o.shared_id = s.id
+                          -- Or the last time of one that came back.
+                          AND 'critical' IN (iif(o.status IS NULL, NULL, o.severity),
+                                             o.instead_of ->> 'severity')) AS known_critical,
                 d.severity AS told, iif(d.knows, d.heard, NULL) AS heard,
                 d.attempts > 0 AS failed, d.failed_as
          FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
              JOIN known_incidents i ON i.id = d.incident_id
          WHERE s.destination = ?1 AND i.silenced_by IS NULL AND i.status <> 'resolved'
-           AND (NOT s.sent AND s.not_before > ?2
+           AND (s.not_before > ?2
                OR NOT s.tried_early AND s.id IN (
                    SELECT shared_id FROM deliveries
                    WHERE destination = ?1 AND attempts > 0 AND next_attempt_at > ?2))",
     )?;
     let mut waiting = waiting.query(params![destination, now])?;
     let (mut held, mut news) = (BTreeSet::new(), BTreeSet::new());
+    // The critical ones that the next change of a message has, and whether it told of
+    // another.
+    let mut critical = Vec::new();
     while let Some(row) = waiting.next()? {
         let Some(rules) = grouping.get(&required(row, "nature", parse)?) else {
             continue;
@@ -1894,7 +1907,25 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
             || optional(row, "heard", parse)?.is_some_and(known);
         if !failed && !told {
             news.insert(id);
+            if row.get("paced")? && severity == Severity::Critical {
+                let incident: i64 = row.get("incident")?;
+                critical.push((id, incident, row.get::<_, bool>("known_critical")?));
+            }
         }
+    }
+    for (id, one, known) in critical {
+        // The first is told at once. If they know of another, some may come together.
+        let at = if known {
+            let sql = "SELECT * FROM known_incidents WHERE id = ?1";
+            let one = t.query_row(sql, params![one], incident)?;
+            since(t, &one)?.as_millisecond() + BETWEEN_CRITICAL.as_millis() as i64
+        } else {
+            now
+        };
+        t.execute(
+            "UPDATE shared_messages SET not_before = min(not_before, ?2) WHERE id = ?1",
+            params![id, at],
+        )?;
     }
     for id in held {
         t.execute(

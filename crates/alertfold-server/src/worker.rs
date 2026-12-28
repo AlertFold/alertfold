@@ -1701,6 +1701,70 @@ mod tests {
         }
     }
 
+    /// When something makes a sound, in seconds, with the pause between messages that a
+    /// destination really has.
+    async fn paced(can_edit: bool, rules: &str, script: &[(i64, Event)]) -> Vec<i64> {
+        let story = Story::new(can_edit, rules);
+        let mut heard = Vec::new();
+        for second in 0..=200 {
+            story.wait_until(second);
+            for (_, event) in script.iter().filter(|(at, _)| *at == second) {
+                let routed = Routed {
+                    hosts: Default::default(),
+                    event: event.clone(),
+                    destinations: vec!["ops".into()],
+                };
+                let store = &story.worker.store;
+                store
+                    .ingest("test", vec![routed], story.now())
+                    .await
+                    .unwrap();
+            }
+            heard.extend(std::iter::repeat_n(second, sounds(&story.work().await)));
+        }
+        heard
+    }
+
+    #[tokio::test]
+    async fn what_is_critical_does_not_wait_for_the_next_change() {
+        use Severity::{Critical, Warning};
+        let quiet = "preset = \"quiet\"\nnatures.task.update_seconds = 300";
+        let joins = [(0, other("a", Warning)), (90, other("b", Critical))];
+        assert_eq!(paced(false, quiet, &joins).await, [60, 90]);
+        let worse = [(0, other("a", Warning)), (90, other("a", Critical))];
+        assert_eq!(paced(false, quiet, &worse).await, [60, 90]);
+        let usual = "natures.task.update_seconds = 60";
+        let soon = [(0, other("a", Warning)), (5, other("b", Critical))];
+        assert_eq!(paced(false, usual, &soon).await, [0, 5]);
+        assert_eq!(
+            paced(true, "natures.task.update_seconds = 30", &soon).await,
+            [0, 5]
+        );
+        // Only what is critical.
+        let warnings = [(0, other("a", Warning)), (5, other("b", Warning))];
+        assert_eq!(paced(false, usual, &warnings).await, [0, 60]);
+        let never = "natures.task.update_seconds = 60\ntell_from = \"never\"";
+        assert_eq!(paced(false, never, &soon).await, [0, 60]);
+    }
+
+    #[tokio::test]
+    async fn many_critical_ones_are_told_once_a_minute() {
+        let keys = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let many = keys.iter().enumerate();
+        let many = many.map(|(n, key)| (n as i64 * 12, other(key, Severity::Critical)));
+        let many: Vec<_> = many.collect();
+        let quiet = "preset = \"quiet\"\nnatures.task.update_seconds = 300";
+        assert_eq!(paced(false, quiet, &many).await, [0, 72, 144]);
+        // Nor each time that the same one comes back.
+        let back = (0..10).flat_map(|n| {
+            let opens = (n * 12, other("a", Severity::Critical));
+            [opens, (n * 12 + 6, Event::resolved("a"))]
+        });
+        let back: Vec<_> = back.collect();
+        let loud = "preset = \"loud\"\nnatures.task.update_seconds = 60";
+        assert_eq!(paced(false, loud, &back).await, [0, 60, 120]);
+    }
+
     #[tokio::test]
     async fn a_quiet_email_does_not_hold_what_is_critical() {
         let with_others = [
