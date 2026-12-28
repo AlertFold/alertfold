@@ -3,12 +3,12 @@
     {
       "about": [
         {
-          "kind": "advisory",
-          "value": "CVE-2022-25883"
-        },
-        {
           "kind": "repository",
           "value": "acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-25883"
         }
       ],
       "acknowledged_by": null,
@@ -36,12 +36,12 @@
     {
       "about": [
         {
-          "kind": "advisory",
-          "value": "CVE-2022-25883"
-        },
-        {
           "kind": "repository",
           "value": "acme/shop"
+        },
+        {
+          "kind": "advisory",
+          "value": "CVE-2022-25883"
         }
       ],
       "acknowledged_by": null,

@@ -37,12 +37,12 @@
     {
       "about": [
         {
-          "kind": "address",
-          "value": "198.51.100.40"
-        },
-        {
           "kind": "site",
           "value": "shop.example.com"
+        },
+        {
+          "kind": "address",
+          "value": "198.51.100.40"
         }
       ],
       "acknowledged_by": null,

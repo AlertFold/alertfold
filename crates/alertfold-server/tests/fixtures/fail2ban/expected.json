@@ -3,12 +3,12 @@
     {
       "about": [
         {
-          "kind": "address",
-          "value": "198.51.100.77"
-        },
-        {
           "kind": "server",
           "value": "edge-1"
+        },
+        {
+          "kind": "address",
+          "value": "198.51.100.77"
         }
       ],
       "acknowledged_by": null,

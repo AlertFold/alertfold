@@ -25,12 +25,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/shop"
-        },
-        {
           "kind": "server",
           "value": "app-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
         }
       ],
       "acknowledged_by": null,
@@ -51,12 +51,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/api"
-        },
-        {
           "kind": "server",
           "value": "app-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
         }
       ],
       "acknowledged_by": null,
@@ -77,12 +77,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/mailer"
-        },
-        {
           "kind": "server",
           "value": "app-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
         }
       ],
       "acknowledged_by": null,
@@ -105,12 +105,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/api"
-        },
-        {
           "kind": "server",
           "value": "app-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
         }
       ],
       "acknowledged_by": null,
@@ -131,12 +131,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/mailer"
-        },
-        {
           "kind": "server",
           "value": "app-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
         }
       ],
       "acknowledged_by": null,
@@ -159,12 +159,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/proxy"
-        },
-        {
           "kind": "server",
           "value": "edge-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/proxy"
         }
       ],
       "acknowledged_by": null,
@@ -185,12 +185,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/metrics"
-        },
-        {
           "kind": "server",
           "value": "edge-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/metrics"
         }
       ],
       "acknowledged_by": null,
@@ -213,12 +213,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/metrics"
-        },
-        {
           "kind": "server",
           "value": "edge-1"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/metrics"
         }
       ],
       "acknowledged_by": null,
@@ -241,12 +241,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/shop"
-        },
-        {
           "kind": "server",
           "value": "app-2"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/shop"
         }
       ],
       "acknowledged_by": null,
@@ -267,12 +267,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/api"
-        },
-        {
           "kind": "server",
           "value": "app-2"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
         }
       ],
       "acknowledged_by": null,
@@ -293,12 +293,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/mailer"
-        },
-        {
           "kind": "server",
           "value": "app-2"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
         }
       ],
       "acknowledged_by": null,
@@ -321,12 +321,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/api"
-        },
-        {
           "kind": "server",
           "value": "app-2"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/api"
         }
       ],
       "acknowledged_by": null,
@@ -347,12 +347,12 @@
     {
       "about": [
         {
-          "kind": "image",
-          "value": "registry.example.com/acme/mailer"
-        },
-        {
           "kind": "server",
           "value": "app-2"
+        },
+        {
+          "kind": "image",
+          "value": "registry.example.com/acme/mailer"
         }
       ],
       "acknowledged_by": null,
