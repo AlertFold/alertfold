@@ -1320,6 +1320,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_silence_while_the_message_is_on_its_way_is_not_forgotten() {
+        use crate::store::{Action, Next};
+        for what in ["", "gets worse", "silence ends"] {
+            let story = Story::new(true, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.at(30, a(Severity::Info)).await;
+            story.act(Action::Acknowledge).await;
+            let worker = &story.worker;
+            let store = &worker.store;
+            let next = store.next_pending("ops", Arc::clone(&worker.grouping), story.now());
+            let Some(Next::Group(group)) = next.await.unwrap() else {
+                panic!("it has nothing to tell");
+            };
+            story.act(Action::Silence(Some(3_600))).await;
+            match what {
+                "gets worse" => story.arrive(30, a(Severity::Critical)).await,
+                "silence ends" => story.act(Action::Unsilence).await,
+                _ => {}
+            }
+            let settled = settle(group.clone(), &worker.rules(&group), true);
+            let refs = group.refs.clone();
+            let delivered = store.group_delivered("ops", settled, refs, story.now());
+            delivered.await.unwrap();
+            let log = story.at(31, a(Severity::Critical)).await;
+            assert_eq!(sounds(&log), 1, "{what} {log:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn among_others_that_are_open_only_the_third_time_makes_a_sound() {
         let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
         let both = vec![other("b", Severity::Warning), other("a", Severity::Warning)];

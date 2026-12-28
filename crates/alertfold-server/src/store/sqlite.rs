@@ -228,7 +228,8 @@ impl Store for Sqlite {
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
-                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as, d.shared_id
+                            d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision OR d.late_at <= ?2)
@@ -1178,6 +1179,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         refs: json(row, "refs")?,
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
+        silences: row.get("silences")?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -1190,7 +1192,8 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
-                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as
+                    d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2, 0) AS due, d.continued, d.back_as,
+                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
@@ -1231,7 +1234,8 @@ fn told(
          ON CONFLICT DO UPDATE SET
              revision = excluded.revision, status = excluded.status,
              severity = excluded.severity, refs = excluded.refs,
-             heard = excluded.heard, knows = excluded.knows,
+             heard = excluded.heard, knows = excluded.knows AND ?11 = (
+                 SELECT count(*) FROM changes WHERE incident_id = ?1 AND kind = 'silenced'),
              tell_at = excluded.tell_at, next_attempt_at = 0,
              attempts = 0, last_error = NULL",
         params![
@@ -1245,6 +1249,7 @@ fn told(
             pending.heard.map(Severity::as_str),
             pending.knows,
             pending.tell_at.map(Timestamp::as_millisecond),
+            pending.silences,
         ],
     )?;
     Ok(())
