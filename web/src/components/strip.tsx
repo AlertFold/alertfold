@@ -1,7 +1,8 @@
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import type { ReactNode } from 'react'
-import { SEVERITIES } from '@/lib/filter'
+import { severityLabel } from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody, oneLine, shortDigests, silencedText, state } from '@/lib/text'
 import { exact } from '@/lib/time'
 import type { Incident } from '@/lib/types'
@@ -19,20 +20,24 @@ function Paper(props: { incident: Incident; className?: string; children: ReactN
 }
 
 function About({ incident }: { incident: Incident }) {
+  const { locale, t } = useI18n()
   return (
     <>
-      <span>{SEVERITIES[incident.severity]}</span>
+      <span>{severityLabel(incident.severity, t)}</span>
       {incident.service && !incident.title.includes(incident.service) && (
         <span className="font-semibold wrap-anywhere">{shortDigests(incident.service)}</span>
       )}
-      {incident.acknowledged_by && <span className="font-semibold">{incident.acknowledged_by} is on it</span>}
-      {incident.silenced && <span>{silencedText(incident.silenced)}</span>}
+      {incident.acknowledged_by && (
+        <span className="font-semibold">{t('state-acknowledged-by', { who: incident.acknowledged_by })}</span>
+      )}
+      {incident.silenced && <span>{silencedText(incident.silenced, t, locale)}</span>}
     </>
   )
 }
 
 /** An open alert, with what can be done about it. The big ones are read from across the room. */
 export function Strip({ incident, big }: { incident: Incident; big?: boolean }) {
+  const { locale, t } = useI18n()
   return (
     <Paper
       incident={incident}
@@ -66,10 +71,10 @@ export function Strip({ incident, big }: { incident: Incident; big?: boolean }) 
       </div>
       <time
         dateTime={incident.first_seen}
-        title={`Since ${exact(incident.first_seen)}`}
+        title={t('time-since', { at: exact(incident.first_seen, locale) })}
         className={cn('tabular-nums', big && 'text-lg font-semibold')}
       >
-        {state(incident)}
+        {state(incident, undefined, t, locale)}
       </time>
       <Actions incident={incident} small={!big} />
     </Paper>
@@ -78,13 +83,14 @@ export function Strip({ incident, big }: { incident: Incident; big?: boolean }) 
 
 /** The same, on top of its own page. */
 export function StripTitle({ incident }: { incident: Incident }) {
+  const { locale, t } = useI18n()
   return (
     <Paper incident={incident} className="px-5 py-6 sm:px-7 sm:pr-12">
       <h2 className="unfolds-big text-[clamp(1.5rem,1.1rem+1.5vw,2.25rem)] wrap-anywhere">
         {incident.title}
       </h2>
       <p className="mt-3 mb-5 flex flex-wrap gap-x-5 gap-y-1 last:mb-0">
-        <span className="font-semibold">{state(incident)}</span>
+        <span className="font-semibold">{state(incident, undefined, t, locale)}</span>
         <About incident={incident} />
       </p>
       <Actions incident={incident} />

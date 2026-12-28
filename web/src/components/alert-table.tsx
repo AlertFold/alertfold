@@ -9,8 +9,10 @@ import {
 } from '@tanstack/react-table'
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { useRef, useState } from 'react'
-import { type Filter, NATURES, RANK, SEVERITIES } from '@/lib/filter'
+import { useMemo, useRef, useState } from 'react'
+import { type Filter, natureLabel, RANK, severityLabel } from '@/lib/filter'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { useSteps } from '@/lib/steps'
 import { oneLine, shortDigests, silencedText } from '@/lib/text'
 import { ago, exact } from '@/lib/time'
@@ -28,31 +30,39 @@ const helper = createColumnHelper<typeof features, Incident>()
 const when = (incident: Incident) =>
   incident.status === 'open' ? incident.first_seen : (incident.resolved_at ?? incident.last_seen)
 
-const columns = helper.columns([
-  // By how bad it is, and not by its name.
-  helper.accessor((incident) => RANK[incident.severity], {
-    id: 'alert',
-    header: 'Alert',
-    sortDescFirst: true,
-  }),
-  helper.accessor((incident) => NATURES[incident.nature], {
-    id: 'nature',
-    header: 'Category',
-    sortFn: 'text',
-  }),
-  helper.accessor('source', { header: 'Source', sortFn: 'text' }),
-  helper.accessor('count', { header: 'Reports', sortDescFirst: true }),
-  helper.accessor((incident) => Date.parse(when(incident)), {
-    id: 'when',
-    header: 'When',
-    sortDescFirst: true,
-    cell: ({ row }) => (
-      <time dateTime={when(row.original)} title={exact(when(row.original))}>
-        {ago(when(row.original))}
-      </time>
-    ),
-  }),
-])
+function buildColumns(t: Translate, locale: Locale) {
+  const collator = new Intl.Collator(locale)
+  return helper.columns([
+    // By how bad it is, and not by its name.
+    helper.accessor((incident) => RANK[incident.severity], {
+      id: 'alert',
+      header: t('alert-col-alert'),
+      sortDescFirst: true,
+    }),
+    helper.accessor('nature', {
+      id: 'nature',
+      header: t('alert-col-category'),
+      sortFn: (a, b) => collator.compare(natureLabel(a.original.nature, t), natureLabel(b.original.nature, t)),
+      cell: ({ row }) => natureLabel(row.original.nature, t),
+    }),
+    helper.accessor('source', { header: t('alert-col-source'), sortFn: 'text' }),
+    helper.accessor('count', {
+      header: t('alert-col-reports'),
+      sortDescFirst: true,
+      cell: ({ row }) => formatNumber(locale, row.original.count),
+    }),
+    helper.accessor((incident) => Date.parse(when(incident)), {
+      id: 'when',
+      header: t('alert-col-when'),
+      sortDescFirst: true,
+      cell: ({ row }) => (
+        <time dateTime={when(row.original)} title={exact(when(row.original), locale)}>
+          {ago(when(row.original), undefined, t)}
+        </time>
+      ),
+    }),
+  ])
+}
 
 const STYLES: Record<string, string> = {
   alert: 'whitespace-normal pl-0',
@@ -65,70 +75,92 @@ const STYLES: Record<string, string> = {
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
 export function AlertTable(props: { incidents: Incident[]; label: string; filter: Filter }) {
-  const { incidents, label, filter } = props
+  const { locale } = useI18n()
   const box = useRef<HTMLDivElement>(null)
   useSteps(box)
   const [sorting, setSorting] = useState<SortingState>([])
+  return (
+    <div ref={box} className="@container">
+      {/* Re-mount table state on locale change so sorted row model and cached cells refresh. */}
+      <AlertTableInner
+        key={locale}
+        {...props}
+        sorting={sorting}
+        onSortingChange={setSorting}
+      />
+    </div>
+  )
+}
+
+function AlertTableInner(props: {
+  incidents: Incident[]
+  label: string
+  filter: Filter
+  sorting: SortingState
+  onSortingChange: React.Dispatch<React.SetStateAction<SortingState>>
+}) {
+  const { incidents, label, filter, sorting, onSortingChange } = props
+  const { locale, t } = useI18n()
+  const columns = useMemo(() => buildColumns(t, locale), [t, locale])
   const table = useTable({
     features,
     columns,
     data: incidents,
     getRowId: (incident) => String(incident.id),
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange,
   })
   return (
-    <div ref={box} className="@container">
-      <Table aria-label={label} className="table-fixed">
-        <TableHeader>
-          {table.getHeaderGroups().map((group) => (
-            <TableRow key={group.id} className="hover:bg-transparent">
-              {group.headers.map((header) => {
-                const sorted = header.column.getIsSorted()
-                return (
-                  <TableHead
-                    key={header.id}
-                    aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
-                    className={cn('h-8 font-normal text-muted-foreground', STYLES[header.column.id])}
+    <Table aria-label={label} className="table-fixed">
+      <TableHeader>
+        {table.getHeaderGroups().map((group) => (
+          <TableRow key={group.id} className="hover:bg-transparent">
+            {group.headers.map((header) => {
+              const sorted = header.column.getIsSorted()
+              return (
+                <TableHead
+                  key={header.id}
+                  aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className={cn('h-8 font-normal text-muted-foreground', STYLES[header.column.id])}
+                >
+                  <button
+                    type="button"
+                    className="relative cursor-pointer hover:text-foreground"
+                    onClick={header.column.getToggleSortingHandler()}
+                    title={header.column.id === 'alert' ? t('alert-sort-severity') : undefined}
                   >
-                    <button
-                      type="button"
-                      className="relative cursor-pointer hover:text-foreground"
-                      onClick={header.column.getToggleSortingHandler()}
-                      title={header.column.id === 'alert' ? 'Sort by severity' : undefined}
-                    >
-                      <table.FlexRender header={header} />
-                      <span aria-hidden className="absolute left-full">
-                        {sorted && (sorted === 'asc' ? '↑' : '↓')}
-                      </span>
-                    </button>
-                  </TableHead>
-                )
-              })}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody>
-          {table.getRowModel().rows.map((row) => (
-            <TableRow key={row.id} className="relative">
-              {row.getAllCells().map((cell) => (
-                <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
-                  {cell.column.id === 'alert' ? (
-                    <Title incident={row.original} filter={filter} />
-                  ) : (
-                    <table.FlexRender cell={cell} />
-                  )}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+                    <table.FlexRender header={header} />
+                    <span aria-hidden className="absolute left-full">
+                      {sorted && (sorted === 'asc' ? '↑' : '↓')}
+                    </span>
+                  </button>
+                </TableHead>
+              )
+            })}
+          </TableRow>
+        ))}
+      </TableHeader>
+      <TableBody>
+        {table.getRowModel().rows.map((row) => (
+          <TableRow key={row.id} className="relative">
+            {row.getAllCells().map((cell) => (
+              <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
+                {cell.column.id === 'alert' ? (
+                  <Title incident={row.original} filter={filter} />
+                ) : (
+                  <table.FlexRender cell={cell} />
+                )}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   )
 }
 
 function Title({ incident, filter }: { incident: Incident; filter: Filter }) {
+  const { locale, t } = useI18n()
   const { severity, service, title, status } = incident
   return (
     <div className="flex gap-2.5">
@@ -145,7 +177,7 @@ function Title({ incident, filter }: { incident: Incident; filter: Filter }) {
         >
           {shortDigests(title)}
         </Link>
-        <span className="sr-only">, {SEVERITIES[severity]}</span>
+        <span className="sr-only">, {severityLabel(severity, t)}</span>
         <p className="flex gap-x-3 text-muted-foreground empty:hidden">
           {service && !title.includes(service) && (
             <span className="max-w-1/2 shrink-0 truncate font-medium">{shortDigests(service)}</span>
@@ -156,9 +188,9 @@ function Title({ incident, filter }: { incident: Incident; filter: Filter }) {
         </p>
         <p className="flex flex-wrap gap-x-4 text-muted-foreground empty:hidden">
           {incident.acknowledged_by && (
-            <span className="text-foreground">{incident.acknowledged_by} is on it</span>
+            <span className="text-foreground">{t('state-acknowledged-by', { who: incident.acknowledged_by })}</span>
           )}
-          {incident.silenced && <span>{silencedText(incident.silenced)}</span>}
+          {incident.silenced && <span>{silencedText(incident.silenced, t, locale)}</span>}
         </p>
       </div>
     </div>

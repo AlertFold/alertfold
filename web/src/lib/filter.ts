@@ -1,3 +1,4 @@
+import type { Translate } from './i18n'
 import type { Nature, Severity, Status, Tally } from './types'
 
 export interface Filter {
@@ -22,15 +23,6 @@ export const NATURES: Record<Nature, string> = {
   update: 'Updates',
   task: 'Tasks',
 }
-/** One of them, and several. */
-export const NOUNS: Record<Nature, [string, string]> = {
-  outage: ['outage', 'outages'],
-  degradation: ['degradation', 'degradations'],
-  security: ['security alert', 'security alerts'],
-  vulnerability: ['vulnerability alert', 'vulnerability alerts'],
-  update: ['update', 'updates'],
-  task: ['task alert', 'task alerts'],
-}
 /** The worst first. */
 export const SEVERITIES: Record<Severity, string> = {
   critical: 'Critical',
@@ -38,6 +30,11 @@ export const SEVERITIES: Record<Severity, string> = {
   info: 'Info',
 }
 export const RANK: Record<Severity, number> = { critical: 3, warning: 2, info: 1 }
+
+export const statusLabel = (status: Status, t: Translate) => t(`status-${status}`)
+export const natureLabel = (nature: Nature, t: Translate) => t(`nature-${nature}`)
+export const naturePluralLabel = (nature: Nature, t: Translate) => t(`nature-${nature}-plural`)
+export const severityLabel = (severity: Severity, t: Translate) => t(`severity-${severity}`)
 
 export const keys = <K extends string>(titles: Record<K, string>) => Object.keys(titles) as K[]
 

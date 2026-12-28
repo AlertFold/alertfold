@@ -2,6 +2,8 @@ import { cn } from 'cn'
 import { Check, ChevronDown, ChevronUp, X } from 'lucide-react'
 import { Select } from 'radix-ui'
 import type { ReactNode } from 'react'
+import { formatNumber } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 
 // Source names only allow letters, digits, '-' and '_', so ':' cannot collide.
 const ALL = ':all:'
@@ -23,6 +25,7 @@ export function FilterSelect(props: {
   groupEmpty?: boolean
   onChange: (value: string | undefined) => void
 }) {
+  const { t } = useI18n()
   const { label, value, options, allCount, groupEmpty, onChange } = props
   const selected = value === undefined ? undefined : options.find((option) => option.value === value)
   const active = value !== undefined
@@ -90,8 +93,8 @@ export function FilterSelect(props: {
         <button
           type="button"
           onClick={() => onChange(undefined)}
-          aria-label={`Remove ${label} filter`}
-          title="Remove this filter"
+          aria-label={t('alerts-filter-remove', { label: selected?.label ?? value })}
+          title={t('alerts-filter-remove-title')}
           className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-r-sm border-l border-current/25 px-1.5 opacity-80 hover:opacity-100 focus-visible:z-10"
         >
           <X aria-hidden className="size-3.5" />
@@ -102,6 +105,7 @@ export function FilterSelect(props: {
 }
 
 function OptionRow({ value, label, count, icon }: FilterOption) {
+  const { locale } = useI18n()
   const zero = count === 0
   return (
     <Select.Item
@@ -128,7 +132,7 @@ function OptionRow({ value, label, count, icon }: FilterOption) {
               zero ? 'text-muted-foreground/50' : 'text-muted-foreground',
             )}
           >
-            {count.toLocaleString()}
+            {formatNumber(locale, count)}
           </span>
         </>
       )}

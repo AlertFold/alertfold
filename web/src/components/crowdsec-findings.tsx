@@ -3,18 +3,20 @@ import { Check, Copy } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Panel } from '@/components/area'
 import { Button } from '@/components/ui/button'
-import { many } from '@/lib/text'
+import { formatNumber } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import type { Finding } from '@/lib/types'
 
 const FEW = 3
 
 /** What the numbers mean, and what can be done. */
 export function Findings({ findings }: { findings: Finding[] }) {
+  const { t } = useI18n()
   const [all, setAll] = useState(false)
   if (findings.length === 0) return null
   return (
     <Panel
-      title="Worth a look"
+      title={t('findings-title')}
       more={
         findings.length > FEW && (
           <button
@@ -22,7 +24,7 @@ export function Findings({ findings }: { findings: Finding[] }) {
             className="cursor-pointer rounded underline underline-offset-4"
             onClick={() => setAll(!all)}
           >
-            {all ? 'Show fewer' : `Show all ${findings.length}`}
+            {all ? t('timeline-show-fewer') : t('crowdsec-show-all', { count: findings.length })}
           </button>
         )
       }
@@ -37,13 +39,19 @@ export function Findings({ findings }: { findings: Finding[] }) {
 }
 
 function Row({ finding }: { finding: Finding }) {
+  const { locale, t } = useI18n()
   switch (finding.kind) {
     case 'neighbors': {
       const { range, network, addresses, attacks } = finding
+      const attacksText = t('crowdsec-attack-count', { count: attacks })
       return (
         <Item
-          title={`${addresses} neighbors in ${range} attack together`}
-          what={`${many(attacks, 'attack')}${network ? ` from ${network.replace(/\.$/, '')}` : ''}. A block of the range would stop the rest too.`}
+          title={t('findings-neighbors-title', { addresses: formatNumber(locale, addresses), range })}
+          what={
+            network
+              ? t('findings-neighbors-what', { attacks: attacksText, network: network.replace(/\.$/, '') })
+              : t('findings-neighbors-what-plain', { attacks: attacksText })
+          }
         >
           <Attacks search={{ address: range }} />
           <CopyCommand command={`cscli decisions add --range ${range} --duration 24h`} />
@@ -52,10 +60,12 @@ function Row({ finding }: { finding: Finding }) {
     }
     case 'returned': {
       const { addresses } = finding
+      const shown = addresses.slice(0, 3).join(', ')
+      const rest = addresses.length > 3 ? ` ${t('common-more-count', { count: addresses.length - 3 })}` : ''
       return (
         <Item
-          title={`${many(addresses.length, 'address', 'addresses')} came back after the block ended`}
-          what={`${addresses.slice(0, 3).join(', ')}${addresses.length > 3 ? ` and ${addresses.length - 3} more` : ''}. A longer block would have kept them out.`}
+          title={t('findings-returned-title', { count: addresses.length })}
+          what={t('findings-returned-what', { count: addresses.length, addresses: shown + rest })}
         >
           {addresses.length === 1 && <Attacks search={{ address: addresses[0] }} />}
         </Item>
@@ -63,10 +73,11 @@ function Row({ finding }: { finding: Finding }) {
     }
     case 'only_simulated': {
       const { rule, addresses } = finding
+      const addressText = t('crowdsec-address-count', { count: addresses })
       return (
         <Item
-          title={`${rule} is only a simulation`}
-          what={`It caught ${many(addresses, 'address', 'addresses')} that nothing else blocked. If they are all attackers, it can start to block.`}
+          title={t('findings-only-simulated-title', { rule })}
+          what={t('findings-only-simulated-what', { count: addresses, addresses: addressText })}
         >
           <Attacks search={{ rule, outcome: 'simulated' }} />
         </Item>
@@ -88,16 +99,18 @@ function Item(props: { title: string; what: string; children: ReactNode }) {
 }
 
 function Attacks({ search }: { search: { address?: string; rule?: string; outcome?: 'simulated' } }) {
+  const { t } = useI18n()
   return (
     <Button asChild variant="outline" size="sm">
       <Link to="/crowdsec/attacks" search={(before) => ({ days: before.days, ...search })}>
-        See the attacks
+        {t('crowdsec-see-attacks')}
       </Link>
     </Button>
   )
 }
 
 function CopyCommand({ command }: { command: string }) {
+  const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   return (
     <Button
@@ -111,7 +124,7 @@ function CopyCommand({ command }: { command: string }) {
       }}
     >
       {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-      <span aria-live="polite">{copied ? 'Copied' : 'Copy the command to block it'}</span>
+      <span aria-live="polite">{copied ? t('findings-copied') : t('findings-copy-command')}</span>
     </Button>
   )
 }
