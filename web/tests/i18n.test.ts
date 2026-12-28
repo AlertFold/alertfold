@@ -12,6 +12,7 @@ import {
   matchLocale,
   readCookieLocale,
   resolveLocale,
+  saveLocale,
 } from '../src/lib/i18n'
 import { blockedNow, listed, natureCount, silencedText, state } from '../src/lib/text'
 import { ago, duration, HOUR, slots } from '../src/lib/time'
@@ -237,6 +238,46 @@ describe('resilience regressions', () => {
         Object.defineProperty(globalThis, 'document', previous)
       } else {
         Reflect.deleteProperty(globalThis, 'document')
+      }
+    }
+  })
+
+  test('blocked cookie writes do not throw or break localStorage persistence', () => {
+    const hadDocument = 'document' in globalThis
+    const hadStorage = 'localStorage' in globalThis
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const stored = new Map<string, string>()
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (key: string) => stored.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            stored.set(key, value)
+          },
+        },
+      })
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          set cookie(_value: string) {
+            throw new DOMException('blocked', 'SecurityError')
+          },
+        },
+      })
+      expect(() => saveLocale('es')).not.toThrow()
+      expect(stored.get('locale')).toBe('es')
+    } finally {
+      if (hadDocument && prevDocument) {
+        Object.defineProperty(globalThis, 'document', prevDocument)
+      } else {
+        Reflect.deleteProperty(globalThis, 'document')
+      }
+      if (hadStorage && prevStorage) {
+        Object.defineProperty(globalThis, 'localStorage', prevStorage)
+      } else {
+        Reflect.deleteProperty(globalThis, 'localStorage')
       }
     }
   })

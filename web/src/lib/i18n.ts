@@ -110,8 +110,12 @@ export function saveLocale(locale: Locale): void {
     // Storage may be blocked.
   }
   if (typeof document !== 'undefined') {
-    // Shared with server-rendered routes (e.g. legacy playground) via cookie.
-    document.cookie = `${LOCALE_COOKIE}=${encodeURIComponent(locale)}; Path=/; Max-Age=31536000; SameSite=Lax`
+    try {
+      // Shared with server-rendered routes (e.g. legacy playground) via cookie.
+      document.cookie = `${LOCALE_COOKIE}=${encodeURIComponent(locale)}; Path=/; Max-Age=31536000; SameSite=Lax`
+    } catch {
+      // Cookie writes may be blocked.
+    }
   }
 }
 

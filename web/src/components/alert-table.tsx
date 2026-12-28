@@ -31,6 +31,7 @@ const when = (incident: Incident) =>
   incident.status === 'open' ? incident.first_seen : (incident.resolved_at ?? incident.last_seen)
 
 function buildColumns(t: Translate, locale: Locale) {
+  const collator = new Intl.Collator(locale)
   return helper.columns([
     // By how bad it is, and not by its name.
     helper.accessor((incident) => RANK[incident.severity], {
@@ -38,10 +39,11 @@ function buildColumns(t: Translate, locale: Locale) {
       header: t('alert-col-alert'),
       sortDescFirst: true,
     }),
-    helper.accessor((incident) => natureLabel(incident.nature, t), {
+    helper.accessor('nature', {
       id: 'nature',
       header: t('alert-col-category'),
-      sortFn: 'text',
+      sortFn: (a, b) => collator.compare(natureLabel(a.original.nature, t), natureLabel(b.original.nature, t)),
+      cell: ({ row }) => natureLabel(row.original.nature, t),
     }),
     helper.accessor('source', { header: t('alert-col-source'), sortFn: 'text' }),
     helper.accessor('count', { header: t('alert-col-reports'), sortDescFirst: true }),
@@ -69,11 +71,32 @@ const STYLES: Record<string, string> = {
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
 export function AlertTable(props: { incidents: Incident[]; label: string; filter: Filter }) {
-  const { incidents, label, filter } = props
-  const { locale, t } = useI18n()
+  const { locale } = useI18n()
   const box = useRef<HTMLDivElement>(null)
   useSteps(box)
   const [sorting, setSorting] = useState<SortingState>([])
+  return (
+    <div ref={box} className="@container">
+      {/* Re-mount table state on locale change so sorted row model and cached cells refresh. */}
+      <AlertTableInner
+        key={locale}
+        {...props}
+        sorting={sorting}
+        onSortingChange={setSorting}
+      />
+    </div>
+  )
+}
+
+function AlertTableInner(props: {
+  incidents: Incident[]
+  label: string
+  filter: Filter
+  sorting: SortingState
+  onSortingChange: React.Dispatch<React.SetStateAction<SortingState>>
+}) {
+  const { incidents, label, filter, sorting, onSortingChange } = props
+  const { locale, t } = useI18n()
   const columns = useMemo(() => buildColumns(t, locale), [t, locale])
   const table = useTable({
     features,
@@ -81,56 +104,54 @@ export function AlertTable(props: { incidents: Incident[]; label: string; filter
     data: incidents,
     getRowId: (incident) => String(incident.id),
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange,
   })
   return (
-    <div ref={box} className="@container">
-      <Table aria-label={label} className="table-fixed">
-        <TableHeader>
-          {table.getHeaderGroups().map((group) => (
-            <TableRow key={group.id} className="hover:bg-transparent">
-              {group.headers.map((header) => {
-                const sorted = header.column.getIsSorted()
-                return (
-                  <TableHead
-                    key={header.id}
-                    aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
-                    className={cn('h-8 font-normal text-muted-foreground', STYLES[header.column.id])}
+    <Table aria-label={label} className="table-fixed">
+      <TableHeader>
+        {table.getHeaderGroups().map((group) => (
+          <TableRow key={group.id} className="hover:bg-transparent">
+            {group.headers.map((header) => {
+              const sorted = header.column.getIsSorted()
+              return (
+                <TableHead
+                  key={header.id}
+                  aria-sort={sorted ? (sorted === 'asc' ? 'ascending' : 'descending') : undefined}
+                  className={cn('h-8 font-normal text-muted-foreground', STYLES[header.column.id])}
+                >
+                  <button
+                    type="button"
+                    className="relative cursor-pointer hover:text-foreground"
+                    onClick={header.column.getToggleSortingHandler()}
+                    title={header.column.id === 'alert' ? t('alert-sort-severity') : undefined}
                   >
-                    <button
-                      type="button"
-                      className="relative cursor-pointer hover:text-foreground"
-                      onClick={header.column.getToggleSortingHandler()}
-                      title={header.column.id === 'alert' ? t('alert-sort-severity') : undefined}
-                    >
-                      <table.FlexRender header={header} />
-                      <span aria-hidden className="absolute left-full">
-                        {sorted && (sorted === 'asc' ? '↑' : '↓')}
-                      </span>
-                    </button>
-                  </TableHead>
-                )
-              })}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody>
-          {table.getRowModel().rows.map((row) => (
-            <TableRow key={row.id} className="relative">
-              {row.getAllCells().map((cell) => (
-                <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
-                  {cell.column.id === 'alert' ? (
-                    <Title incident={row.original} filter={filter} />
-                  ) : (
-                    <table.FlexRender cell={cell} />
-                  )}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+                    <table.FlexRender header={header} />
+                    <span aria-hidden className="absolute left-full">
+                      {sorted && (sorted === 'asc' ? '↑' : '↓')}
+                    </span>
+                  </button>
+                </TableHead>
+              )
+            })}
+          </TableRow>
+        ))}
+      </TableHeader>
+      <TableBody>
+        {table.getRowModel().rows.map((row) => (
+          <TableRow key={row.id} className="relative">
+            {row.getAllCells().map((cell) => (
+              <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
+                {cell.column.id === 'alert' ? (
+                  <Title incident={row.original} filter={filter} />
+                ) : (
+                  <table.FlexRender cell={cell} />
+                )}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   )
 }
 
