@@ -48,6 +48,8 @@ const MAX_ID: usize = 300;
 const TOLD: &str = "told_addresses";
 /// And when that was.
 const TOLD_AT: &str = "told_at";
+/// Since when there are so many, also before this one took the place of another.
+const BEGAN: &str = "began";
 const SOURCES: &str = "sources";
 const OF_DAY: &str = "day";
 /// How many a day had, blocked or not.
@@ -133,9 +135,14 @@ impl Audience {
 
 /// Takes it from those that may not hear of its sources any more, or do not want to.
 async fn withdraw(app: &App, one: &Incident) -> Result<(), StoreError> {
-    let Some(sources) = one.labels.get(SOURCES) else {
-        return Ok(());
-    };
+    app.store
+        .only_for(for_whom(app, one).into_iter().collect())
+        .await
+}
+
+/// Who may still hear of it.
+fn for_whom(app: &App, one: &Incident) -> Option<(i64, Vec<String>)> {
+    let sources = one.labels.get(SOURCES)?;
     let wants = |how| match how {
         Attacks::Each => false,
         Attacks::Daily => true,
@@ -153,17 +160,16 @@ async fn withdraw(app: &App, one: &Incident) -> Result<(), StoreError> {
         let sources: Vec<_> = sources.split('/').collect();
         app.may_hear(&sources, one.severity, one.nature, wants)
     };
-    app.store.only_for(one.id, names).await
+    Some((one.id, names))
 }
 
 /// Before anything is sent: the configuration may be another one since the last time.
 /// All that is kept, as it may have been waiting for as long.
 pub async fn withdraw_all(app: &App) -> Result<(), StoreError> {
     let sources = vec![SOURCE.to_owned()];
-    for one in app.store.current(sources, Timestamp::UNIX_EPOCH).await? {
-        withdraw(app, &one).await?;
-    }
-    Ok(())
+    let all = app.store.current(sources, Timestamp::UNIX_EPOCH).await?;
+    let each = all.iter().filter_map(|one| for_whom(app, one)).collect();
+    app.store.only_for(each).await
 }
 
 fn routed(event: Event, destinations: Vec<String>) -> Routed {
@@ -344,7 +350,7 @@ impl Watch {
         now: Timestamp,
     ) -> Result<(), StoreError> {
         // What goes on is not what is usual, unless it goes on for days.
-        let began = open.map_or(now, |surge| surge.first_seen.max(now - DAY));
+        let began = open.map_or(now, |surge| began_of(surge).max(now - DAY));
         let usual = usual(hits, first, began - WINDOW);
         let usual = (began - DAY >= first).then_some(usual);
         let least = match usual {
@@ -355,49 +361,50 @@ impl Watch {
         let ids = same.iter().map(|surge| surge.id).collect();
         let key = format!("surge/{}/{kind}", audience.id());
         let Some(surge) = open else {
-            if there_are >= least {
-                info!(kind, addresses = there_are, ?usual, "many more attacks");
-                let since = now - WINDOW;
-                // Of what somebody here heard before, if it was not for others.
-                let mut last = None;
-                for surge in same {
-                    if app.store.was_told(surge.id, audience.names()).await? {
-                        last = last.max(told_of(surge));
-                    }
+            // Of what somebody here heard before, if it was not for others.
+            let (mut last, mut began, mut peak) = (None, now, there_are);
+            for surge in same {
+                if app.store.was_told(surge.id, audience.names()).await? {
+                    last = last.max(told_of(surge));
+                    began = began.min(began_of(surge));
+                    peak = peak.max(peak_of(surge));
                 }
-                let again = last.is_some_and(|(told, at)| has_doubled(there_are, told, at, now));
-                // For the others it is the first time, so all of them wait from now.
-                let told = last.filter(|_| !again).map_or(there_are, |(told, _)| told);
-                let details = surge_of(kind, hits, since, there_are, (told, now), usual);
-                let event = Event::Firing(audience.says(Details { key, ..details }));
-                let event = routed(event, audience.names());
-                let store = &app.store;
-                store.ingest_instead(SOURCE, event, ids, again, now).await?;
-                app.ring();
             }
+            // That one goes on until it is calm, even if this many are usual here.
+            if there_are < least && last.is_none() {
+                return Ok(());
+            }
+            info!(kind, addresses = there_are, ?usual, "many more attacks");
+            let again = last.is_some_and(|(told, at)| has_doubled(there_are, told, at, now));
+            // For the others it is the first time, so all of them wait from now.
+            let told = last.filter(|_| !again).map_or(there_are, |(told, _)| told);
+            let details = surge_of(kind, hits, began, peak, (told, now), usual);
+            let event = Event::Firing(audience.says(Details { key, ..details }));
+            let event = routed(event, audience.names());
+            let store = &app.store;
+            store.ingest_instead(SOURCE, event, ids, again, now).await?;
+            app.ring();
             return Ok(());
         };
-        if now - surge.first_seen >= CALM && most(hits, now - CALM, now) < least {
+        if now - began_of(surge) >= CALM && most(hits, now - CALM, now) < least {
             withdraw(app, surge).await?;
             let end = vec![routed(Event::Resolved { key }, Vec::new())];
             app.store.ingest(SOURCE, end, now).await?;
             app.ring();
             return Ok(());
         }
-        let label = |name: &str| surge.labels.get(name)?.parse::<usize>().ok();
         let (told, told_at) = told_of(surge).unwrap_or((there_are, surge.first_seen));
-        let peak = label("addresses").unwrap_or(0).max(there_are);
+        let peak = peak_of(surge).max(there_are);
         let doubled = has_doubled(there_are, told, told_at, now);
         if self.looked && !doubled && now - surge.last_seen < CHANGES {
             return Ok(());
         }
-        let since = surge.first_seen - WINDOW;
         let told = if doubled {
             (there_are, now)
         } else {
             (told, told_at)
         };
-        let details = surge_of(kind, hits, since, peak, told, usual);
+        let details = surge_of(kind, hits, began_of(surge), peak, told, usual);
         let details = audience.says(Details { key, ..details });
         let same_text = (&details.title, &details.summary) == (&surge.title, &surge.summary);
         if self.looked && !doubled && same_text {
@@ -405,7 +412,7 @@ impl Watch {
         }
         withdraw(app, surge).await?;
         let event = routed(Event::Firing(details), audience.names());
-        if doubled {
+        if doubled && surge.acknowledged_by.is_none() && surge.silenced.is_none() {
             info!(kind, addresses = there_are, "twice as many attacks");
         }
         let store = &app.store;
@@ -467,6 +474,8 @@ impl Watch {
                 // Some may have been cleaned up since. One that was not blocked after all
                 // is still there.
                 let kept = before.filter(|_| day < today && had.is_some_and(|had| had > all.len()));
+                // If none was blocked after all, there is nothing to keep.
+                let kept = kept.filter(|one| !one.summary.is_empty());
                 let hits = all.iter().copied();
                 let hits: Vec<_> = hits.filter(|hit| hit.outcome != Outcome::Allowed).collect();
                 let nothing = hits.is_empty() && kept.is_none();
@@ -605,6 +614,16 @@ fn top<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
     (!some.is_empty()).then(|| some.join(", "))
 }
 
+fn began_of(surge: &Incident) -> Timestamp {
+    let began = surge.labels.get(BEGAN).and_then(|at| at.parse().ok());
+    began.unwrap_or(surge.first_seen)
+}
+
+fn peak_of(surge: &Incident) -> usize {
+    let peak = surge.labels.get("addresses");
+    peak.and_then(|peak| peak.parse().ok()).unwrap_or(0)
+}
+
 /// Whether there are twice as many since it was told. Not at once: while it grows it
 /// would double again and again.
 fn has_doubled(there_are: usize, told: usize, at: Timestamp, now: Timestamp) -> bool {
@@ -620,12 +639,16 @@ fn told_of(surge: &Incident) -> Option<(usize, Timestamp)> {
 fn surge_of(
     kind: &str,
     hits: &[&Hit],
-    since: Timestamp,
+    began: Timestamp,
     peak: usize,
     told: (usize, Timestamp),
     usual: Option<f64>,
 ) -> Details {
-    let hits: Vec<_> = hits.iter().copied().filter(|hit| hit.at > since).collect();
+    let hits: Vec<_> = hits
+        .iter()
+        .copied()
+        .filter(|hit| hit.at > began - WINDOW)
+        .collect();
     let open = hits.iter().filter(|hit| hit.outcome == Outcome::Allowed);
     let open = match open.count() {
         0 => String::new(),
@@ -665,6 +688,7 @@ fn surge_of(
     .label("addresses", peak.to_string())
     .label(TOLD, told.0.to_string())
     .label(TOLD_AT, told.1.to_string())
+    .label(BEGAN, began.to_string())
 }
 
 fn day_of(sources: &str, day: Date, hits: &[&Hit]) -> Details {
@@ -1171,6 +1195,76 @@ mod tests {
         assert_eq!(story.look(16).await, [[SURGE], [SURGE]]);
         for minute in [17, 25, 32] {
             assert_eq!(story.look(minute).await, [[""; 0]; 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_hears_of_a_day_without_any_after_a_cleanup() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(1, "192.0.2.1", "ssh-bf", true).await;
+        story.look(1).await;
+        story.attacks = 0;
+        story.attack(3, "192.0.2.1", "ssh-bf", false).await;
+        // What it says of the day is newer than the attack, so only the attack goes.
+        story.look(6).await;
+        assert_eq!(story.app.store.prune(at(4)).await.unwrap(), 1);
+        story.watch = Watch::default();
+        assert_eq!(story.look(1_441).await, [[""; 0]; 2]);
+    }
+
+    /// The chat hears of a surge of fail2ban, and then also of CrowdSec, where as many are
+    /// usual.
+    async fn goes_on_with_more(done: Option<crate::store::Action>) -> Story {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::with(["allowed_destinations = []", ""], &quiet).await;
+        for minute in (-3_000..0_i64).step_by(3) {
+            for n in 0..3 {
+                let address = format!("198.18.{}.{n}", minute.rem_euclid(200));
+                story.attack(minute, &address, "ssh-bf", true).await;
+            }
+        }
+        for n in 0..25 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        assert_eq!(story.look(0).await, [[SURGE], [SURGE]]);
+        if let Some(action) = done {
+            let id = story.surge().await.unwrap().id;
+            let target = crate::store::Target::Incident(id);
+            let done = story.app.store.act(None, target, action, "Mira", at(1));
+            assert!(done.await.unwrap());
+        }
+        let (store, attacks) = (Arc::clone(&story.app.store), story.attacks);
+        story = Story::on(store, ["", ""], &quiet).await;
+        story.attacks = attacks;
+        story
+    }
+
+    #[tokio::test]
+    async fn a_surge_goes_on_until_it_is_calm_whatever_else_is_heard() {
+        let mut story = goes_on_with_more(None).await;
+        let old = story.surge().await.unwrap();
+        for minute in [2, 30, 59] {
+            assert_eq!(story.look(minute).await, [[""; 0]; 2], "{minute}");
+            let surge = story.surge().await.unwrap();
+            assert_ne!(surge.id, old.id);
+            assert_eq!(surge.labels[BEGAN], old.labels[BEGAN]);
+        }
+        story.look(80).await;
+        assert!(story.surge().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn who_is_on_a_surge_is_on_the_one_that_takes_its_place() {
+        use crate::store::Action;
+        for action in [Action::Acknowledge, Action::Silence(None)] {
+            let mut story = goes_on_with_more(Some(action)).await;
+            for n in 0..60 {
+                story.ban(16, &format!("203.0.113.{n}")).await;
+            }
+            assert_eq!(story.look(16).await, [[""; 0]; 2]);
+            assert_eq!(story.look(17).await, [[""; 0]; 2]);
+            let surge = story.surge().await.unwrap();
+            assert!(surge.acknowledged_by.is_some() || surge.silenced.is_some());
         }
     }
 

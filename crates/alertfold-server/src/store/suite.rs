@@ -50,6 +50,8 @@ macro_rules! store_suite {
             what_is_told_again_on_its_way_is_a_new_message,
             who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way,
             what_takes_the_place_of_another_has_its_message,
+            what_takes_the_place_of_one_on_its_way_has_its_message,
+            a_destination_that_comes_back_starts_again,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -827,7 +829,7 @@ pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<
     send(&store, event("one"), 0).await;
     let first = pending(&store, 0).await.unwrap();
     store
-        .only_for(first.incident.id, vec!["other".into()])
+        .only_for(vec![(first.incident.id, vec!["other".into()])])
         .await
         .unwrap();
     store
@@ -847,6 +849,54 @@ pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<
     assert_eq!((again.told, again.incident.title.as_str()), (None, "three"));
     send(&store, event("four"), 3).await;
     assert!(told(&store, 3).await.unwrap().told.is_some());
+}
+
+pub async fn what_takes_the_place_of_one_on_its_way_has_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    for again in [false, true] {
+        let store = new().await;
+        send(&store, Event::Firing(details("old", Severity::Warning)), 0).await;
+        // Its first message is on its way.
+        let first = pending(&store, 0).await.unwrap();
+        let event = Routed {
+            event: Event::Firing(details("new", Severity::Warning)),
+            hosts: Default::default(),
+            destinations: vec!["ops".into()],
+        };
+        let of = vec![first.incident.id];
+        store
+            .ingest_instead("test", event, of, again, at(1))
+            .await
+            .unwrap();
+        store
+            .delivered("ops", &first, vec!["m1".into()])
+            .await
+            .unwrap();
+        let next = pending(&store, 1).await.unwrap();
+        assert_eq!(next.refs, ["m1"]);
+        // It is another message only if it had to be told again.
+        assert_eq!(next.told.is_none(), again);
+    }
+}
+
+pub async fn a_destination_that_comes_back_starts_again<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    for source in ["alertfold/attacks/ops", "alertfold/attacks/old", "test"] {
+        store.ingest(source, vec![], at(0)).await.unwrap();
+    }
+    store.retain_destinations(vec!["ops".into()]).await.unwrap();
+    for (source, known) in [
+        ("alertfold/attacks/ops", true),
+        ("alertfold/attacks/old", false),
+        ("test", true),
+    ] {
+        assert_eq!(
+            store.last_event(source).await.unwrap().is_some(),
+            known,
+            "{source}"
+        );
+    }
 }
 
 pub async fn what_takes_the_place_of_another_has_its_message<S: Store>(new: impl AsyncFn() -> S) {

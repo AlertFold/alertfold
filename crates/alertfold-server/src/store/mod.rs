@@ -233,9 +233,9 @@ pub trait Store: Send + Sync {
     /// Whether some of these destinations have been told of an incident.
     async fn was_told(&self, id: i64, destinations: Vec<String>) -> Result<bool>;
 
-    /// Only these destinations hear any more of an incident. The others keep the messages
+    /// Only these destinations hear any more of each incident. The others keep the messages
     /// that they have, as they are.
-    async fn only_for(&self, id: i64, destinations: Vec<String>) -> Result<()>;
+    async fn only_for(&self, each: Vec<(i64, Vec<String>)>) -> Result<()>;
 
     /// The next thing to tell a destination, the most severe first.
     async fn next_pending(

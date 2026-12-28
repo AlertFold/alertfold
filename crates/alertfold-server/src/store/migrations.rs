@@ -117,6 +117,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE withdrawn (
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
          destination TEXT NOT NULL,
+         -- The one that has its message now, if there is one.
+         taken_by INTEGER REFERENCES incidents (id) ON DELETE SET NULL,
          PRIMARY KEY (incident_id, destination)
      ) STRICT;",
 ];
