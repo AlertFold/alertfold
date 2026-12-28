@@ -178,7 +178,7 @@ fn message(incident: &Incident) -> Message {
 
 fn group_message(group: &Group) -> Message {
     let mut lines = Vec::new();
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let mut line = format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE));
         if let Some(service) = &incident.service {
             line += &format!(" · {}", cut(service, MAX_LINE));

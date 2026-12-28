@@ -257,9 +257,8 @@ impl GroupTemplate {
     /// Names as many alerts as fit, up to those it is told to.
     pub fn render(&self, group: &Group) -> Result<String, String> {
         let short: Vec<Incident> = group
-            .incidents
-            .iter()
-            .take(group.list)
+            .listed()
+            .into_iter()
             .map(|incident| Incident {
                 summary: shorten(incident.summary.trim(), MAX_SHORT_SUMMARY),
                 ..incident.clone()

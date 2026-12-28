@@ -241,7 +241,7 @@ fn message(incident: &Incident) -> Message {
 fn group_message(group: &Group) -> Message {
     let mut text = String::new();
     let mut named = 0;
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let mut line = format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE));
         if let Some(service) = &incident.service {
             line += &format!(" · {}", cut(service, MAX_LINE));

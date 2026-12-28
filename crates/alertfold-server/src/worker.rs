@@ -179,7 +179,13 @@ impl Worker {
     fn shown(&self, pending: &Pending, rules: Option<&Rules>) -> Incident {
         let mut incident = pending.incident.clone();
         let lasts = rules.is_some_and(|rules| lasts(pending, rules));
-        incident.reminder = lasts.then(|| (self.clock)());
+        incident.reminder = lasts.then(|| {
+            // If it is tried again soon it says the same, so that an email that did arrive
+            // is not sent twice.
+            let now = (self.clock)();
+            let soon = |at: &Timestamp| now.duration_since(*at) < CALM;
+            pending.tell_at.filter(soon).unwrap_or(now)
+        });
         incident
     }
 
@@ -203,7 +209,7 @@ impl Worker {
     async fn deliver_group(&self, pending: &PendingGroup) -> Result<Vec<String>, ChannelError> {
         let rules = self.rules(pending);
         let news = news(pending, &rules);
-        let mut group = Group {
+        let group = Group {
             id: pending.id,
             nature: pending.nature,
             incidents: pending
@@ -215,8 +221,6 @@ impl Worker {
             list: rules.list as usize,
             page: self.page.clone(),
         };
-        // The message may not name them all, and a reminder has to say what it is about.
-        group.incidents.sort_by_key(|one| one.reminder.is_none());
         let alone = match group.incidents.as_slice() {
             [one] => Some(self.linked(one)),
             _ => None,
@@ -583,8 +587,8 @@ mod tests {
         busy: Arc<Mutex<Vec<Duration>>>,
         /// The incidents it sent on their own.
         shown: Arc<Mutex<Vec<Incident>>>,
-        /// The first that the last group it sent names.
-        first: Arc<Mutex<Option<Incident>>>,
+        /// The last group it sent.
+        group: Arc<Mutex<Option<Group>>>,
     }
 
     impl Fake {
@@ -621,7 +625,7 @@ mod tests {
 
         async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
             self.act(format!("send {}, news {}", group.state(), group.news))?;
-            *self.first.lock().unwrap() = group.incidents.first().cloned();
+            *self.group.lock().unwrap() = Some(group.clone());
             Ok(format!("m{}", self.log.lock().unwrap().len()))
         }
 
@@ -2722,14 +2726,38 @@ mod tests {
     #[tokio::test]
     async fn a_reminder_names_first_what_it_is_about() {
         use crate::store::Action;
-        let story = Story::new(true, &format!("list = 1\n{LONG}"));
+        let more = format!("list = 1\nremind_from = \"warning\"\ntell_from = \"info\"\n{LONG}");
+        let story = Story::new(true, &more);
         story.at(0, a(Severity::Critical)).await;
         story.act(Action::Acknowledge).await;
-        story.at(1, vec![other("b", Severity::Critical)]).await;
+        story.at(1, vec![other("b", Severity::Warning)]).await;
         assert_eq!(heard(&story, 2..=100).await, [61]);
-        let named = story.fake.first.lock().unwrap().clone().unwrap();
-        assert_eq!(named.acknowledged_by, None);
-        assert!(named.still_open().is_some());
+        let group = story.fake.group.lock().unwrap().clone().unwrap();
+        let named = group.listed();
+        assert_eq!((named.len(), named[0].severity), (1, Severity::Warning));
+        assert!(named[0].still_open().is_some());
+        // The icon and the color are still those of the worst.
+        assert_eq!(group.incidents[0].severity, Severity::Critical);
+    }
+
+    #[tokio::test]
+    async fn a_reminder_that_is_tried_again_says_the_same() {
+        for more in ["", "alone_from = \"critical\""] {
+            let story = Story::new(false, more);
+            story.at(0, a(Severity::Critical)).await;
+            // It may have arrived, and an email that is the same is not sent twice.
+            *story.fake.errors.lock().unwrap() = vec![ChannelError::Failed("broken".into())];
+            assert!(story.at(60, vec![]).await.is_empty());
+            assert_eq!(sounds(&story.at(62, vec![]).await), 1);
+            let said = |story: &Story| story.fake.shown.lock().unwrap().last()?.still_open();
+            assert_eq!(said(&story).unwrap(), "Still open after 1h 0m");
+
+            // But not if it is much later.
+            let story = Story::new(false, more);
+            story.at(0, a(Severity::Critical)).await;
+            assert_eq!(sounds(&story.at(200, vec![]).await), 1);
+            assert_eq!(said(&story).unwrap(), "Still open after 3h 20m");
+        }
     }
 
     #[tokio::test]

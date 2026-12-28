@@ -88,6 +88,15 @@ impl Group {
         self.incidents.iter().filter(is).count()
     }
 
+    /// The ones to name, as not all of them may fit. First what a reminder is about, or
+    /// it might not say.
+    pub fn listed(&self) -> Vec<&Incident> {
+        let mut listed: Vec<&Incident> = self.incidents.iter().collect();
+        listed.sort_by_key(|incident| incident.reminder.is_none());
+        listed.truncate(self.list);
+        listed
+    }
+
     /// Those that came back, worse or not, which another message tells.
     fn returned(&self, worse: bool) -> usize {
         let returned =

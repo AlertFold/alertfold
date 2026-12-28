@@ -145,7 +145,7 @@ impl Email {
             return Err("there is nothing to tell".to_owned());
         };
         let line = |incident| (incident, state(incident), group.url(incident));
-        let named: Vec<Line<'_>> = group.incidents.iter().take(group.list).map(line).collect();
+        let named: Vec<Line<'_>> = group.listed().into_iter().map(line).collect();
         let more = group.incidents.len() - named.len();
         let title = format!("{}: {}", web::title(group.nature), group.state());
         let html = GroupHtml {

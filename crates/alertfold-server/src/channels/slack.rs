@@ -331,7 +331,7 @@ fn group_message(group: &Group) -> Message {
     message.text(format!("{icon} "));
     message.bold(format!("{}: {}", web::title(group.nature), group.state()));
     let mut named = 0;
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let mut line = Message::default();
         line.text(format!("\n{} ", incident.icon()));
         match group.url(incident) {

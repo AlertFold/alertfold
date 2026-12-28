@@ -372,7 +372,7 @@ fn message(incident: &Incident, sound_from: Severity) -> Message {
 fn group_message(group: &Group, sound_from: Severity) -> Message {
     let mut text = String::new();
     let mut named = 0;
-    for incident in group.incidents.iter().take(group.list) {
+    for incident in group.listed() {
         let title = one_line(&incident.title);
         let title = match group.url(incident) {
             Some(url) => link(&title, &url),
