@@ -253,6 +253,18 @@ fn open(group: &PendingGroup) -> u32 {
     group.members.iter().filter(|member| counts(member)).count() as u32
 }
 
+/// How many were open when it was last told with a sound. None if all that the message
+/// told as open ended, as what comes now is another problem. Notices never end.
+fn grown(group: &PendingGroup) -> u32 {
+    let lasts = group.members.iter().any(|member| {
+        member.incident.status == Status::Open
+            && member
+                .told
+                .is_some_and(|(status, _)| status == Status::Open)
+    });
+    if lasts { group.grown } else { 0 }
+}
+
 /// Nothing that the message told is still going on, so what comes now is not one more
 /// of the same.
 fn over(group: &PendingGroup) -> bool {
@@ -269,7 +281,7 @@ fn noticed<'a>(group: &'a PendingGroup, rules: &Rules) -> Vec<&'a Pending> {
         return open.collect();
     }
     let over = over(group);
-    let grew = rules.grew(group.grown, self::open(group));
+    let grew = rules.grew(grown(group), self::open(group));
     open.filter(|member| {
         let incident = &member.incident;
         let told = member.told.map(|(_, severity)| severity);
@@ -338,14 +350,7 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
     let plan = plan_group(&group, rules, can_edit);
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
-    if over(&group) {
-        // What comes now is another problem, even if it is not told yet.
-        group.grown = 0;
-    }
-    if !noticed.is_empty() {
-        // The most there were, or some that come and go would be told each time.
-        group.grown = group.grown.max(open(&group));
-    }
+    group.grown = grown(&group);
     for member in &mut group.members {
         let incident = &member.incident;
         let resolved = incident.status == Status::Resolved;
@@ -365,6 +370,10 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
         } else {
             member.tell_at
         };
+    }
+    if !noticed.is_empty() {
+        // The most there were, or some that come and go would be told each time.
+        group.grown = group.grown.max(open(&group));
     }
     group
 }
@@ -2152,6 +2161,40 @@ mod tests {
         story.act_on_all(crate::store::Action::Acknowledge).await;
         assert_eq!(sounds(&story.at(2, vec![]).await), 0);
         assert_eq!(sounds(&grow(&story, 4, 6..7).await), 1);
+    }
+
+    #[tokio::test]
+    async fn a_notice_does_not_hide_that_it_grows_again() {
+        for late in [false, true] {
+            let story = Story::new(true, "grow_at = [2]");
+            let notice = Details::new("n", Nature::Task, Severity::Info, "t");
+            let mut events = vec![Event::Notice(notice)];
+            events.extend(["a", "b"].map(|key| other(key, Severity::Warning)));
+            assert_eq!(sounds(&story.at(0, events).await), 1);
+            story
+                .arrive(1, ["a", "b"].map(Event::resolved).into())
+                .await;
+            if !late {
+                assert_eq!(sounds(&story.work().await), 0);
+            }
+            let more = ["c", "d"].map(|key| other(key, Severity::Warning));
+            assert_eq!(sounds(&story.at(1, more.into()).await), 1, "{late}");
+            // One of them stays, so it is the same problem.
+            story.at(1, vec![Event::resolved("c")]).await;
+            let another = vec![other("e", Severity::Warning)];
+            assert_eq!(sounds(&story.at(1, another).await), 0, "{late}");
+        }
+    }
+
+    #[tokio::test]
+    async fn those_that_make_no_more_sounds_leave_room_for_others() {
+        let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
+        grow(&story, 0, 0..5).await;
+        again(&story, 2, 0..5).await;
+        // The third time is the last one with a sound.
+        assert_eq!(sounds(&again(&story, 4, 0..5).await), 1);
+        assert_eq!(sounds(&grow(&story, 6, 10..14).await), 0);
+        assert_eq!(sounds(&grow(&story, 7, 14..15).await), 1);
     }
 
     #[tokio::test]
