@@ -16,11 +16,89 @@ The first alert is sent immediately. Later alerts are added to the same message,
 updated as they are resolved. If a critical alert joins the group, Alertfold sends the
 message again to trigger a notification and deletes the previous one.
 
-Only alerts of the same nature are grouped. The web interface always lists every alert
-separately.
+That one line is enough for most people. If it is too much noise, or too little, start with
+a [preset](#presets), or copy one of the [examples](#examples). The rest of this page explains
+what each option does.
 
-It is also sent again when the group grows to 5, 15 and 40 open alerts, so you notice that a
-problem is spreading. Use a [preset](#presets) to be notified more or less often.
+Grouping is set for each destination, and is off by default. The web interface always lists
+every alert separately, whatever you hear about it.
+
+## How it works
+
+### Which alerts share a message
+
+An alert joins the last message of the destination if all of this is true:
+
+- It has the same nature: outages, degradation, security, vulnerabilities, updates and tasks
+  never mix.
+- It has the same values in the fields of [`by`](#choosing-what-to-group-by), if you set it.
+- The last alert joined less than `window_seconds` ago, 2 minutes by default.
+- The message is less than `max_minutes` old, 15 minutes by default.
+- The message has fewer than `max_alerts` alerts, 50 by default.
+
+If not, it starts a new message. An alert that [comes back](#alerts-that-keep-coming-back)
+after it was resolved can return to its old message even if it is too old for others.
+
+`window_seconds` starts again with each alert, so a group stays open while alerts keep coming.
+`max_minutes` doesn't, so a long outage doesn't end up in a message that nobody can find
+anymore. With the default values:
+
+| Time | What happens | Message |
+|---|---|---|
+| 0:00 | Shop is slow | The first one |
+| 1:40 | Login is failing | The first one: the last alert came 1m 40s ago |
+| 3:20 | Search is slow | The first one: the last alert came 1m 40s ago |
+| 6:00 | Mail is down | A new one: the last alert came 2m 40s ago |
+
+A message that hasn't been sent yet, for example because the network is down, takes any alert
+that matches, however long it waits.
+
+### When you are notified
+
+Alertfold can change a message in two ways:
+
+- **It updates the message.** This is silent. You see the change when you look at the chat.
+- **It sends the message again**, at the end of the chat, and deletes the previous one. This
+  is what notifies you.
+
+By default, the message is sent again when:
+
+- a critical alert joins the group (`tell_from`)
+- an alert becomes more severe than you were told
+- the group grows to 5, 15 or 40 open alerts (`grow_at`), so you notice that a problem is
+  spreading
+- everything in the group was resolved, and another alert joins: it is a new problem
+- an alert comes back for the second or third time (`quiet_after`). The second time only if it
+  is critical or nothing else in the message is open
+- a critical alert is still open after 1 hour, 4 hours, and each day after that
+  (`remind_after`), and nobody has acknowledged it
+- a silence ends and the alert is still open
+
+And the message is only updated when:
+
+- an alert that isn't critical joins others that are open
+- an alert is resolved or becomes less severe
+- somebody acknowledges or silences an alert
+- an alert keeps coming back, from the fourth time on
+
+Whether you hear it also depends on the destination. In Telegram and Discord only critical
+alerts make a sound by default, and a warning is a new message without one. Set `sound_from` to
+change it. ntfy and Gotify use the severity as the priority. On this page, being notified means
+that there is a new message.
+
+### Messages that can't be edited
+
+| Destination | Changes |
+|---|---|
+| Telegram, Slack, Discord | The message is edited |
+| ntfy | The notification is updated. With `updates = false`, there is a new one for each change |
+| Gotify | There is a new message for each change |
+| Email | There is a new email for each change, in the same thread |
+| Webhook | Grouping isn't supported. Each alert is sent separately |
+
+Where messages can't be edited, there is another message when alerts join, are resolved or
+become less severe, and not only when it would notify you. To send fewer, `update_seconds` is higher there: `60` by default and `300`
+with `preset = "quiet"`. Everything that changes in that time goes in the next message.
 
 ## Presets
 
@@ -39,9 +117,42 @@ preset = "quiet"
   longer. It notifies you less often when an alert keeps coming back,
   when a group grows and when a critical alert stays open.
 
-With all of them, a critical alert that is still open is sent immediately, and you are
-notified when an alert gets worse, keeps coming back or spreads. A critical alert that ended
+With all of them, you are notified when an alert gets worse, keeps coming back or spreads, and
+a critical alert that is still open doesn't wait for `wait_seconds`. A critical alert that ended
 before it could be sent waits like the others, but you are always told about it.
+
+> [!IMPORTANT]
+> Once a message has been sent, the next change waits for `update_seconds`, also if it is a
+> critical alert. That is up to 5 minutes in an email with `"quiet"`. If you depend on email,
+> set a lower `update_seconds`, or send critical alerts to a chat or a phone too.
+
+### Which one to choose
+
+- Start with `"balanced"`.
+- Use `"quiet"` for a phone, for email, or where checks often fail for a few seconds.
+- Use `"loud"` where somebody is always looking, or when warnings can't wait.
+
+This is how many times you are notified with each one, where messages can be edited:
+
+| What happens | `"loud"` | `"balanced"` | `"quiet"` |
+|---|---|---|---|
+| A warning lasts 30 seconds | 1 | 1 | 0 |
+| A critical alert lasts 30 seconds | 1 | 1 | 1 |
+| A server goes down: two warnings and a critical alert in 40 seconds | 3 | 2 | 1 |
+| 12 warnings open, one every 20 seconds | 12 | 2 | 2 |
+| A warning comes back every 5 minutes, 8 times | 8 | 3 | 2 |
+| Nobody acknowledges a critical alert for 24 hours | 5 | 4 | 3 |
+
+This is the server that goes down, step by step. 🔔 is a notification and ✏️ a silent update:
+
+| Time | What happens | `"loud"` | `"balanced"` | `"quiet"` |
+|---|---|---|---|---|
+| 0:00 | 🟠 Shop is slow | 🔔 | 🔔 | Waits for others |
+| 0:20 | 🟠 Login is failing | 🔔 | ✏️ | Waits for others |
+| 0:40 | 🔴 Database is down | 🔔 | 🔔 | 🔔 With the three alerts |
+| 5:00 | ✅ They are resolved | ✏️ | ✏️ | ✏️ |
+
+### What each preset changes
 
 | Option | `"loud"` | `"balanced"` | `"quiet"` |
 |---|---|---|---|
@@ -72,26 +183,45 @@ preset = "loud"          # still grouped by server
 
 ## Options
 
-| Option | Default | Description |
-|---|---|---|
-| `enabled` | `true` | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
-| `preset` | `"balanced"` | How much noise to make: `"loud"`, `"balanced"` or `"quiet"`. It changes the defaults below. See [Presets](#presets) |
-| `by` | `[]` | What alerts must have in common, besides their nature: `"server"`, `"site"`, `"image"`, `"repository"`, `"address"`, `"source"`, `"service"`, `"severity"` or `"labels.NAME"`. If there are several, all of them must match |
-| `window_seconds` | `120` | Maximum time since the last alert for a new one to join the group |
-| `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
-| `max_alerts` | `50` | Maximum number of alerts in a group |
-| `wait_seconds` | `0` | How long to hold the first alert so that others can join it. Open alerts at or above `tell_from` are sent immediately |
-| `skip_brief` | `false` | Don't send alerts that end before `wait_seconds` is over. It has no effect if `wait_seconds` is `0`. See [Brief alerts](#brief-alerts) |
-| `update_seconds` | `10` | Minimum time between updates to a message. Defaults to `60` for email, for Gotify and for ntfy with `updates = false`. Button presses are applied immediately |
-| `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
-| `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
-| `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
-| `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
-| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. If you set it, no number can be higher than the `max_alerts` that applies there. `[]` to never do it |
-| `remind_after` | `[60, 240, 1440]` | Minutes after which an alert that is still open, and that nobody has acknowledged, notifies you again, each from `30` to `43200`. The highest one repeats. `[]` to never do it. See [Reminders](#reminders) |
-| `remind_from` | `"critical"` | Send reminders of alerts of this severity or higher: `"critical"`, `"warning"`, `"info"` or `"never"` |
+`preset` changes some of these defaults. See [what each preset changes](#what-each-preset-changes).
 
-You can override any option for a specific nature:
+### What goes together
+
+| Option | Default | Values | Description |
+|---|---|---|---|
+| `enabled` | `true` | | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
+| `by` | `[]` | See [below](#choosing-what-to-group-by) | What alerts must have in common, besides their nature. If there are several, all of them must match |
+| `window_seconds` | `120` | `1` to `86400` | Maximum time since the last alert for a new one to join the group |
+| `max_minutes` | `15` | `1` to `10080` | Maximum age of a group. Later alerts start a new one |
+| `max_alerts` | `50` | `2` to `500` | Maximum number of alerts in a group |
+| `alone_from` | `"never"` | A severity or `"never"` | Send alerts of this severity or higher in a message of their own |
+| `list` | `15` | `1` to `50` | Maximum number of alerts listed in the message. The rest are shown as a count |
+
+### When it is sent
+
+| Option | Default | Values | Description |
+|---|---|---|---|
+| `preset` | `"balanced"` | `"loud"`, `"balanced"`, `"quiet"` | How much noise to make. See [Presets](#presets) |
+| `wait_seconds` | `0` | `0` to `3600` | How long to hold the first alert so that others can join it. Open alerts at or above `tell_from` don't wait |
+| `skip_brief` | `false` | | Don't send alerts that end before `wait_seconds` is over. It has no effect if `wait_seconds` is `0`. See [Brief alerts](#brief-alerts) |
+| `update_seconds` | `10` | `0` to `3600` | Minimum time between a message and its next change, whatever the change is. Defaults to `60` where [messages can't be edited](#messages-that-cant-be-edited). Button presses are applied immediately |
+
+### What notifies you again
+
+| Option | Default | Values | Description |
+|---|---|---|---|
+| `tell_from` | `"critical"` | A severity or `"never"` | Send the message again when an alert of this severity or higher joins |
+| `grow_at` | `[5, 15, 40]` | Each from `2` to `500` | Send the message again when this many of its alerts are open. If you set it, no number can be higher than the `max_alerts` that applies there. `[]` to never do it |
+| `quiet_after` | `3` | `0`, or `2` to `1000` | Number of times in a row that an alert can come back before it stops making a sound. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
+| `remind_after` | `[60, 240, 1440]` | Each from `30` to `43200` | Minutes after which an alert that is still open, and that nobody has acknowledged, notifies you again. The highest one repeats. `[]` to never do it. See [Reminders](#reminders) |
+| `remind_from` | `"critical"` | A severity or `"never"` | Send reminders of alerts of this severity or higher |
+
+The severities are `"critical"`, `"warning"` and `"info"`.
+
+### Different options for each nature
+
+You can override any option for a specific nature: `outage`, `degradation`, `security`,
+`vulnerability`, `update` or `task`.
 
 ```toml
 [destinations.grouping]
@@ -105,6 +235,38 @@ wait_seconds = 300
 max_minutes = 720
 window_seconds = 43200
 ```
+
+What a nature doesn't set comes from the destination, and then from the preset. Here outages
+are still grouped by cluster, and so are updates, but security alerts are sent one by one.
+
+## Choosing what to group by
+
+Without `by`, all the alerts of the same nature that arrive close together share a message.
+That works well for a few servers. If you have more, two problems at the same time end up in
+one message, and `by` keeps them apart.
+
+| Value | Combines | Useful for |
+|---|---|---|
+| `"server"` | What fails on the same server | Several servers with many services |
+| `"site"` | What is wrong with the same website | Several tools that check the same websites |
+| `"image"` | Alerts about the same container image | Vulnerabilities and updates |
+| `"repository"` | Alerts about the same repository | GitHub |
+| `"address"` | Alerts about the same IP address | CrowdSec and fail2ban |
+| `"source"` | Alerts from the same source | Telling tools apart |
+| `"service"` | Alerts with the same service | Tools that already name your services |
+| `"severity"` | Alerts of the same severity | Keeping warnings out of critical messages |
+| `"labels.NAME"` | Alerts with the same value in a label | Clusters, namespaces, teams or environments |
+
+With several values, all of them must match. This sends one message for each namespace of each
+cluster:
+
+```toml
+[destinations.grouping]
+by = ["labels.cluster", "labels.namespace"]
+```
+
+Don't add more than you need. The more values there are, the fewer alerts share a message, and
+you are notified more often: each new message is a notification.
 
 ## Grouping by what alerts are about
 
@@ -125,27 +287,8 @@ example an outage without a known server. This is different from `"service"` and
 `"labels.NAME"`, where all the alerts without the field are grouped together. If the same
 alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own message.
 
-## Behavior
-
-- The message is also sent again when an alert becomes more severe or its silence
-  expires.
-- If every alert in the group is resolved, the next one that joins is a new problem. The
-  message is sent again, whatever its severity and `tell_from`.
-- Each number of `grow_at` notifies you once, whatever `tell_from` says, even if alerts of
-  the group are resolved and others open. If many open together, you are notified once.
-  Silenced alerts don't count, nor do those that
-  [keep coming back](#alerts-that-keep-coming-back) once they no longer notify you.
-  Acknowledged alerts do count, because a problem that spreads matters even if somebody is
-  working on it, but they don't make the notification more urgent.
-- Buttons apply to every open alert in the group.
-- Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
-  are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
-  receive fewer.
-- Alerts that couldn't be delivered, for example during a network outage, are grouped
-  when delivery resumes. If an alert at or above `tell_from` joins them, or one of
-  them becomes more severe and is now at or above it, Alertfold tries again at once. If
-  that fails too, later alerts wait for the next retry.
-- Webhook destinations don't support grouping and receive each alert separately.
+If your tools call the same server in different ways, tell Alertfold its
+[other names](sources.md#names-of-servers), or its alerts won't be grouped together.
 
 ## Brief alerts
 
@@ -157,6 +300,15 @@ that ends before `wait_seconds` is over isn't sent. You can still see it in the 
 wait_seconds = 60
 skip_brief = true
 ```
+
+For example, with these options:
+
+| What happens | What you receive |
+|---|---|
+| A warning opens and is resolved 30 seconds later | Nothing |
+| A warning opens and is resolved 90 seconds later | A message after 1 minute, updated when it is resolved |
+| A critical alert opens and is resolved 30 seconds later | A message immediately, updated when it is resolved |
+| A warning lasts 30 seconds, and opens again 5 minutes later for another 30 | Nothing the first time, and a message the second time |
 
 You are always told about:
 
@@ -201,8 +353,20 @@ now, or that it continued, instead of that it is resolved.
 Where messages can't be edited, such as in email, Alertfold sends nothing while the alert
 keeps coming back, and tells you that it is resolved after 30 calm minutes.
 
-Use `quiet_after` or a [preset](#presets) to change the number of times, or set it to `0` to be notified of all of
-them. This doesn't apply to alerts that `alone_from` sends in a message of their own, or to
+This is a warning that opens every 5 minutes, and lasts a minute and a half each time:
+
+| | `"loud"` | `"balanced"` | `"quiet"` |
+|---|---|---|---|
+| 1st time | 🔔 | 🔔 | 🔔 |
+| 2nd time | 🔔 | 🔔 | 🔔 |
+| 3rd time | 🔔 | 🔔 | ✏️ |
+| 4th time and later | 🔔 | ✏️ | ✏️ |
+
+If it does that 8 times, by email you receive 16 messages with `"loud"`, 6 with `"balanced"`
+and 3 with `"quiet"`.
+
+Use `quiet_after` or a [preset](#presets) to change the number of times, or set it to `0` to be
+notified of all of them. This doesn't apply to alerts that `alone_from` sends in a message of their own, or to
 destinations without grouping. Their messages still say how many times it came back.
 
 ## Reminders
@@ -227,6 +391,169 @@ every 24 hours. The message says so:
 Use `remind_after` to change when they are sent, and `remind_from` to change for which
 alerts. Alerts that `alone_from` sends in a message of their own have reminders too.
 Destinations without grouping have none.
+
+## Details
+
+- If every alert in the group is resolved, the next one that joins is a new problem. The
+  message is sent again, whatever its severity and `tell_from`.
+- Each number of `grow_at` notifies you once, whatever `tell_from` says, even if alerts of
+  the group are resolved and others open. If many open together, you are notified once.
+  Silenced alerts don't count, nor do those that
+  [keep coming back](#alerts-that-keep-coming-back) once they no longer notify you.
+  Acknowledged alerts do count, because a problem that spreads matters even if somebody is
+  working on it, but they don't make the notification more urgent.
+- Buttons apply to every open alert in the group.
+- Alerts that couldn't be delivered, for example during a network outage, are grouped
+  when delivery resumes. If an alert at or above `tell_from` joins them, or one of
+  them becomes more severe and is now at or above it, Alertfold tries again at once. If
+  that fails too, later alerts wait for the next retry.
+- Silenced alerts stay in the message, but don't notify you. If the silence ends and the alert
+  is still open, the message is sent again.
+
+## Examples
+
+### Fewer notifications on your phone
+
+```toml
+[[destinations]]
+name = "phone"
+[destinations.ntfy]
+topic = "alerts-x7k2p9"
+[destinations.grouping]
+preset = "quiet"
+```
+
+### One message for each server
+
+```toml
+[destinations.grouping]
+by = ["server"]
+```
+
+### A team chat and a phone
+
+Destinations don't depend on each other. The chat has everything, and the phone only what is
+critical:
+
+```toml
+[[destinations]]
+name = "team"
+[destinations.slack]
+token = { env = "ALERTFOLD_SLACK_TOKEN" }
+channel = "C0123456789"
+[destinations.grouping]
+by = ["server"]
+
+[[destinations]]
+name = "phone"
+[destinations.ntfy]
+topic = "alerts-x7k2p9"
+[destinations.grouping]
+preset = "quiet"
+
+[[routes]]
+destinations = ["team"]
+
+[[routes]]
+min_severity = "critical"
+destinations = ["phone"]
+```
+
+### Email that doesn't fill your inbox
+
+`"quiet"` sends an email every 5 minutes at most for each group. This lowers it to 2 minutes,
+so that a critical alert that joins others waits less:
+
+```toml
+[destinations.grouping]
+preset = "quiet"
+update_seconds = 120
+```
+
+### Updates once a day
+
+The first update waits an hour for others. Those that arrive later the same day are added to
+the message without notifying you, as long as another one in it is still open:
+
+```toml
+[destinations.grouping.natures.update]
+wait_seconds = 3600
+window_seconds = 86400
+max_minutes = 1440
+grow_at = []
+list = 50
+```
+
+### Critical alerts on their own
+
+Each critical alert has its own message, and the others are grouped:
+
+```toml
+[destinations.grouping]
+alone_from = "critical"
+```
+
+### Only some natures
+
+```toml
+[destinations.grouping]
+enabled = false
+
+[destinations.grouping.natures.vulnerability]
+enabled = true
+by = ["image"]
+```
+
+### Without reminders, or with more
+
+```toml
+[destinations.grouping]
+remind_after = []
+
+[destinations.grouping.natures.outage]
+remind_after = [30, 60, 120]
+remind_from = "warning"
+```
+
+Outages are repeated after 30 minutes, 1 hour and 2 hours, and then every 2 hours.
+
+## Troubleshooting
+
+### Alerts of the same problem are in different messages
+
+- They have a different nature. For example, a slow website is a degradation, and one that
+  doesn't answer is an outage.
+- They arrived too far apart. Increase `window_seconds`.
+- The first message is too old. Increase `max_minutes`.
+- You use `by`, and one of them has another value, or Alertfold doesn't know it. Open the alert
+  in the web interface to see what it is about, and add the
+  [other names](sources.md#names-of-servers) of your servers.
+
+### You aren't notified of an alert
+
+First look in the web interface to see if Alertfold received it. If it did:
+
+- It joined a message that was already there. Only what is
+  [listed above](#when-you-are-notified) notifies you again. Use `tell_from = "warning"` to be
+  notified when warnings join.
+- It was over before `wait_seconds`, and `skip_brief` is on, as in `"quiet"`.
+- It keeps coming back, and you were already notified. See `quiet_after`.
+- It is silenced, or no route sends it to that destination.
+- The message was sent without a sound. In Telegram and Discord, set `sound_from = "warning"`
+  to hear warnings too.
+
+### An alert arrives late
+
+- `wait_seconds` holds the first message. It is `60` with `"quiet"`.
+- `update_seconds` holds the next ones, whatever their severity. It is up to `300` with
+  `"quiet"`.
+
+### There are too many notifications
+
+- Use `preset = "quiet"`.
+- Remove values from `by`, so that more alerts share a message.
+- If a check fails for a few seconds and recovers, `wait_seconds` and `skip_brief` leave it out.
+- Silence what you already know about.
 
 ## Group templates
 
