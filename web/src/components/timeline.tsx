@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { type CSSProperties, type PointerEvent, useMemo, useRef, useState } from 'react'
 import { keys, natureLabel, naturePluralLabel, NATURES, severityLabel } from '@/lib/filter'
-import type { Locale, Translate } from '@/lib/i18n'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { endOf, type Problem, problems, type Run, runs } from '@/lib/spans'
 import { listed, shortDigests } from '@/lib/text'
@@ -112,7 +112,7 @@ export function Timeline({ history }: { history: History }) {
                 {natureLabel(nature, t)}
               </Link>
               <Track axis={axis} cursor={cursor} spans={spans} />
-              <span className="text-right text-muted-foreground tabular-nums">{spans.length}</span>
+              <span className="text-right text-muted-foreground tabular-nums">{formatNumber(locale, spans.length)}</span>
             </li>
           ))}
         </ul>

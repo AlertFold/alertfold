@@ -15,28 +15,28 @@ nature-task = Tareas
 
 ## Natures (counted nouns for summaries)
 nature-outage-count = { $count ->
-    [one] { $formatted } caída
-   *[other] { $formatted } caídas
+    [one] { $count } caída
+   *[other] { $count } caídas
 }
 nature-degradation-count = { $count ->
-    [one] { $formatted } degradación
-   *[other] { $formatted } degradaciones
+    [one] { $count } degradación
+   *[other] { $count } degradaciones
 }
 nature-security-count = { $count ->
-    [one] { $formatted } alerta de seguridad
-   *[other] { $formatted } alertas de seguridad
+    [one] { $count } alerta de seguridad
+   *[other] { $count } alertas de seguridad
 }
 nature-vulnerability-count = { $count ->
-    [one] { $formatted } alerta de vulnerabilidad
-   *[other] { $formatted } alertas de vulnerabilidad
+    [one] { $count } alerta de vulnerabilidad
+   *[other] { $count } alertas de vulnerabilidad
 }
 nature-update-count = { $count ->
-    [one] { $formatted } actualización
-   *[other] { $formatted } actualizaciones
+    [one] { $count } actualización
+   *[other] { $count } actualizaciones
 }
 nature-task-count = { $count ->
-    [one] { $formatted } alerta de tarea
-   *[other] { $formatted } alertas de tarea
+    [one] { $count } alerta de tarea
+   *[other] { $count } alertas de tarea
 }
 
 ## Natures (bare plural names for "No outages, ..." sentences)

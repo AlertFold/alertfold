@@ -136,11 +136,8 @@ export function CrowdsecOverview() {
         const ranking = (title: string, name: 'rule' | 'target' | 'network', shares: Data['rules']) => (
           <Ranking title={title} name={name} shares={shares} selected={filter[name]} empty={t('crowdsec-not-known')} />
         )
-        const attacksText = t('crowdsec-attack-count', { count: total, formatted: formatNumber(locale, total) })
-        const addressesText = t('crowdsec-address-count', {
-          count: data.addresses,
-          formatted: formatNumber(locale, data.addresses),
-        })
+        const attacksText = t('crowdsec-attack-count', { count: total })
+        const addressesText = t('crowdsec-address-count', { count: data.addresses })
         return (
           <>
             <p className="headline">
@@ -162,10 +159,7 @@ export function CrowdsecOverview() {
               )}
               .
               {data.counts.simulated > 0 &&
-                ` ${t('crowdsec-simulated-note', {
-                  count: data.counts.simulated,
-                  formatted: formatNumber(locale, data.counts.simulated),
-                })}`}
+                ` ${t('crowdsec-simulated-note', { count: data.counts.simulated })}`}
             </p>
             <NotWorking />
             {total === 0 ? (

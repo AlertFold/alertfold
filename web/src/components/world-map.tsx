@@ -4,7 +4,6 @@ import { cn } from 'cn'
 import { useState } from 'react'
 import { healthQuery, overviewQuery } from '@/lib/api'
 import { totalOf } from '@/lib/crowdsec'
-import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { type Pin, pins } from '@/lib/map'
 import { listed } from '@/lib/text'
@@ -22,7 +21,7 @@ const shade = (count: number, most: number) =>
 
 /** Where the attacks come from, and where the servers are. Lists beside it say the same. */
 export function WorldMap({ shares, selected }: { shares: Share[]; selected?: string }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const [over, setOver] = useState<{ code: string; x: number; y: number }>()
   const [near, setNear] = useState<string>()
@@ -100,7 +99,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
             style={{ left: over.x, top: over.y }}
           >
             <span className="font-medium"><Country code={over.code} /></span>{' '}
-            {t('map-attack-tooltip', { count: overCount, formatted: formatNumber(locale, overCount) })}
+            {t('map-attack-tooltip', { count: overCount })}
           </p>
         )}
         {pointed && <PinName pin={pointed} />}
@@ -149,7 +148,7 @@ function PinName({ pin: { x, y, places } }: { pin: Pin }) {
       style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
     >
       <span className="font-medium">{listed(places.map(({ name }) => name), locale)}</span>,{' '}
-      {t('map-pin-servers-count', { count, formatted: formatNumber(locale, count) })}
+      {t('map-pin-servers-count', { count })}
     </p>
   )
 }

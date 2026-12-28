@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { healthQuery } from '@/lib/api'
 import { adviceOf, originName } from '@/lib/health'
-import { formatNumber } from '@/lib/i18n'
+import { formatNumber, formatPercent, type Locale } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { ago, duration, exact, slotOf, slots } from '@/lib/time'
 import type { EngineHealth, Reading } from '@/lib/types'
@@ -64,7 +64,7 @@ function Engine({ engine, several }: { engine: EngineHealth; several: boolean })
         {bad === 0 ? (
           <span className="text-good-text">{t('health-working')}</span>
         ) : (
-          t('health-broken', { count: bad, formatted: formatNumber(locale, bad) })
+          t('health-broken', { count: bad })
         )}
       </p>
       <p className="mt-2 mb-8 text-muted-foreground">
@@ -110,10 +110,11 @@ function Engine({ engine, several }: { engine: EngineHealth; several: boolean })
 }
 
 const sum = (numbers: number[]) => numbers.reduce((all, number) => all + number, 0)
-const percent = (part: number, all: number) => {
-  const found = all ? (part / all) * 100 : 0
+const percent = (part: number, all: number, locale: Locale) => {
+  const found = all ? part / all : 0
   // Not all of them until they are all.
-  return `${found > 99 && found < 100 ? '99' : Math.round(found)}%`
+  const shown = found > 0.99 && found < 1 ? 0.99 : Math.round(found * 100) / 100
+  return formatPercent(locale, shown)
 }
 
 /** From a line of a log to an address that is blocked. */
@@ -127,7 +128,7 @@ function Path({ reading, servers }: { reading: Reading; servers: EngineHealth['s
   // Two readings are needed to know that somebody asked.
   const unknown = servers.some(({ asked_at, silent }) => !asked_at && !silent)
   const steps = [
-    [t('health-path-logs'), formatNumber(locale, read), t('health-path-understood', { percent: percent(understood, read) })],
+    [t('health-path-logs'), formatNumber(locale, read), t('health-path-understood', { percent: percent(understood, read, locale) })],
     [
       t('health-path-possible'),
       formatNumber(locale, sum(reading.rules.map(({ watching }) => watching))),
@@ -146,7 +147,7 @@ function Path({ reading, servers }: { reading: Reading; servers: EngineHealth['s
     [
       t('health-path-servers'),
       unknown || blocking === servers.length
-        ? String(servers.length)
+        ? formatNumber(locale, servers.length)
         : t('health-path-servers-of', { blocking, total: servers.length }),
       servers.length === 0
         ? t('health-path-nobody')
@@ -293,7 +294,7 @@ function Logs({ reading }: { reading: Reading }) {
               <span className="truncate">{name || t('common-unknown')}</span>
               <span className="text-sm text-muted-foreground">
                 {t('health-logs-understood', {
-                  percent: percent(understood, read),
+                  percent: percent(understood, read, locale),
                   read: formatNumber(locale, read),
                 })}
               </span>
@@ -306,10 +307,7 @@ function Logs({ reading }: { reading: Reading }) {
       </ul>
       {reading.ignored > 0 && (
         <p className="pt-3 text-sm text-muted-foreground">
-          {t('health-logs-ignored', {
-            count: reading.ignored,
-            formatted: formatNumber(locale, reading.ignored),
-          })}
+          {t('health-logs-ignored', { count: reading.ignored })}
         </p>
       )}
     </Panel>

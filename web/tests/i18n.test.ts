@@ -5,14 +5,19 @@ import { FluentBundle, FluentResource } from '@fluent/bundle'
 import { countryName } from '../src/lib/crowdsec'
 import { adviceOf, originName } from '../src/lib/health'
 import {
+  browserLanguages,
   createLocaleController,
   createTranslator,
+  formatPercent,
   loadLocaleWithFallback,
   LOCALES,
   matchLocale,
   readCookieLocale,
+  readSavedLocale,
   resolveLocale,
+  resolveStorageChange,
   saveLocale,
+  shouldResyncLocale,
 } from '../src/lib/i18n'
 import { blockedNow, listed, natureCount, silencedText, state } from '../src/lib/text'
 import { ago, duration, HOUR, slots } from '../src/lib/time'
@@ -156,12 +161,21 @@ describe('localized formatting', () => {
     )
     expect(blockedNow(0, es, 'es')).toBe('Ninguna dirección bloqueada ahora')
     expect(blockedNow(1, es, 'es')).toBe('1 dirección bloqueada ahora')
-    expect(natureCount('update', 1, es, 'es')).toBe('1 actualización')
-    expect(natureCount('update', 2, es, 'es')).toBe('2 actualizaciones')
+    expect(natureCount('update', 1, es)).toBe('1 actualización')
+    expect(natureCount('update', 2, es)).toBe('2 actualizaciones')
     expect(listed(['a', 'b', 'c'], 'es', 'conjunction')).toBe('a, b y c')
     expect(listed(['a', 'b', 'c'], 'es', 'disjunction')).toBe('a, b o c')
     expect(countryName('FR', 'es')).toBe('Francia')
     expect(countryName('FR', 'en')).toBe('France')
+    expect(formatPercent('en', 0.99)).toBe('99%')
+    expect(formatPercent('es', 0.99).replace(/\s/g, ' ')).toBe('99 %')
+  })
+
+  test('formats numeric $count natively via Fluent in primary and fallback locales', () => {
+    expect(es('crowdsec-attack-count', { count: 12345 })).toBe('12.345 ataques')
+    expect(en('crowdsec-attack-count', { count: 12345 })).toBe('12,345 attacks')
+    const partial = createTranslator('es', ['status-open = Abiertas'], loadLocaleSources('en'))
+    expect(partial('crowdsec-attack-count', { count: 12345 })).toBe('12,345 attacks')
   })
 
   test('formats advice and origins in Spanish', () => {
@@ -193,6 +207,34 @@ describe('localized formatting', () => {
     expect(es('trends-reported-times', { count: 3 })).toBe('Reportada 3 veces')
     expect(en('trends-reported-times', { count: 1 })).toBe('Reported 1 time')
     expect(en('trends-reported-times', { count: 3 })).toBe('Reported 3 times')
+    expect(es('crowdsec-listed-active', { shown: '10', total: '20' })).toBe(
+      'Las 10 más activas de 20. Filtra para ver otras.',
+    )
+    expect(es('crowdsec-show-all', { count: 12 })).toBe('Ver todo (12)')
+    expect(
+      es('findings-only-simulated-what', {
+        count: 1,
+        addresses: es('crowdsec-address-count', { count: 1 }),
+      }),
+    ).toBe('Detectó 1 dirección que nada más bloqueó. Si es atacante, puede empezar a bloquear.')
+    expect(
+      es('findings-only-simulated-what', {
+        count: 3,
+        addresses: es('crowdsec-address-count', { count: 3 }),
+      }),
+    ).toBe('Detectó 3 direcciones que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.')
+    expect(
+      en('findings-only-simulated-what', {
+        count: 1,
+        addresses: en('crowdsec-address-count', { count: 1 }),
+      }),
+    ).toBe('It caught 1 address that nothing else blocked. If it is an attacker, it can start to block.')
+    expect(
+      en('findings-only-simulated-what', {
+        count: 3,
+        addresses: en('crowdsec-address-count', { count: 3 }),
+      }),
+    ).toBe('It caught 3 addresses that nothing else blocked. If they are all attackers, it can start to block.')
   })
 
   test('fallback returns English when a key is missing in the primary bundle', () => {
@@ -280,6 +322,152 @@ describe('resilience regressions', () => {
         Reflect.deleteProperty(globalThis, 'localStorage')
       }
     }
+  })
+
+  test('browserLanguages falls back to navigator.language when navigator.languages is empty', () => {
+    const hadNavigator = 'navigator' in globalThis
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { languages: [], language: 'es-ES' },
+      })
+      expect(browserLanguages()).toEqual(['es-ES'])
+      expect(resolveLocale(undefined, browserLanguages())).toBe('es')
+
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { languages: [], language: '' },
+      })
+      expect(browserLanguages()).toEqual([])
+      expect(resolveLocale(undefined, browserLanguages())).toBe('en')
+    } finally {
+      if (hadNavigator && previous) {
+        Object.defineProperty(globalThis, 'navigator', previous)
+      } else {
+        Reflect.deleteProperty(globalThis, 'navigator')
+      }
+    }
+  })
+
+  test('cookie takes precedence over localStorage and storage clear resets cookie and locale', () => {
+    const hadDocument = 'document' in globalThis
+    const hadStorage = 'localStorage' in globalThis
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    const writtenCookies: string[] = []
+    let currentCookie = 'locale=es'
+    const stored = new Map<string, string>([['locale', 'en']])
+    try {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: {
+          getItem: (key: string) => stored.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            stored.set(key, value)
+          },
+        },
+      })
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          get cookie(): string {
+            return currentCookie
+          },
+          set cookie(value: string) {
+            writtenCookies.push(value)
+            if (value.includes('Max-Age=0')) currentCookie = ''
+          },
+        },
+      })
+      expect(readSavedLocale()).toBe('es')
+      currentCookie = ''
+      expect(readSavedLocale()).toBe('en')
+
+      currentCookie = 'locale=es'
+      expect(resolveStorageChange({ key: 'other', newValue: null }, ['en-US'])).toBeUndefined()
+      expect(resolveStorageChange({ key: null, newValue: null }, ['en-US'])).toBe('en')
+      expect(currentCookie).toBe('')
+      expect(writtenCookies[0]).toContain('locale=')
+      expect(writtenCookies[0]).toContain('Max-Age=0')
+
+      currentCookie = 'locale=es'
+      expect(resolveStorageChange({ key: 'locale', newValue: null }, ['en-US'])).toBe('en')
+      expect(currentCookie).toBe('')
+
+      expect(resolveStorageChange({ key: 'locale', newValue: 'es' }, ['en-US'])).toBe('es')
+    } finally {
+      if (hadDocument && prevDocument) {
+        Object.defineProperty(globalThis, 'document', prevDocument)
+      } else {
+        Reflect.deleteProperty(globalThis, 'document')
+      }
+      if (hadStorage && prevStorage) {
+        Object.defineProperty(globalThis, 'localStorage', prevStorage)
+      } else {
+        Reflect.deleteProperty(globalThis, 'localStorage')
+      }
+    }
+  })
+
+  test('startup resyncs when another tab changes locale before listener attaches', () => {
+    // Unchanged preference does not trigger a resync (including after fallback to en).
+    expect(
+      shouldResyncLocale({
+        startupSaved: 'es',
+        currentSaved: 'es',
+        activeLocale: 'es',
+        languages: ['en-US'],
+      }),
+    ).toBeUndefined()
+    expect(
+      shouldResyncLocale({
+        startupSaved: 'es',
+        currentSaved: 'es',
+        activeLocale: 'en',
+        languages: ['en-US'],
+      }),
+    ).toBeUndefined()
+
+    // Another tab switched to en while es was loading.
+    expect(
+      shouldResyncLocale({
+        startupSaved: 'es',
+        currentSaved: 'en',
+        activeLocale: 'es',
+        languages: ['es-ES'],
+      }),
+    ).toBe('en')
+
+    // Another tab switched from unset preference to es while en was loading.
+    expect(
+      shouldResyncLocale({
+        startupSaved: undefined,
+        currentSaved: 'es',
+        activeLocale: 'en',
+        languages: ['en-US'],
+      }),
+    ).toBe('es')
+
+    // Another tab cleared preference while es was loading; falls back to browser language.
+    expect(
+      shouldResyncLocale({
+        startupSaved: 'es',
+        currentSaved: undefined,
+        activeLocale: 'es',
+        languages: ['en-US'],
+      }),
+    ).toBe('en')
+
+    // Component rendered with explicit initial="es" and no saved preference stays on es.
+    expect(
+      shouldResyncLocale({
+        startupSaved: undefined,
+        currentSaved: undefined,
+        activeLocale: 'es',
+        languages: ['en-US'],
+      }),
+    ).toBeUndefined()
   })
 
   test('stale locale downloads are discarded when superseded and errors do not persist', async () => {

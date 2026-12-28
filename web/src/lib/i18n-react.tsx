@@ -2,15 +2,17 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import enCommon from '../../../locales/en/common.ftl?raw'
 import enWeb from '../../../locales/en/web.ftl?raw'
 import {
+  browserLanguages,
   createLocaleController,
   createTranslator,
   DEFAULT_LOCALE,
   loadLocaleWithFallback,
   type Locale,
-  LOCALE_STORAGE_KEY,
   readSavedLocale,
   resolveLocale,
+  resolveStorageChange,
   saveLocale,
+  shouldResyncLocale,
   type Translate,
 } from './i18n'
 
@@ -41,9 +43,9 @@ export function loadInitialLocale(locale: Locale) {
   return loadLocaleWithFallback(locale, EN_SOURCES, preloadLocale)
 }
 
-export function initialLocale(): Locale {
+export function initialLocale(saved = readSavedLocale()): Locale {
   if (typeof navigator === 'undefined') return DEFAULT_LOCALE
-  return resolveLocale(readSavedLocale(), navigator.languages ?? [navigator.language])
+  return resolveLocale(saved, browserLanguages())
 }
 
 interface I18nValue {
@@ -61,12 +63,17 @@ const I18nContext = createContext<I18nValue>({
 export function I18nProvider({
   initial = DEFAULT_LOCALE,
   initialSources,
+  initialSaved,
   children,
 }: {
   initial?: Locale
   initialSources?: string[]
+  initialSaved?: string | null
   children: ReactNode
 }) {
+  const [startupSaved] = useState<string | undefined>(() =>
+    initialSaved === undefined ? readSavedLocale() : (initialSaved ?? undefined),
+  )
   const [state, setState] = useState<{ locale: Locale; sources: string[] }>(() => {
     const cached = initialSources ?? CACHE.get(initial)
     if (cached) return { locale: initial, sources: cached }
@@ -91,6 +98,12 @@ export function I18nProvider({
 
   useEffect(() => () => controller.cancel(), [controller])
 
+  useEffect(() => {
+    if (!initialSources && !CACHE.has(initial)) {
+      controller.select(initial, false)
+    }
+  }, [controller, initial, initialSources])
+
   const setLocale = useCallback((next: Locale) => controller.select(next, true), [controller])
 
   useEffect(() => {
@@ -99,13 +112,19 @@ export function I18nProvider({
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return
-      const next = resolveLocale(readSavedLocale(), navigator.languages ?? [navigator.language])
-      controller.select(next, false)
+      const next = resolveStorageChange(event, browserLanguages())
+      if (next) controller.select(next, false)
     }
     window.addEventListener('storage', onStorage)
+    const next = shouldResyncLocale({
+      startupSaved,
+      currentSaved: readSavedLocale(),
+      activeLocale: initial,
+      languages: browserLanguages(),
+    })
+    if (next) controller.select(next, false)
     return () => window.removeEventListener('storage', onStorage)
-  }, [controller])
+  }, [controller, initial, startupSaved])
 
   const value = useMemo<I18nValue>(
     () => ({

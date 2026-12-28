@@ -59,16 +59,16 @@ dashboard-see-more = Ver { $count } más
 dashboard-see-rest = Ver el resto
 dashboard-headline-quiet = Todo en calma
 dashboard-headline-none-need = { $count ->
-    [one] { $formatted } alerta abierta, ninguna te necesita
-   *[other] { $formatted } alertas abiertas, ninguna te necesita
+    [one] { $count } alerta abierta, ninguna te necesita
+   *[other] { $count } alertas abiertas, ninguna te necesita
 }
 dashboard-headline-need = { $count ->
-    [one] { $formatted } alerta necesita atención
-   *[other] { $formatted } alertas necesitan atención
+    [one] { $count } alerta necesita atención
+   *[other] { $count } alertas necesitan atención
 }
 dashboard-headline-need-over = { $count ->
-    [one] Más de { $formatted } alerta necesita atención
-   *[other] Más de { $formatted } alertas necesitan atención
+    [one] Más de { $count } alerta necesita atención
+   *[other] Más de { $count } alertas necesitan atención
 }
 dashboard-headline-with-critical = { $headline }, { $critical } crítica{ $critical ->
     [one] { "" }
@@ -166,8 +166,8 @@ change-quiet = Cerrada: su origen dejó de reportarla
 
 ## Trends
 trends-headline = { $count ->
-    [one] { $formatted } alerta en { $days } días
-   *[other] { $formatted } alertas en { $days } días
+    [one] { $count } alerta en { $days } días
+   *[other] { $count } alertas en { $days } días
 }
 trends-truncated = Hay demasiadas para contarlas y faltan las más antiguas.
 trends-retention = Las alertas que terminaron hace más de { $days } días se borran, así que no aparecen aquí.
@@ -244,21 +244,21 @@ crowdsec-no-attacks-filtered = { $days ->
 crowdsec-headline-none = Sin ataques
 crowdsec-headline-summary = { $attacks } desde { $addresses }
 crowdsec-attack-count = { $count ->
-    [one] { $formatted } ataque
-   *[other] { $formatted } ataques
+    [one] { $count } ataque
+   *[other] { $count } ataques
 }
 crowdsec-address-count = { $count ->
-    [one] { $formatted } dirección
-   *[other] { $formatted } direcciones
+    [one] { $count } dirección
+   *[other] { $count } direcciones
 }
 crowdsec-blocked-now = { $count ->
     [0] Ninguna dirección bloqueada ahora
-    [one] { $formatted } dirección bloqueada ahora
-   *[other] { $formatted } direcciones bloqueadas ahora
+    [one] { $count } dirección bloqueada ahora
+   *[other] { $count } direcciones bloqueadas ahora
 }
 crowdsec-simulated-note = { $count ->
-    [one] { $formatted } ataque activó una regla que solo está en simulación.
-   *[other] { $formatted } ataques activaron una regla que solo está en simulación.
+    [one] { $count } ataque activó una regla que solo está en simulación.
+   *[other] { $count } ataques activaron una regla que solo está en simulación.
 }
 crowdsec-over-time = Ataques a lo largo del tiempo
 crowdsec-where-from = De dónde vienen
@@ -273,7 +273,7 @@ crowdsec-all-attacks = Todos los ataques
 crowdsec-see-what-to-do = Ver qué hacer
 crowdsec-unhealthy-more = { $title }, y { $count } más.
 crowdsec-listed-latest = Últimos { $shown } de { $total }. Filtra para ver otros.
-crowdsec-listed-active = Los { $shown } más activos de { $total }. Filtra para ver otros.
+crowdsec-listed-active = Las { $shown } más activas de { $total }. Filtra para ver otras.
 crowdsec-listed-all = { $total } en total
 crowdsec-which-ones = Cuáles
 crowdsec-blocked-tab = Bloqueadas ahora ({ $count })
@@ -282,7 +282,7 @@ crowdsec-attacked-in = { $days ->
    *[other] Atacaron en { $days } días
 }
 crowdsec-none-blocked = Ninguna dirección bloqueada ahora.
-crowdsec-show-all = Ver todos ({ $count })
+crowdsec-show-all = Ver todo ({ $count })
 crowdsec-stop-filtering = Dejar de filtrar por esto
 crowdsec-only-filter = Solo { $name }
 crowdsec-col-address = Dirección
@@ -318,25 +318,28 @@ findings-neighbors-title = { $addresses } vecinos en { $range } atacan a la vez
 findings-neighbors-what = { $attacks } desde { $network }. Bloquear el rango también detendría al resto.
 findings-neighbors-what-plain = { $attacks }. Bloquear el rango también detendría al resto.
 findings-returned-title = { $count ->
-    [one] { $formatted } dirección volvió cuando terminó el bloqueo
-   *[other] { $formatted } direcciones volvieron cuando terminó el bloqueo
+    [one] { $count } dirección volvió cuando terminó el bloqueo
+   *[other] { $count } direcciones volvieron cuando terminó el bloqueo
 }
 findings-returned-what = { $addresses }. Un bloqueo más largo las habría mantenido fuera.
 findings-only-simulated-title = { $rule } solo está en simulación
-findings-only-simulated-what = Detectó { $addresses } que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.
+findings-only-simulated-what = { $count ->
+    [one] Detectó { $addresses } que nada más bloqueó. Si es atacante, puede empezar a bloquear.
+   *[other] Detectó { $addresses } que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.
+}
 findings-copied = Copiado
 findings-copy-command = Copiar el comando para bloquearlo
 
 ## World map
 map-attack-tooltip = { $count ->
-    [one] { $formatted } ataque
-   *[other] { $formatted } ataques
+    [one] { $count } ataque
+   *[other] { $count } ataques
 }
 map-your-servers = Tus servidores
 map-server-silent = no pide la lista de bloqueos
 map-pin-servers-count = { $count ->
-    [one] { $formatted } servidor
-   *[other] { $formatted } servidores
+    [one] { $count } servidor
+   *[other] { $count } servidores
 }
 
 ## CrowdSec health
@@ -344,8 +347,8 @@ health-setup = Para saber si CrowdSec lee los registros y si los servidores bloq
 health-never-asked = Alertfold aún no le ha preguntado. Lo hace cada minuto.
 health-working = CrowdSec funciona bien
 health-broken = { $count ->
-    [one] { $formatted } problema detectado
-   *[other] { $formatted } problemas detectados
+    [one] { $count } problema detectado
+   *[other] { $count } problemas detectados
 }
 health-version = Versión { $version }
 health-running-for = en marcha desde hace { $duration }
@@ -384,8 +387,8 @@ health-logs-title = Qué lee
 health-logs-none = No ha leído ningún registro.
 health-logs-understood = { $percent } de { $read } comprendidas
 health-logs-ignored = { $count ->
-    [one] { $formatted } línea era de direcciones permitidas.
-   *[other] { $formatted } líneas eran de direcciones permitidas.
+    [one] { $count } línea era de direcciones permitidas.
+   *[other] { $count } líneas eran de direcciones permitidas.
 }
 health-blocks-title = Por qué bloquea
 health-blocks-none = Nada bloqueado ahora.
@@ -402,8 +405,8 @@ advice-silent-server-what = Nuevos atacantes pueden llegar a él. Revisa su boun
 advice-not-understood-title = No comprende ninguno de los registros de { $logs }
 advice-not-understood-what = No puede detectar ataques allí. Puede que no esté instalada la colección que los lee.
 advice-untold-title = { $count ->
-    [one] { $formatted } alerta solo está en CrowdSec
-   *[other] { $formatted } alertas solo están en CrowdSec
+    [one] { $count } alerta solo está en CrowdSec
+   *[other] { $count } alertas solo están en CrowdSec
 }
 advice-untold-what = Nunca informó a Alertfold sobre { $rules }. Puede que sean de antes de conectarlo o de reglas que no bloquean. Para verlas aquí, añade la notificación a un perfil que las incluya.
 

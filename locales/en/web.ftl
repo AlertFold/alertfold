@@ -56,16 +56,16 @@ dashboard-see-more = See { $count } more
 dashboard-see-rest = See the rest
 dashboard-headline-quiet = All quiet
 dashboard-headline-none-need = { $count ->
-    [one] { $formatted } alert open, and none needs you
-   *[other] { $formatted } alerts open, and none needs you
+    [one] { $count } alert open, and none needs you
+   *[other] { $count } alerts open, and none needs you
 }
 dashboard-headline-need = { $count ->
-    [one] { $formatted } alert needs somebody
-   *[other] { $formatted } alerts need somebody
+    [one] { $count } alert needs somebody
+   *[other] { $count } alerts need somebody
 }
 dashboard-headline-need-over = { $count ->
-    [one] Over { $formatted } alert needs somebody
-   *[other] Over { $formatted } alerts need somebody
+    [one] Over { $count } alert needs somebody
+   *[other] Over { $count } alerts need somebody
 }
 dashboard-headline-with-critical = { $headline }, { $critical } critical
 dashboard-story-ended = The last alert ended { $ago }.
@@ -160,8 +160,8 @@ change-quiet = Closed: its source stopped reporting it
 
 ## Trends
 trends-headline = { $count ->
-    [one] { $formatted } alert in { $days } days
-   *[other] { $formatted } alerts in { $days } days
+    [one] { $count } alert in { $days } days
+   *[other] { $count } alerts in { $days } days
 }
 trends-truncated = There are too many to count, and the oldest are missing.
 trends-retention = Alerts that ended more than { $days } days ago are deleted, so they are missing here.
@@ -235,21 +235,21 @@ crowdsec-no-attacks-filtered = { $days ->
 crowdsec-headline-none = No attacks
 crowdsec-headline-summary = { $attacks } from { $addresses }
 crowdsec-attack-count = { $count ->
-    [one] { $formatted } attack
-   *[other] { $formatted } attacks
+    [one] { $count } attack
+   *[other] { $count } attacks
 }
 crowdsec-address-count = { $count ->
-    [one] { $formatted } address
-   *[other] { $formatted } addresses
+    [one] { $count } address
+   *[other] { $count } addresses
 }
 crowdsec-blocked-now = { $count ->
     [0] No address is blocked now
-    [one] { $formatted } address is blocked now
-   *[other] { $formatted } addresses are blocked now
+    [one] { $count } address is blocked now
+   *[other] { $count } addresses are blocked now
 }
 crowdsec-simulated-note = { $count ->
-    [one] { $formatted } attack broke a rule that is only a simulation.
-   *[other] { $formatted } attacks broke a rule that is only a simulation.
+    [one] { $count } attack broke a rule that is only a simulation.
+   *[other] { $count } attacks broke a rule that is only a simulation.
 }
 crowdsec-over-time = Attacks over time
 crowdsec-where-from = Where they come from
@@ -309,25 +309,28 @@ findings-neighbors-title = { $addresses } neighbors in { $range } attack togethe
 findings-neighbors-what = { $attacks } from { $network }. A block of the range would stop the rest too.
 findings-neighbors-what-plain = { $attacks }. A block of the range would stop the rest too.
 findings-returned-title = { $count ->
-    [one] { $formatted } address came back after the block ended
-   *[other] { $formatted } addresses came back after the block ended
+    [one] { $count } address came back after the block ended
+   *[other] { $count } addresses came back after the block ended
 }
 findings-returned-what = { $addresses }. A longer block would have kept them out.
 findings-only-simulated-title = { $rule } is only a simulation
-findings-only-simulated-what = It caught { $addresses } that nothing else blocked. If they are all attackers, it can start to block.
+findings-only-simulated-what = { $count ->
+    [one] It caught { $addresses } that nothing else blocked. If it is an attacker, it can start to block.
+   *[other] It caught { $addresses } that nothing else blocked. If they are all attackers, it can start to block.
+}
 findings-copied = Copied
 findings-copy-command = Copy the command to block it
 
 ## World map
 map-attack-tooltip = { $count ->
-    [one] { $formatted } attack
-   *[other] { $formatted } attacks
+    [one] { $count } attack
+   *[other] { $count } attacks
 }
 map-your-servers = Your servers
 map-server-silent = does not ask what to block
 map-pin-servers-count = { $count ->
-    [one] { $formatted } server
-   *[other] { $formatted } servers
+    [one] { $count } server
+   *[other] { $count } servers
 }
 
 ## CrowdSec health
@@ -335,8 +338,8 @@ health-setup = To know if CrowdSec reads the logs, and if the servers block what
 health-never-asked = Alertfold has not asked it yet. It does every minute.
 health-working = CrowdSec is working
 health-broken = { $count ->
-    [one] { $formatted } thing does not work
-   *[other] { $formatted } things do not work
+    [one] { $count } thing does not work
+   *[other] { $count } things do not work
 }
 health-version = Version { $version }
 health-running-for = running for { $duration }
@@ -375,8 +378,8 @@ health-logs-title = What it reads
 health-logs-none = It has not read any log.
 health-logs-understood = { $percent } of { $read } understood
 health-logs-ignored = { $count ->
-    [one] { $formatted } line was from addresses that are allowed.
-   *[other] { $formatted } lines were from addresses that are allowed.
+    [one] { $count } line was from addresses that are allowed.
+   *[other] { $count } lines were from addresses that are allowed.
 }
 health-blocks-title = Why it blocks
 health-blocks-none = Nothing is blocked now.
@@ -393,8 +396,8 @@ advice-silent-server-what = New attackers can reach it. Check its bouncer.
 advice-not-understood-title = It understands none of the { $logs } logs
 advice-not-understood-what = It cannot see attacks there. The collection that reads them may not be installed.
 advice-untold-title = { $count ->
-    [one] { $formatted } alert is only in CrowdSec
-   *[other] { $formatted } alerts are only in CrowdSec
+    [one] { $count } alert is only in CrowdSec
+   *[other] { $count } alerts are only in CrowdSec
 }
 advice-untold-what = It never told Alertfold about { $rules }. They may be from before it was connected, or from rules that do not block. To see those here, add the notification to a profile that takes them.
 

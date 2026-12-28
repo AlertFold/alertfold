@@ -1,4 +1,4 @@
-import { formatNumber, type Locale, type Translate } from './i18n'
+import type { Locale, Translate } from './i18n'
 import { many } from './text'
 import { short } from './time'
 import type { EngineHealth, Problem } from './types'
@@ -84,10 +84,7 @@ export function adviceOf(
     found.push({
       bad: false,
       title: t
-        ? t('advice-untold-title', {
-            count: alerts,
-            formatted: locale ? formatNumber(locale, alerts) : alerts.toLocaleString(),
-          })
+        ? t('advice-untold-title', { count: alerts })
         : `${many(alerts, 'alert is', 'alerts are')} only in CrowdSec`,
       what: t
         ? t('advice-untold-what', { rules })

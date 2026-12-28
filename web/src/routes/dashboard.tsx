@@ -8,7 +8,6 @@ import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
-import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { modulesOf } from '@/lib/modules'
 import { recap } from '@/lib/spans'
@@ -103,26 +102,20 @@ function Open({ incidents }: { incidents: Incident[] }) {
 }
 
 function Headline({ open }: { open: Incident[] }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const waiting = open.filter(needsSomebody)
   const critical = waiting.filter(({ severity }) => severity === 'critical').length
   if (open.length === 0) return <p className="headline">{t('dashboard-headline-quiet')}</p>
   if (waiting.length === 0) {
     return (
       <p className="headline">
-        {t('dashboard-headline-none-need', {
-          count: open.length,
-          formatted: formatNumber(locale, open.length),
-        })}
+        {t('dashboard-headline-none-need', { count: open.length })}
       </p>
     )
   }
   const capped = open.length >= MOST
   const count = capped ? waiting.length - 1 : waiting.length
-  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', {
-    count,
-    formatted: formatNumber(locale, count),
-  })
+  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', { count })
   return (
     <p className="headline">
       {critical > 0
@@ -152,7 +145,7 @@ function Story({ days, history }: { days: number; history: History }) {
     )
   }
   const parts = natures.map(
-    ({ nature, count, lasted }) => `${natureCount(nature, count, t, locale)} (${duration(lasted, t)})`,
+    ({ nature, count, lasted }) => `${natureCount(nature, count, t)} (${duration(lasted, t)})`,
   )
   return (
     <>

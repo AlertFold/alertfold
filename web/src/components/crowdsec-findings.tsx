@@ -43,10 +43,7 @@ function Row({ finding }: { finding: Finding }) {
   switch (finding.kind) {
     case 'neighbors': {
       const { range, network, addresses, attacks } = finding
-      const attacksText = t('crowdsec-attack-count', {
-        count: attacks,
-        formatted: formatNumber(locale, attacks),
-      })
+      const attacksText = t('crowdsec-attack-count', { count: attacks })
       return (
         <Item
           title={t('findings-neighbors-title', { addresses: formatNumber(locale, addresses), range })}
@@ -67,10 +64,7 @@ function Row({ finding }: { finding: Finding }) {
       const rest = addresses.length > 3 ? ` ${t('common-more-count', { count: addresses.length - 3 })}` : ''
       return (
         <Item
-          title={t('findings-returned-title', {
-            count: addresses.length,
-            formatted: formatNumber(locale, addresses.length),
-          })}
+          title={t('findings-returned-title', { count: addresses.length })}
           what={t('findings-returned-what', { addresses: shown + rest })}
         >
           {addresses.length === 1 && <Attacks search={{ address: addresses[0] }} />}
@@ -79,14 +73,11 @@ function Row({ finding }: { finding: Finding }) {
     }
     case 'only_simulated': {
       const { rule, addresses } = finding
-      const addressText = t('crowdsec-address-count', {
-        count: addresses,
-        formatted: formatNumber(locale, addresses),
-      })
+      const addressText = t('crowdsec-address-count', { count: addresses })
       return (
         <Item
           title={t('findings-only-simulated-title', { rule })}
-          what={t('findings-only-simulated-what', { addresses: addressText })}
+          what={t('findings-only-simulated-what', { count: addresses, addresses: addressText })}
         >
           <Attacks search={{ rule, outcome: 'simulated' }} />
         </Item>

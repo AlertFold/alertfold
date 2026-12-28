@@ -35,7 +35,7 @@ export function AlertsArea({ status, filter = {}, children }: {
   filter?: Filter
   children: ReactNode
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const { data: overview } = useQuery(overviewQuery)
   return (
     <Area
@@ -50,7 +50,7 @@ export function AlertsArea({ status, filter = {}, children }: {
           {statusLabel(value, t)}
           {overview && (
             <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
-              {summary(counted(overview, filter), { ...filter, status: value }).count}
+              {formatNumber(locale, summary(counted(overview, filter), { ...filter, status: value }).count)}
             </span>
           )}
         </Link>

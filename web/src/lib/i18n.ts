@@ -38,6 +38,13 @@ export function resolveLocale(saved: string | null | undefined, languages: reado
   return DEFAULT_LOCALE
 }
 
+/** Browser preferred languages, falling back to navigator.language when languages is empty. */
+export function browserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return []
+  if (navigator.languages?.length) return navigator.languages
+  return navigator.language ? [navigator.language] : []
+}
+
 function buildBundle(locale: Locale, sources: string[]): FluentBundle {
   const bundle = new FluentBundle(locale, { useIsolating: false })
   for (const source of sources) {
@@ -94,13 +101,49 @@ export function readCookieLocale(): string | undefined {
 }
 
 export function readSavedLocale(): string | undefined {
+  const cookie = readCookieLocale()
+  if (cookie) return cookie
   try {
     const stored = localStorage.getItem(LOCALE_STORAGE_KEY)
     if (stored) return stored
   } catch {
     // Storage may be blocked.
   }
-  return readCookieLocale()
+  return undefined
+}
+
+export function clearLocaleCookie(): void {
+  if (typeof document === 'undefined') return
+  try {
+    document.cookie = `${LOCALE_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+  } catch {
+    // Cookie writes may be blocked.
+  }
+}
+
+/** Handle a cross-tab storage event; returns the next locale or undefined to ignore. */
+export function resolveStorageChange(
+  event: Pick<StorageEvent, 'key' | 'newValue'>,
+  languages: readonly string[],
+): Locale | undefined {
+  if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return undefined
+  if (event.key === null || event.newValue === null) {
+    clearLocaleCookie()
+    return resolveLocale(undefined, languages)
+  }
+  return resolveLocale(event.newValue, languages)
+}
+
+/** Recheck saved preference after async startup; returns a new locale only if another tab changed it. */
+export function shouldResyncLocale(deps: {
+  startupSaved: string | undefined
+  currentSaved: string | undefined
+  activeLocale: Locale
+  languages: readonly string[]
+}): Locale | undefined {
+  if (deps.currentSaved === deps.startupSaved) return undefined
+  const next = resolveLocale(deps.currentSaved, deps.languages)
+  return next === deps.activeLocale ? undefined : next
 }
 
 export function saveLocale(locale: Locale): void {
@@ -121,6 +164,7 @@ export function saveLocale(locale: Locale): void {
 
 const LIST_FORMATTERS = new Map<string, Intl.ListFormat>()
 const NUMBER_FORMATTERS = new Map<string, Intl.NumberFormat>()
+const PERCENT_FORMATTERS = new Map<string, Intl.NumberFormat>()
 
 export function listFormat(
   locale: Locale,
@@ -141,6 +185,15 @@ export function formatNumber(locale: Locale, value: number): string {
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale)
     NUMBER_FORMATTERS.set(locale, formatter)
+  }
+  return formatter.format(value)
+}
+
+export function formatPercent(locale: Locale, value: number): string {
+  let formatter = PERCENT_FORMATTERS.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'percent' })
+    PERCENT_FORMATTERS.set(locale, formatter)
   }
   return formatter.format(value)
 }

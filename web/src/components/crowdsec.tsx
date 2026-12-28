@@ -350,7 +350,7 @@ export function CrowdsecBand({ days }: { days: number }) {
   const chart = overTime(data, days, locale, t)
   const most = Math.max(1, ...chart.counts.map(totalOf))
   const total = totalOf(data.counts)
-  const attacksText = t('crowdsec-attack-count', { count: total, formatted: formatNumber(locale, total) })
+  const attacksText = t('crowdsec-attack-count', { count: total })
   return (
     <Panel
       title="CrowdSec"

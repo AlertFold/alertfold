@@ -62,11 +62,7 @@ function Found({ days, history }: { days: number; history: History }) {
     <div className="grid gap-14">
       <div>
         <p className="headline">
-          {t('trends-headline', {
-            count: began.length,
-            formatted: formatNumber(locale, began.length),
-            days,
-          })}
+          {t('trends-headline', { count: began.length, days })}
         </p>
         <p className="mt-1 text-muted-foreground empty:hidden">
           {history.truncated && `${t('trends-truncated')} `}
@@ -108,8 +104,8 @@ function Found({ days, history }: { days: number; history: History }) {
                     <TableRow key={row.nature}>
                       <TableCell>{natureLabel(row.nature, t)}</TableCell>
                       {[
-                        row.alerts,
-                        row.resolved,
+                        formatNumber(locale, row.alerts),
+                        formatNumber(locale, row.resolved),
                         row.median === undefined ? '–' : duration(row.median, t),
                         row.longest === undefined ? '–' : duration(row.longest, t),
                       ].map((value, index) => (
@@ -143,7 +139,7 @@ function Found({ days, history }: { days: number; history: History }) {
                       className="shrink-0 tabular-nums"
                       title={t('trends-reported-times', { count: row.reports })}
                     >
-                      {row.alerts}
+                      {formatNumber(locale, row.alerts)}
                     </span>
                   </div>
                   <div

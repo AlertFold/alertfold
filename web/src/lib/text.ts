@@ -18,21 +18,18 @@ export const lastDays = (days: number, t?: Translate) =>
 
 export const blockedNow = (count: number, t?: Translate, locale?: Locale) =>
   t
-    ? t('crowdsec-blocked-now', {
-        count,
-        formatted: locale ? formatNumber(locale, count) : count.toLocaleString(),
-      })
+    ? t('crowdsec-blocked-now', { count })
     : count === 0
       ? 'No address is blocked now'
-      : `${many(count, 'address is', 'addresses are')} blocked now`
+      : `${many(count, 'address is', 'addresses are', locale)} blocked now`
 
 /** "1 alert", "1,200 alerts". */
 export const many = (count: number, one: string, several = `${one}s`, locale?: Locale) =>
   `${locale ? formatNumber(locale, count) : count.toLocaleString()} ${count === 1 ? one : several}`
 
 /** Counted nature noun via catalog plural rules. */
-export const natureCount = (nature: Nature, count: number, t: Translate, locale: Locale) =>
-  t(`nature-${nature}-count`, { count, formatted: formatNumber(locale, count) })
+export const natureCount = (nature: Nature, count: number, t: Translate) =>
+  t(`nature-${nature}-count`, { count })
 
 /** "a", "a and b", "a, b and c". */
 export const listed = (

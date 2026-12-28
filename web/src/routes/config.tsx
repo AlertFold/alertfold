@@ -6,7 +6,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
-import type { Translate } from '@/lib/i18n'
+import { formatNumber, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { modulesOf } from '@/lib/modules'
 import { ago, exact } from '@/lib/time'
@@ -147,8 +147,8 @@ export function Sources() {
                       <TableCell className={CELL} title={last_event_at ? exact(last_event_at, locale) : undefined}>
                         {last_event_at ? ago(last_event_at, undefined, t) : t('config-nothing-yet')}
                       </TableCell>
-                      <TableCell className={`${CELL} text-right tabular-nums max-sm:hidden`}>{open}</TableCell>
-                      <TableCell className={`${CELL} text-right tabular-nums`}>{count}</TableCell>
+                      <TableCell className={`${CELL} text-right tabular-nums max-sm:hidden`}>{formatNumber(locale, open)}</TableCell>
+                      <TableCell className={`${CELL} text-right tabular-nums`}>{formatNumber(locale, count)}</TableCell>
                     </TableRow>
                   )
                 })}
