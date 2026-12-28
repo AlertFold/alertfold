@@ -416,8 +416,7 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
         // The first times were left out, and nobody would hear of it while it goes on.
-        let knows = member.knows && member.heard >= Some(now.1);
-        let unheard = skips(rules) && group.refs.is_empty() && !knows;
+        let unheard = skips(rules) && group.refs.is_empty() && member.heard < Some(now.1);
         // It keeps coming back, so its end is told if it does not.
         let held = rules.unstable(member.incident.episode)
             && (now.0 == Status::Resolved || member.knows)
@@ -461,11 +460,7 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
     for member in &mut group.members {
         let incident = &member.incident;
         let resolved = incident.status == Status::Resolved;
-        let brief = first
-            && resolved
-            && member.told.is_none()
-            && incident.returned_as.is_none()
-            && rules.unstable(incident.episode);
+        let brief = first && resolved && member.told.is_none() && incident.returned_as.is_none();
         let sound = brief || noticed.contains(&incident.id);
         if sound {
             member.heard = member.heard.max(Some(incident.severity));
@@ -1573,6 +1568,27 @@ mod tests {
         assert_eq!(heard, [0, 10, 50]);
         // Without a wait there is nothing to leave out.
         assert_eq!(comes_and_goes("skip_brief = true").await, heard);
+    }
+
+    #[tokio::test]
+    async fn a_brief_critical_one_that_comes_back_less_severe_is_no_news() {
+        let story = Story::new(false, "preset = \"quiet\"");
+        let mut heard = Vec::new();
+        for minute in 0..=80 {
+            let severity = match minute {
+                0 | 24 => Some(Severity::Critical),
+                12 | 36 => Some(Severity::Warning),
+                _ => None,
+            };
+            if let Some(severity) = severity {
+                let events = vec![other("a", severity), Event::resolved("a")];
+                story.arrive(minute, events).await;
+            }
+            let log = story.at(minute, Vec::new()).await;
+            heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+        }
+        // The first time, and that it ended once it is calm.
+        assert_eq!(heard, [1, 66]);
     }
 
     #[tokio::test]

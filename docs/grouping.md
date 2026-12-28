@@ -163,7 +163,8 @@ You are always told about:
 - critical alerts, and those at or above `tell_from`, even if they became less severe before
   they ended
 - alerts that had to be sent and couldn't be, for example during a network outage
-- an alert that opens again within 30 minutes, however brief it is each time
+- an alert that opens again within 30 minutes, however brief it is each time. After you have
+  been told, it is like any other that [keeps coming back](#alerts-that-keep-coming-back)
 - many brief alerts in the same group: as many as the lowest number of `grow_at`, or
   `max_alerts` if it is lower, because something is happening. If `grow_at` is `[]`, there is
   no such limit
