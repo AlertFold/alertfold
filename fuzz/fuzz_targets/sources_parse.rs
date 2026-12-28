@@ -5,40 +5,34 @@ use alertfold_sdk::{Nature, Severity};
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 
-const ALL_KINDS: &[SourceKind] = &[
-    SourceKind::Events,
-    SourceKind::Alertmanager,
-    SourceKind::Gatus,
-    SourceKind::Diun,
-    SourceKind::Watchtower,
-    SourceKind::Trivy,
-    SourceKind::Crowdsec,
-    SourceKind::Fail2ban,
-    SourceKind::Beszel,
-    SourceKind::Healthchecks,
-    SourceKind::UptimeKuma,
-    SourceKind::Jobs,
-    SourceKind::Github,
-];
+macro_rules! source_kinds {
+    ($($variant:ident),+ $(,)?) => {
+        const ALL_KINDS: &[SourceKind] = &[$(SourceKind::$variant),+];
 
-// Fails to compile if a new SourceKind variant is added without updating ALL_KINDS.
-const fn _assert_all_kinds(kind: SourceKind) {
-    match kind {
-        SourceKind::Events
-        | SourceKind::Alertmanager
-        | SourceKind::Gatus
-        | SourceKind::Diun
-        | SourceKind::Watchtower
-        | SourceKind::Trivy
-        | SourceKind::Crowdsec
-        | SourceKind::Fail2ban
-        | SourceKind::Beszel
-        | SourceKind::Healthchecks
-        | SourceKind::UptimeKuma
-        | SourceKind::Jobs
-        | SourceKind::Github => {}
-    }
+        // Single source of truth: fails to compile if a SourceKind variant is added.
+        const fn _assert_all_kinds(kind: SourceKind) {
+            match kind {
+                $(SourceKind::$variant => {})+
+            }
+        }
+    };
 }
+
+source_kinds!(
+    Events,
+    Alertmanager,
+    Gatus,
+    Diun,
+    Watchtower,
+    Trivy,
+    Crowdsec,
+    Fail2ban,
+    Beszel,
+    Healthchecks,
+    UptimeKuma,
+    Jobs,
+    Github,
+);
 
 const GITHUB_EVENTS: &[&str] = &[
     "dependabot_alert",
