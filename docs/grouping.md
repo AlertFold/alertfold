@@ -20,13 +20,59 @@ Only alerts of the same nature are grouped. The web interface always lists every
 separately.
 
 It is also sent again when the group grows to 5, 15 and 40 open alerts, so you notice that a
-problem is spreading.
+problem is spreading. Use a [preset](#presets) to be notified more or less often.
+
+## Presets
+
+`preset` sets how much noise a destination makes. You don't need to change anything else:
+
+```toml
+[destinations.grouping]
+preset = "quiet"
+```
+
+- `"loud"` notifies you of every warning that joins a group and of every time an alert comes
+  back. It also reminds you of open warnings, and sooner.
+- `"balanced"` is the default.
+- `"quiet"` holds alerts that aren't critical for a minute, so that others can join them, and
+  keeps groups open for longer. It notifies you less often when an alert keeps coming back,
+  when a group grows and when a critical alert stays open.
+
+With all of them, a critical alert is sent immediately, and you are notified when an alert
+gets worse, keeps coming back or spreads.
+
+| Option | `"loud"` | `"balanced"` | `"quiet"` |
+|---|---|---|---|
+| `window_seconds` | `120` | `120` | `600` |
+| `max_minutes` | `15` | `15` | `60` |
+| `wait_seconds` | `0` | `0` | `60` |
+| `update_seconds` | `10` or `60` | `10` or `60` | `30` or `300` |
+| `tell_from` | `"warning"` | `"critical"` | `"critical"` |
+| `quiet_after` | `0` | `3` | `2` |
+| `grow_at` | `[5, 15, 40]` | `[5, 15, 40]` | `[10, 40]` |
+| `remind_after` | `[30, 60, 240, 1440]` | `[60, 240, 1440]` | `[240, 1440]` |
+| `remind_from` | `"warning"` | `"critical"` | `"critical"` |
+
+The second number of `update_seconds` is for [messages that can't be edited](#options).
+Options that you set yourself take precedence over the preset, and the options that aren't in
+the table don't depend on it. If you set a preset for a nature, it also replaces what the
+destination sets for the options of the table:
+
+```toml
+[destinations.grouping]
+preset = "quiet"
+by = ["server"]
+
+[destinations.grouping.natures.outage]
+preset = "loud"          # still grouped by server
+```
 
 ## Options
 
 | Option | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
+| `preset` | `"balanced"` | How much noise to make: `"loud"`, `"balanced"` or `"quiet"`. It changes the defaults below. See [Presets](#presets) |
 | `by` | `[]` | What alerts must have in common, besides their nature: `"server"`, `"site"`, `"image"`, `"repository"`, `"address"`, `"source"`, `"service"`, `"severity"` or `"labels.NAME"`. If there are several, all of them must match |
 | `window_seconds` | `120` | Maximum time since the last alert for a new one to join the group |
 | `max_minutes` | `15` | Maximum age of a group. Later alerts start a new one |
@@ -104,8 +150,8 @@ back. Its message says so, instead of listing it again:
 > 🟠 **Shop is slow**\
 > 🔁 3rd time in 20m
 
-The first three times, you are notified. While other alerts of the same message are open,
-the first two follow `tell_from`, like any other alert that joins. The third always
+By default, you are notified the first three times. While other alerts of the same message are open,
+the first two follow `tell_from`, like any other alert that joins. The last one always
 notifies you, whatever `tell_from` says, so that you know that it keeps coming back.
 
 From then on Alertfold only updates the message, until the alert has been calm for 30
@@ -123,15 +169,15 @@ now, or that it continued, instead of that it is resolved.
 Where messages can't be edited, such as in email, Alertfold sends nothing while the alert
 keeps coming back, and tells you that it is resolved after 30 calm minutes.
 
-Use `quiet_after` to change the number of times, or set it to `0` to be notified of all of
+Use `quiet_after` or a [preset](#presets) to change the number of times, or set it to `0` to be notified of all of
 them. This doesn't apply to alerts that `alone_from` sends in a message of their own, or to
 destinations without grouping. Their messages still say how many times it came back.
 
 ## Reminders
 
-If a critical alert is still open after 1 hour, 4 hours and 24 hours, and nobody has
-acknowledged it, Alertfold sends its message again to notify you. After that it does so every
-24 hours. The message says so:
+By default, if a critical alert is still open after 1 hour, 4 hours and 24 hours, and nobody
+has acknowledged it, Alertfold sends its message again to notify you. After that it does so
+every 24 hours. The message says so:
 
 > 🔴 **Database is down**\
 > ⏰ Still open after 4h 0m
