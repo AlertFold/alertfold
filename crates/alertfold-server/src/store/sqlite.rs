@@ -715,7 +715,7 @@ fn act(
             // They will hear of it when the silence ends, or if it gets worse than what is
             // silenced, however bad it was the other times.
             t.execute(
-                "UPDATE deliveries SET knows = 0 WHERE incident_id = ?1",
+                "UPDATE deliveries SET knows = 0, heard = NULL WHERE incident_id = ?1",
                 params![id],
             )?;
         }
@@ -1317,15 +1317,17 @@ fn told(
     shared: Option<i64>,
 ) -> Result<()> {
     let incident = &pending.incident;
+    // If somebody silenced it since, what it had heard before no longer counts.
+    let same: bool = t.query_row(
+        "SELECT count(*) = ?2 FROM changes WHERE incident_id = ?1 AND kind = 'silenced'",
+        params![incident.id, pending.silences],
+        |row| row.get(0),
+    )?;
+    let heard = pending.heard.filter(|_| same);
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
-         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8,
-                -- Not if somebody silenced it since.
-                ?9 AND ?11 = (
-                    SELECT count(*) FROM changes WHERE incident_id = ?1 AND kind = 'silenced'),
-                ?10
-         FROM incidents WHERE id = ?1
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents WHERE id = ?1
          ON CONFLICT DO UPDATE SET
              revision = excluded.revision, status = excluded.status,
              severity = excluded.severity, refs = excluded.refs,
@@ -1340,10 +1342,9 @@ fn told(
             incident.severity.as_str(),
             to_json(&refs)?,
             shared,
-            pending.heard.map(Severity::as_str),
-            pending.knows,
+            heard.map(Severity::as_str),
+            pending.knows && same,
             pending.tell_at.map(Timestamp::as_millisecond),
-            pending.silences,
         ],
     )?;
     Ok(())

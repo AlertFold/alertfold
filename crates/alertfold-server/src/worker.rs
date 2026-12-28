@@ -1339,6 +1339,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_that_is_silenced_makes_a_sound_each_time_that_it_gets_worse() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.at(30, a(Severity::Info)).await;
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            story.work().await;
+            for (minute, severity) in [(40, Severity::Warning), (41, Severity::Critical)] {
+                let log = story.at(minute, a(severity)).await;
+                assert_eq!(sounds(&log), 1, "{can_edit} {severity} {log:?}");
+            }
+            // And now they heard it all.
+            story.at(42, a(Severity::Warning)).await;
+            assert_eq!(sounds(&story.at(43, a(Severity::Critical)).await), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn a_silence_while_the_message_is_on_its_way_is_not_forgotten() {
         use crate::store::{Action, Next};
         for what in ["", "gets worse", "silence ends"] {
@@ -1365,7 +1386,11 @@ mod tests {
             let refs = group.refs.clone();
             let delivered = store.group_delivered("ops", settled, refs, story.now());
             delivered.await.unwrap();
-            let log = story.at(31, a(Severity::Critical)).await;
+            if what.is_empty() {
+                let log = story.at(31, a(Severity::Warning)).await;
+                assert_eq!(sounds(&log), 1, "{log:?}");
+            }
+            let log = story.at(32, a(Severity::Critical)).await;
             assert_eq!(sounds(&log), 1, "{what} {log:?}");
         }
     }
