@@ -38,6 +38,8 @@ problem is spreading.
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
 | `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
 | `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. If you set it, no number can be higher than the `max_alerts` that applies there. `[]` to never do it |
+| `remind_after` | `[60, 240, 1440]` | Minutes after which an alert that is still open, and that nobody has acknowledged, notifies you again, each from `30` to `43200`. The highest one repeats. `[]` to never do it. See [Reminders](#reminders) |
+| `remind_from` | `"critical"` | Send reminders of alerts of this severity or higher: `"critical"`, `"warning"`, `"info"` or `"never"` |
 
 You can override any option for a specific nature:
 
@@ -105,6 +107,29 @@ keeps coming back, and tells you that it is resolved after 30 calm minutes.
 Use `quiet_after` to change the number of times, or set it to `0` to be notified of all of
 them. This doesn't apply to alerts that `alone_from` sends in a message of their own, or to
 destinations without grouping. Their messages still say how many times it came back.
+
+## Reminders
+
+If a critical alert is still open after 1 hour, 4 hours and 24 hours, and nobody has
+acknowledged it, Alertfold sends its message again to notify you. After that it does so every
+24 hours. The message says so:
+
+> 🔴 **Database is down**\
+> ⏰ Still open after 4h 0m
+
+- The time counts from when the alert became critical, or whatever severity it has now.
+- A group sends one reminder for all its alerts, when the oldest one that still needs
+  reminders is due. The message names first the alerts that it is about.
+- Acknowledge the alert to stop its reminders. If you release it, the time counts again from
+  that moment, or it joins the next reminder of its group if there is one.
+- While it is silenced there are none, and it doesn't change those of other alerts. One that
+  was due by then is sent as soon as you remove the silence.
+- After any other notification of the same message, the next reminder comes at least 30
+  minutes later, unless you remove a silence.
+
+Use `remind_after` to change when they are sent, and `remind_from` to change for which
+alerts. Alerts that `alone_from` sends in a message of their own have reminders too.
+Destinations without grouping have none.
 
 ## Group templates
 

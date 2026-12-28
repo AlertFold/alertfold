@@ -53,6 +53,7 @@ const MADE = [
   'duration',
   'quiet',
   'recurrence',
+  'still_open',
   'continuation',
   'returned_as',
   'severity',

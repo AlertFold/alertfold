@@ -180,12 +180,12 @@ mod tests {
             .iter()
             .map(|name| format!("[[sources.jobs]]\nname = \"{name}\"\nmax_silence = \"26h\"\n"))
             .collect();
-        // Cargo sets it for the tests.
         let config = Config::parse(&format!(
             "[web]\nno_password = true\n[[sources]]\nname = \"cron\"\nkind = \"jobs\"\n\
-             token = {{ env = \"CARGO_MANIFEST_DIR\" }}\n{jobs}"
+             token = {{ env = \"X\" }}\n{jobs}"
         ));
-        let config = config.unwrap().read_secrets().unwrap();
+        let token = |_| Ok("jobs-token-0123456789-0123456789".into());
+        let config = config.unwrap().with_secrets(token).unwrap();
         let (stop, stopped) = watch::channel(false);
         let app = App::start(config.access, config.settings, store.clone(), &stopped).await;
         (app.unwrap().0, stop)

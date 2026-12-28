@@ -29,6 +29,7 @@ const CONDITIONS = [
   ['acknowledged_by', 'somebody is on it'],
   ['silenced', 'it is silenced'],
   ['recurrence', 'it keeps coming back'],
+  ['still_open', 'it is a reminder'],
   ['count > 1', 'it was reported more than once'],
   ["severity == 'critical'", 'it is critical'],
 ]

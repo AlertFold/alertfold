@@ -34,8 +34,8 @@ try/send-alerts.py storm attack           # in another terminal
 
 The scenarios that it is given happen at the same time, and `--list` says which there
 are. Use a channel for tests. The secrets go in `.env`, which Git ignores, and
-`ALERTFOLD_EVENTS_SECRET` can be any long text, such as what `openssl rand -hex 32`
-says. While the alerts are open, press the buttons in http://127.0.0.1:8080 too.
+`ALERTFOLD_EVENTS_SECRET` can be any text of at least 32 characters, such as what
+`openssl rand -hex 32` says. While the alerts are open, press the buttons in http://127.0.0.1:8080 too.
 
 - `crates/alertfold-sdk` (Apache-2.0) is the event format and the client. It
   never depends on the server, or on anything copyleft.

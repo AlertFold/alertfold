@@ -237,6 +237,10 @@ quiet: string | null,
  */
 recurrence: string | null, 
 /**
+ * How long it has been open, if the message is a reminder.
+ */
+still_open: string | null, 
+/**
  * How it came back, if it did after it ended.
  */
 continuation: string | null, id: number, source: string, status: Status, nature: Nature, severity: Severity, title: string, summary: string, service: string | null, labels: { [key in string]: string }, links: Array<Link>, 
