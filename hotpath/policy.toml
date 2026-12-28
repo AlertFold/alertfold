@@ -3,7 +3,9 @@
 # Docs: https://hotpath.rs/cloud
 
 [functions]
-min_percent_total = 2
+# All of them. The store is almost everything there is to run, so with a limit nobody
+# would know that reading what a tool sends or writing a message got slower.
+min_percent_total = 0
 
 # Instruction counts (icount) from a Callgrind or merged run: usually
 # deterministic across runs, so a small change is already a real one.

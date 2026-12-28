@@ -147,7 +147,7 @@ async fn deliver(
                 black_box(template::standard(&pending.incident));
                 store.delivered(destination, &pending, refs()).await?;
             }
-            Next::Group(pending) => {
+            Next::Group(mut pending) => {
                 let members = pending.members.iter();
                 black_box(template::standard_group(&Group {
                     id: pending.id,
@@ -157,6 +157,8 @@ async fn deliver(
                     list: 15,
                     page: None,
                 }));
+                // The first message makes a sound, and the others change it.
+                pending.sounded = pending.refs.is_empty().then_some(now);
                 let not_before = now.checked_add(SignedDuration::from_secs(10))?;
                 store
                     .group_delivered(destination, pending, refs(), not_before)
