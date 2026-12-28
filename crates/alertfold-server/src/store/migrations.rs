@@ -70,6 +70,9 @@ const MIGRATIONS: &[&str] = &[
          SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
          WHERE d.shared_id = shared_messages.id AND d.status = 'open'
            AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows);",
+    // 9: alerts that become urgent in a group that failed.
+    "-- How severe it was the last time that it was tried, until it is delivered.
+     ALTER TABLE deliveries ADD COLUMN tried TEXT;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

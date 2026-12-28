@@ -1,7 +1,7 @@
 //! Keeps everything in a file, with nothing to install.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     str::FromStr,
     sync::{Arc, Mutex, PoisonError},
@@ -262,9 +262,16 @@ impl Store for Sqlite {
                 Next::One(one) => std::slice::from_mut(&mut **one),
                 Next::Group(group) => &mut group.members,
             };
-            // Only for those that may have a reminder, as it reads all their changes.
             for member in members {
                 let incident = &member.incident;
+                if member.waits() {
+                    t.execute(
+                        "UPDATE deliveries SET tried = ?3
+                         WHERE incident_id = ?1 AND destination = ?2 AND tried IS NOT ?3",
+                        params![incident.id, destination, incident.severity.as_str()],
+                    )?;
+                }
+                // Only for those that may have a reminder, as it reads all their changes.
                 let rules = grouping.get(&incident.nature);
                 if incident.status == Status::Open
                     && incident.acknowledged_by.is_none()
@@ -1107,19 +1114,15 @@ fn share(
                 |row| row.get(0),
             )
             .optional()?;
-        let urgent = rules.tell_from.includes(incident.severity);
         let id = match there_is {
             Some(id) => {
                 t.execute(
-                    "UPDATE shared_messages SET joined_at = ?2,
-                            not_before = iif(?3 AND NOT sent, ?2, not_before)
-                     WHERE id = ?1",
-                    params![id, now, urgent],
+                    "UPDATE shared_messages SET joined_at = ?2 WHERE id = ?1",
+                    params![id, now],
                 )?;
                 id
             }
             None => {
-                let wait = if urgent { 0 } else { rules.wait_seconds };
                 t.execute(
                     "INSERT INTO shared_messages
                          (destination, nature, key, created_at, joined_at, not_before)
@@ -1129,7 +1132,7 @@ fn share(
                         incident.nature.as_str(),
                         key,
                         now,
-                        now + i64::from(wait) * 1_000,
+                        now + i64::from(rules.wait_seconds) * 1_000,
                     ],
                 )?;
                 t.last_insert_rowid()
@@ -1140,13 +1143,6 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
-        // One that was as urgent the last time, and could not be sent, is no news.
-        let known = before.as_ref().is_some_and(|before| {
-            before.shared == Some(id) && before.failed && rules.tell_from.includes(before.severity)
-        });
-        if urgent && !known && there_is.is_some() {
-            try_early(t, id, now)?;
-        }
         if let Some(before) = before
             && before.shared == Some(id)
         {
@@ -1156,8 +1152,8 @@ fn share(
     hurry(t, destination, grouping, now)
 }
 
-/// An urgent alert has just joined a message that may be waiting after a failure. It
-/// does not wait, but only once until something is delivered: the destination may
+/// There is an urgent alert in a message that may be waiting after a failure. It does
+/// not wait, but only once until something is delivered: the destination may
 /// still be down, and many at once would not let it rest.
 fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     // Not a silenced one, which holds nothing back, nor one that never failed and
@@ -1197,9 +1193,6 @@ struct Previous {
     nature: Option<Nature>,
     heard: Option<Severity>,
     knows: bool,
-    severity: Severity,
-    /// Whether the destination still does not know all of it, after some attempt.
-    failed: bool,
 }
 
 fn previous(
@@ -1211,7 +1204,7 @@ fn previous(
         return Ok(None);
     }
     Ok(t.query_row(
-        "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed, s.nature
+        "SELECT p.id, d.shared_id, d.heard, d.knows, s.nature
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
              LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
@@ -1223,8 +1216,6 @@ fn previous(
                 incident: row.get("id")?,
                 shared: row.get("shared_id")?,
                 knows: row.get("knows")?,
-                severity: required(row, "severity", parse)?,
-                failed: row.get("failed")?,
                 heard: optional(row, "heard", parse)?,
                 nature: optional(row, "nature", parse)?,
             })
@@ -1263,6 +1254,7 @@ impl Previous {
         // If it could not be sent, that is still so: the wait does not start again.
         t.execute(
             "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
+                    tried = p.tried,
                     next_attempt_at = max(d.next_attempt_at, p.next_attempt_at)
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
@@ -1277,34 +1269,55 @@ impl Previous {
     }
 }
 
-/// A message stops waiting for others when one that it tells becomes urgent.
+/// A message does not wait when one that it tells is urgent: neither for others to join
+/// it, nor after a failure if that is news.
 fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
-    let waiting = t
-        .prepare(
-            "SELECT s.id, s.nature, i.severity
-             FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
-                 JOIN known_incidents i ON i.id = d.incident_id
-             WHERE s.destination = ?1 AND NOT s.sent AND s.not_before > ?2
-               AND i.silenced_by IS NULL",
-        )?
-        .query_map(params![destination, now], |row| {
-            Ok((
-                row.get("id")?,
-                required(row, "nature", parse)?,
-                required(row, "severity", parse)?,
-            ))
-        })?
-        .collect::<std::result::Result<Vec<(i64, Nature, Severity)>, _>>()?;
-    for (id, nature, severity) in waiting {
-        if grouping
-            .get(&nature)
-            .is_some_and(|rules| rules.tell_from.includes(severity))
-        {
-            t.execute(
-                "UPDATE shared_messages SET not_before = ?2 WHERE id = ?1",
-                params![id, now],
-            )?;
+    let mut waiting = t.prepare(
+        "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds, i.severity,
+                d.severity AS told, iif(d.knows, d.heard, NULL) AS heard, d.tried, d.attempts
+         FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
+             JOIN known_incidents i ON i.id = d.incident_id
+         WHERE s.destination = ?1 AND i.silenced_by IS NULL AND i.status <> 'resolved'
+           AND (NOT s.sent AND s.not_before > ?2
+               OR NOT s.tried_early AND s.id IN (
+                   SELECT shared_id FROM deliveries
+                   WHERE destination = ?1 AND attempts > 0 AND next_attempt_at > ?2))",
+    )?;
+    let mut waiting = waiting.query(params![destination, now])?;
+    let (mut held, mut news) = (BTreeSet::new(), BTreeSet::new());
+    while let Some(row) = waiting.next()? {
+        let Some(rules) = grouping.get(&required(row, "nature", parse)?) else {
+            continue;
+        };
+        let urgent = |severity| rules.tell_from.includes(severity);
+        if !urgent(required(row, "severity", parse)?) {
+            continue;
         }
+        let id: i64 = row.get("id")?;
+        if row.get("holds")? {
+            held.insert(id);
+        }
+        // What was already as urgent when it was told, or when it failed, is not news.
+        let tried = optional(row, "tried", parse)?;
+        let known = [
+            optional(row, "told", parse)?,
+            optional(row, "heard", parse)?,
+            tried,
+        ];
+        // It may have failed before `tried` was written down.
+        let unsure = tried.is_none() && row.get::<_, i64>("attempts")? > 0;
+        if !unsure && !known.into_iter().flatten().any(urgent) {
+            news.insert(id);
+        }
+    }
+    for id in held {
+        t.execute(
+            "UPDATE shared_messages SET not_before = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+    }
+    for id in news {
+        try_early(t, id, now)?;
     }
     Ok(())
 }
@@ -1422,7 +1435,7 @@ fn told(
              severity = excluded.severity, refs = excluded.refs,
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
-             attempts = 0, last_error = NULL",
+             attempts = 0, last_error = NULL, tried = NULL",
         params![
             incident.id,
             destination,
@@ -1557,6 +1570,30 @@ mod tests {
         for end in ["db", "db-wal", "db-shm"] {
             let _ = std::fs::remove_file(path.with_extension(end));
         }
+    }
+
+    #[tokio::test]
+    async fn several_urgent_ones_update_their_group_once() {
+        let store = Sqlite::in_memory().unwrap();
+        let wait = "wait_seconds = 300";
+        let keys = ["a", "b", "c"];
+        for key in keys {
+            send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+        }
+        share(&store, wait, 0).await;
+        let count = "CREATE TEMP TABLE updates (id INTEGER);
+            CREATE TEMP TRIGGER counts AFTER UPDATE OF not_before ON shared_messages
+            BEGIN INSERT INTO updates VALUES (new.id); END;";
+        store.run(|t| Ok(t.execute_batch(count)?)).await.unwrap();
+        for key in keys {
+            send(&store, Event::Firing(details(key, Severity::Critical)), 5).await;
+        }
+        share(&store, wait, 5).await;
+        let updates: i64 = store
+            .run(|t| Ok(t.query_row("SELECT count(*) FROM updates", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(updates, 1);
     }
 
     #[tokio::test]

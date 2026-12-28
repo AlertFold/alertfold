@@ -56,11 +56,15 @@ macro_rules! store_suite {
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
             one_that_waits_is_told_at_once_when_it_becomes_urgent,
+            one_that_ended_is_not_urgent,
             what_could_not_be_sent_goes_together,
             a_group_that_failed_is_tried_again_as_a_whole,
             repeats_after_a_long_outage_allow_at_most_one_early_retry,
             a_change_after_a_long_outage_hurries_the_whole_group,
             an_urgent_one_gets_one_early_attempt_for_its_group,
+            one_that_becomes_urgent_gives_an_early_attempt_to_its_group,
+            what_becomes_urgent_on_its_way_gives_an_early_attempt,
+            what_is_no_news_gives_no_early_attempt,
             what_happens_to_an_urgent_one_gives_no_other_early_attempt,
             one_that_comes_back_was_still_not_delivered,
             one_that_comes_back_does_not_use_the_early_attempt,
@@ -1099,6 +1103,36 @@ pub async fn one_that_waits_is_told_at_once_when_it_becomes_urgent<S: Store>(
     }
 }
 
+pub async fn one_that_ended_is_not_urgent<S: Store>(new: impl AsyncFn() -> S) {
+    let wait = "wait_seconds = 300";
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    // "a" was already waiting, and "b" joins.
+    for key in ["a", "b"] {
+        for another in [false, true] {
+            let what = format!("{key}, {another}");
+            let store = new().await;
+            send(&store, firing("a", warning), 0).await;
+            share(&store, wait, 0).await;
+            send(&store, firing(key, critical), 5).await;
+            send(&store, Event::resolved(key), 6).await;
+            if another {
+                send(&store, firing("c", critical), 6).await;
+            }
+            share(&store, wait, 7).await;
+            let next = store.next_attempt("ops").await.unwrap();
+            assert_eq!(next, Some(at(if another { 7 } else { 300 })), "{what}");
+        }
+    }
+
+    // Nor does it start a message at once.
+    let store = new().await;
+    send(&store, firing("a", critical), 0).await;
+    send(&store, Event::resolved("a"), 1).await;
+    share(&store, wait, 2).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(302)));
+}
+
 pub async fn what_could_not_be_sent_goes_together<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
     for (key, second) in [("a", 0), ("b", 1_000), ("c", 5_000)] {
@@ -1260,6 +1294,125 @@ pub async fn an_urgent_one_gets_one_early_attempt_for_its_group<S: Store>(
         join(&store, config, "b", severity, 5).await;
         assert_eq!(next_group(&store, 5).await.is_some(), early, "{config}");
     }
+}
+
+/// Fails all that waits of the next group, as the worker does.
+async fn fail_group(store: &dyn Store, second: i64, next: i64) {
+    let group = next_group(store, second).await.unwrap();
+    let waiting = group.members.iter().filter(|member| member.waits());
+    let ids = waiting.map(|member| member.incident.id).collect();
+    let failed = store.failed("ops", ids, "no".into(), at(next));
+    failed.await.unwrap();
+}
+
+pub async fn one_that_becomes_urgent_gives_an_early_attempt_to_its_group<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    // Also if the message was sent, and what failed is a change.
+    for sent in [false, true] {
+        let store = new().await;
+        for key in ["a", "b", "c"] {
+            send(&store, firing(key, warning), 0).await;
+        }
+        share(&store, "", 0).await;
+        if sent {
+            assert_eq!(keys(&store, 0).await.len(), 3);
+            send(&store, firing("d", warning), 1).await;
+            share(&store, "", 1).await;
+        }
+        fail_group(&store, 1, 900).await;
+
+        send(&store, firing("a", critical), 5).await;
+        share(&store, "", 5).await;
+        let next = store.next_attempt("ops").await.unwrap();
+        assert_eq!(next, Some(at(5)), "sent: {sent}");
+        fail_group(&store, 5, 905).await;
+
+        // The next ones wait, whether they join or were there.
+        for (key, second) in [("b", 6), ("c", 7), ("e", 8)] {
+            send(&store, firing(key, critical), second).await;
+            share(&store, "", second).await;
+            assert!(next_group(&store, second).await.is_none());
+            let next = store.next_attempt("ops").await.unwrap();
+            assert_eq!(next, Some(at(905)), "sent: {sent}");
+        }
+        assert_eq!(keys(&store, 905).await.len(), if sent { 5 } else { 4 });
+    }
+}
+
+pub async fn what_becomes_urgent_on_its_way_gives_an_early_attempt<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    // The message that fails still says that it is a warning.
+    send(&store, Event::Firing(details("a", Severity::Critical)), 1).await;
+    let ids = vec![group.members[0].incident.id];
+    let failed = store.failed("ops", ids, "no".into(), at(900));
+    failed.await.unwrap();
+    share(&store, "", 2).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(2)));
+}
+
+pub async fn what_is_no_news_gives_no_early_attempt<S: Store>(new: impl AsyncFn() -> S) {
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    let waits = async |store: &S, config, second, what| {
+        share(store, config, second).await;
+        let next = store.next_attempt("ops").await.unwrap();
+        assert_eq!(next, Some(at(900)), "{what}");
+    };
+
+    // It was told as critical before it was a warning for a while.
+    let store = new().await;
+    send(&store, firing("a", critical), 0).await;
+    share(&store, "", 0).await;
+    keys(&store, 0).await;
+    send(&store, firing("a", warning), 1).await;
+    fail_group(&store, 1, 900).await;
+    send(&store, firing("a", critical), 2).await;
+    send(&store, firing("b", warning), 2).await;
+    waits(&store, "", 2, "told").await;
+
+    // It was already critical when it failed.
+    let store = new().await;
+    send(&store, firing("a", critical), 0).await;
+    share(&store, "", 0).await;
+    fail_group(&store, 0, 900).await;
+    waits(&store, "", 1, "failed").await;
+    send(&store, firing("b", critical), 2).await;
+    share(&store, "", 2).await;
+    // What it did not use is for the next one.
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(2)));
+
+    let failed = async |other: bool| {
+        let store = new().await;
+        send(&store, firing("a", warning), 0).await;
+        if other {
+            send(&store, firing("b", warning), 0).await;
+        }
+        share(&store, "", 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+        let failed = store.failed("ops", ids.clone(), "no".into(), at(900));
+        failed.await.unwrap();
+        send(&store, firing("a", critical), 1).await;
+        (store, ids[0])
+    };
+    // Somebody silenced it once it was critical, or it ended.
+    let (store, id) = failed(true).await;
+    assert!(act(&store, id, Action::Silence(None), 2).await);
+    waits(&store, "", 3, "silenced").await;
+    let (store, _) = failed(true).await;
+    send(&store, Event::resolved("a"), 2).await;
+    waits(&store, "", 3, "ended").await;
+    // Or that is not urgent there.
+    let (store, _) = failed(false).await;
+    waits(&store, "tell_from = \"never\"", 3, "never").await;
 }
 
 pub async fn what_happens_to_an_urgent_one_gives_no_other_early_attempt<S: Store>(
