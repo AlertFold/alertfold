@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::Sha256;
 use tokio::{net::TcpListener, sync::watch};
 
-const TOKEN: &str = "fixtures-token-0123456789";
+const TOKEN: &str = "fixtures-token-0123456789-0123456789";
 
 /// Sorted by name, which is the order in which they are sent.
 fn list(folder: &Path) -> Vec<PathBuf> {

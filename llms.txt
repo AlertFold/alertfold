@@ -6,7 +6,7 @@ This file is for AI agents that install, configure, call or change Alertfold. It
 
 ## Concepts
 
-- **Source**: a tool that sends alerts. Each `[[sources]]` has a `name`, a `kind` and its own `token` of at least 16 characters. The token identifies the source, and `kind` decides how the body is parsed.
+- **Source**: a tool that sends alerts. Each `[[sources]]` has a `name`, a `kind` and its own `token` of at least 32 characters. The token identifies the source, and `kind` decides how the body is parsed.
 - **Destination**: where alerts are delivered. Each `[[destinations]]` has a `name` and exactly one channel table, such as `[destinations.slack]`.
 - **Route**: sends alerts to destinations by `natures`, `sources` and `min_severity`. All matching routes apply, not only the first. Without routes, every alert goes to every destination.
 - **Nature**: `outage`, `degradation`, `security`, `vulnerability`, `update` or `task`.
@@ -39,6 +39,7 @@ url = "https://ntfy.example.com"
 topic = "alerts"
 ```
 
+- The `token` of a source and the `secret` of a webhook need at least 32 characters, and the web `password` at least 16. Generate them with `openssl rand -hex 32`.
 - Secrets are never written in the file. Use `{ env = "VARIABLE" }` or `{ file = "/run/secrets/name" }`.
 - Unknown fields are errors. Don't invent options: look them up in the example configuration.
 - Validate every change with `alertfold check --config alertfold.toml`. It also reads the secrets, so they must be set. It starts nothing.

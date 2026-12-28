@@ -631,7 +631,7 @@ Use a webhook to send alerts to your own programs:
 name = "archive"
 [destinations.webhook]
 url = "https://example.com/hooks/alertfold"
-secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }   # optional, signs each request
+secret = { env = "ALERTFOLD_WEBHOOK_SECRET" }   # optional, signs each request. At least 32 characters
 ```
 
 Alertfold sends a `POST` request with the alert as JSON when it opens, when its severity
