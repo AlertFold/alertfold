@@ -19,6 +19,7 @@ const MAX_ALERTS: u32 = 500;
 #[serde(deny_unknown_fields)]
 pub struct GroupingConfig {
     pub enabled: Option<bool>,
+    pub preset: Option<Preset>,
     pub by: Option<Vec<By>>,
     pub window_seconds: Option<u32>,
     pub max_minutes: Option<u32>,
@@ -35,6 +36,15 @@ pub struct GroupingConfig {
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
+}
+
+/// How much noise to make. It gives a value to what is not written, except `by`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    Loud,
+    Balanced,
+    Quiet,
 }
 
 /// What alerts need to have in common, besides their nature.
@@ -149,8 +159,45 @@ impl Rules {
         }
     }
 
-    fn change(self, config: &GroupingConfig) -> Self {
+    /// None of them makes a critical alert wait, nor hides that a problem comes back,
+    /// spreads or gets worse: they only change how often it is said.
+    fn preset(self, preset: Preset, can_edit: bool) -> Self {
+        let standard = Self {
+            by: self.by,
+            ..Self::standard(can_edit)
+        };
+        match preset {
+            Preset::Balanced => standard,
+            Preset::Loud => Self {
+                tell_from: From(Some(Severity::Warning)),
+                quiet_after: 0,
+                remind_after: vec![30, 60, 240],
+                remind_from: From(Some(Severity::Warning)),
+                ..standard
+            },
+            Preset::Quiet => Self {
+                window_seconds: 600,
+                max_minutes: 60,
+                wait_seconds: 60,
+                update_seconds: if can_edit { 30 } else { 300 },
+                quiet_after: 2,
+                grow_at: vec![10, 40],
+                remind_after: vec![240, 1_440],
+                ..standard
+            },
+        }
+    }
+
+    fn change(self, config: &GroupingConfig, can_edit: bool) -> Self {
         let config = config.clone();
+        let this = match config.preset {
+            Some(preset) => self.preset(preset, can_edit),
+            None => self,
+        };
+        this.with(config)
+    }
+
+    fn with(self, config: GroupingConfig) -> Self {
         Self {
             by: config.by.unwrap_or(self.by),
             window_seconds: config.window_seconds.unwrap_or(self.window_seconds),
@@ -328,7 +375,9 @@ impl GroupingConfig {
             .filter_map(|&nature| {
                 let own = self.natures.get(&nature).unwrap_or(&none);
                 let enabled = own.enabled.or(self.enabled).unwrap_or(true);
-                let rules = Rules::standard(can_edit).change(self).change(own);
+                let rules = Rules::standard(can_edit)
+                    .change(self, can_edit)
+                    .change(own, can_edit);
                 enabled.then_some((nature, rules))
             })
             .collect()
@@ -439,6 +488,55 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_only_gives_what_is_not_written() {
+        let config = config(
+            "preset = \"quiet\"\nby = [\"server\"]\nwait_seconds = 5\n\
+             [natures.task]\nwindow_seconds = 60\n\
+             [natures.security]\npreset = \"loud\"\nlist = 3",
+        );
+        config.validate().unwrap();
+        let rules = config.rules(true);
+        let outage = &rules[&Nature::Outage];
+        assert_eq!((outage.wait_seconds, outage.quiet_after), (5, 2));
+        let task = &rules[&Nature::Task];
+        assert_eq!((task.window_seconds, task.wait_seconds), (60, 5));
+        // That of a nature begins again, except for what they have in common.
+        let security = &rules[&Nature::Security];
+        assert_eq!((security.wait_seconds, security.quiet_after), (0, 0));
+        assert_eq!((security.list, &security.by), (3, &outage.by));
+    }
+
+    #[test]
+    fn balanced_is_the_default() {
+        for can_edit in [true, false] {
+            let balanced = config("preset = \"balanced\"").rules(can_edit);
+            assert_eq!(balanced, config("").rules(can_edit));
+        }
+    }
+
+    #[test]
+    fn a_preset_is_as_valid_as_what_somebody_writes() {
+        for preset in [Preset::Loud, Preset::Balanced, Preset::Quiet] {
+            for can_edit in [true, false] {
+                let rules = Rules::standard(can_edit).preset(preset, can_edit);
+                let written = GroupingConfig {
+                    window_seconds: Some(rules.window_seconds),
+                    max_minutes: Some(rules.max_minutes),
+                    max_alerts: Some(rules.max_alerts),
+                    wait_seconds: Some(rules.wait_seconds),
+                    update_seconds: Some(rules.update_seconds),
+                    list: Some(rules.list),
+                    quiet_after: Some(rules.quiet_after),
+                    grow_at: Some(rules.grow_at),
+                    remind_after: Some(rules.remind_after),
+                    ..GroupingConfig::default()
+                };
+                written.validate().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn reminders_are_further_apart_each_time() {
         let at = |minutes: i64| Timestamp::from_second(minutes * 60).unwrap();
         let next = |text: &str, now| {
@@ -512,6 +610,7 @@ mod tests {
             ("by = [\"advisory\"]", "by advisory"),
             ("tell_from = \"high\"", "or never"),
             ("lits = 1", "unknown field"),
+            ("preset = \"silent\"", "`loud`, `balanced`"),
         ] {
             let error = toml::from_str::<GroupingConfig>(text).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");

@@ -92,6 +92,7 @@ sound_from = "critical"
 # Combine alerts that arrive close together into one message. See
 # docs/grouping.md.
 # [destinations.grouping]
+# preset = "quiet"          # or "loud"
 # by = ["server"]
 # window_seconds = 120
 # natures.security = { enabled = false }

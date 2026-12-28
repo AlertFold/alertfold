@@ -1292,6 +1292,78 @@ mod tests {
         log.iter().filter(|line| line.starts_with("send")).count()
     }
 
+    /// In which minutes something makes a sound, of what happens until one of them.
+    async fn replay(can_edit: bool, more: &str, until: i64, events: &[(i64, Event)]) -> Vec<i64> {
+        let story = Story::new(can_edit, more);
+        let mut heard = Vec::new();
+        for minute in 0..=until {
+            let now = events.iter().filter(|(at, _)| *at == minute);
+            let now = now.map(|(_, event)| event.clone()).collect();
+            let sounds = sounds(&story.at(minute, now).await);
+            heard.extend(std::iter::repeat_n(minute, sounds));
+        }
+        heard
+    }
+
+    #[tokio::test]
+    async fn each_preset_makes_less_noise_and_none_hides_what_matters() {
+        use Severity::{Critical, Warning};
+        let spreads: Vec<_> = (0..20)
+            .map(|n| (n / 2, other(&format!("s{n}"), Warning)))
+            .collect();
+        let comes_back: Vec<_> = (0..6)
+            .flat_map(|n| {
+                let ends = (n * 10 + 5, Event::resolved("a"));
+                [(n * 10, other("a", Warning)), ends]
+            })
+            .collect();
+        let gets_worse = [(0, other("a", Warning)), (7, other("a", Critical))];
+        let with_others = [(0, other("a", Warning)), (3, other("b", Critical))];
+        let forgotten = [(0, other("a", Critical))];
+        for (name, until, events, [loud, balanced, quiet]) in [
+            (
+                "spreads",
+                20,
+                &spreads[..],
+                [&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9][..], &[0, 2, 7], &[1, 4]],
+            ),
+            (
+                "comes back",
+                65,
+                &comes_back,
+                [&[0, 10, 20, 30, 40, 50], &[0, 10, 20], &[1, 10]],
+            ),
+            // What is critical is heard at once in all of them.
+            ("gets worse", 20, &gets_worse, [&[0, 7], &[0, 7], &[1, 7]]),
+            ("with others", 20, &with_others, [&[0, 3], &[0, 3], &[1, 3]]),
+            (
+                "forgotten",
+                250,
+                &forgotten,
+                // One of half an hour comes a millisecond after, and this looks each minute.
+                [&[0, 31, 61, 240], &[0, 60, 240], &[0, 240]],
+            ),
+        ] {
+            for (preset, expected) in [("loud", loud), ("balanced", balanced), ("quiet", quiet)] {
+                let rules = format!("preset = \"{preset}\"");
+                let heard = replay(true, &rules, until, events).await;
+                assert_eq!(heard, expected, "{name}, {preset}");
+            }
+            let standard = replay(true, "", until, events).await;
+            assert_eq!(standard, balanced, "{name}: it is the default");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_email_does_not_hold_what_is_critical() {
+        let with_others = [
+            (0, other("a", Severity::Warning)),
+            (3, other("b", Severity::Critical)),
+        ];
+        let heard = replay(false, "preset = \"quiet\"", 20, &with_others).await;
+        assert_eq!(heard, [1, 3]);
+    }
+
     #[tokio::test]
     async fn what_keeps_coming_back_makes_a_sound_three_times() {
         let story = Story::new(true, "");
