@@ -176,7 +176,11 @@ updates: Array<Item>,
 /**
  * Whether there is something to do. If not, nobody has fixed it yet.
  */
-to_do: boolean, };
+to_do: boolean, 
+/**
+ * Whether nobody is on it yet.
+ */
+needs_somebody: boolean, };
 
 export type Flaw = { name: string, things: Array<Subject>, 
 /**
@@ -197,6 +201,10 @@ things: Array<Thing>,
  * The vulnerabilities that several of them have. Not all, if there are many.
  */
 flaws: Array<Flaw>, flaws_total: number, 
+/**
+ * Whether an alert has so many that it does not name them all.
+ */
+flaws_cut: boolean, 
 /**
  * The latest updates that were made.
  */

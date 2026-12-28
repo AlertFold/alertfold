@@ -272,6 +272,10 @@ pub trait Store: Send + Sync {
     /// What these sources first told after `from`, the latest first.
     async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
+    /// What these sources have open, however old it is, and what they last said after
+    /// `from`. In the same order.
+    async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
+
     /// Whether something that the destination has to know keeps failing.
     async fn stuck(&self, destination: &str) -> Result<bool>;
 

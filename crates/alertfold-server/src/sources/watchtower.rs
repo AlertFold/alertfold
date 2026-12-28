@@ -117,6 +117,11 @@ pub fn step(incident: &Incident) -> Option<Step> {
     }
 }
 
+/// The image of the container, with its tag.
+pub fn image(incident: &Incident) -> &str {
+    incident.summary.lines().next().unwrap_or_default()
+}
+
 impl Container {
     fn name(&self) -> &str {
         self.name.trim_start_matches('/')

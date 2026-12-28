@@ -7,9 +7,9 @@ use std::{
     sync::Arc,
 };
 
-use alertfold_sdk::{Severity, Subject, SubjectKind};
+use alertfold_sdk::{Details, Severity, Subject, SubjectKind};
 use axum::{extract::State, response::Response};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
     incident::{Incident, Status},
     settings::SourceKind,
     sources::{self, watchtower::Step},
+    store::{self, Store},
     subjects::Known,
 };
 
@@ -29,6 +30,12 @@ const KINDS: &[SourceKind] = &[
 ];
 /// Nobody says that an update was made by hand, so it does not wait for longer.
 const DAYS: u32 = 30;
+/// Each run of Watchtower says again what waits. If it does not for longer than this,
+/// and most run every day or every week, somebody made it.
+const DAYS_WITHOUT_REPEATING: u32 = 8;
+/// Diun may see an image some time after Watchtower installed it. If it is another
+/// one, the next run of Watchtower installs it too.
+const LATE: SignedDuration = SignedDuration::from_hours(24);
 const MAX_FLAWS: usize = 12;
 const MAX_UPDATED: usize = 12;
 
@@ -42,6 +49,8 @@ pub struct Software {
     /// The vulnerabilities that several of them have. Not all, if there are many.
     flaws: Vec<Flaw>,
     flaws_total: usize,
+    /// Whether an alert has so many that it does not name them all.
+    flaws_cut: bool,
     /// The latest updates that were made.
     updated: Vec<Item>,
 }
@@ -61,6 +70,8 @@ struct Thing {
     updates: Vec<Item>,
     /// Whether there is something to do. If not, nobody has fixed it yet.
     to_do: bool,
+    /// Whether nobody is on it yet.
+    needs_somebody: bool,
 }
 
 /// What a tool said.
@@ -96,10 +107,28 @@ pub async fn page(State(app): State<Arc<App>>) -> Response {
         .filter(|source| KINDS.contains(&source.kind))
         .map(|source| (source.name.clone(), source.kind))
         .collect();
-    let names = kinds.keys().cloned().collect();
-    // All of them: what is open may be older than the updates.
-    let found = app.store.since(names, Timestamp::UNIX_EPOCH).await;
-    api::answer(found.map(|incidents| Some(sum_up(&incidents, &kinds, Timestamp::now()))))
+    let now = Timestamp::now();
+    let found = read(&*app.store, &kinds, now).await;
+    api::answer(found.map(|incidents| Some(sum_up(&incidents, &kinds, now))))
+}
+
+async fn read(
+    store: &(impl Store + ?Sized),
+    kinds: &HashMap<String, SourceKind>,
+    now: Timestamp,
+) -> store::Result<Vec<Incident>> {
+    let of = |wanted: fn(SourceKind) -> bool| {
+        let names = kinds.iter().filter(|(_, kind)| wanted(**kind));
+        names.map(|(name, _)| name.clone()).collect::<Vec<_>>()
+    };
+    let others = of(|kind| kind != SourceKind::Watchtower);
+    let mut found = store.current(others, api::before(now, DAYS)).await?;
+    // Only it says where an image runs, and that is so until it says something else.
+    let watchtower = of(|kind| kind == SourceKind::Watchtower);
+    if !watchtower.is_empty() {
+        found.extend(store.since(watchtower, Timestamp::UNIX_EPOCH).await?);
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -122,16 +151,23 @@ impl Thing {
             problems: Vec::new(),
             updates: Vec::new(),
             to_do: false,
+            needs_somebody: false,
         }
     }
 
-    fn worst(&self) -> Option<Severity> {
-        let fixable = self.problems.iter().filter(|item| item.fixable);
-        fixable.map(|item| item.severity).max()
+    /// Of those with something to do.
+    fn worst(&self, which: impl Fn(&Item) -> bool) -> Option<Severity> {
+        let all = self.problems.iter().chain(&self.updates);
+        let some = all.filter(|item| item.fixable && which(item));
+        some.map(|item| item.severity).max()
     }
 }
 
 impl Item {
+    fn needs_somebody(&self) -> bool {
+        self.acknowledged_by.is_none() && !self.silenced
+    }
+
     fn new(incident: &Incident, kind: SourceKind) -> Self {
         Self {
             id: incident.id,
@@ -158,10 +194,93 @@ fn of_kind(incident: &Incident, kind: SubjectKind) -> impl Iterator<Item = &Stri
         .map(|subject| &subject.value)
 }
 
-/// The server and the container.
-fn place(incident: &Incident) -> (Option<&String>, Option<&String>) {
-    let server = of_kind(incident, SubjectKind::Server).next();
-    (server, incident.service.as_ref())
+/// "17" and "-alpine" of "v17.2-alpine3.22", or the tag itself if it has no version.
+fn line(tag: &str) -> (&str, &str) {
+    let (version, variant) = version_and_variant(tag);
+    match version {
+        "" => (tag, ""),
+        _ => (version.split('.').next().unwrap_or_default(), variant),
+    }
+}
+
+/// "17.2" and "-alpine" of "v17.2-alpine3.22".
+fn version_and_variant(tag: &str) -> (&str, &str) {
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    let (version, variant) = tag.split_at(tag.find('-').unwrap_or(tag.len()));
+    let is_version = version.starts_with(|c: char| c.is_ascii_digit());
+    let variant = variant.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if is_version {
+        (version, variant)
+    } else {
+        ("", variant)
+    }
+}
+
+/// Whether who has the last image of a tag has this version: "17" has "17.2", and
+/// "latest" has them all.
+fn has(tag: &str, version: &str) -> bool {
+    let (mine, my_variant) = version_and_variant(tag);
+    let (other, variant) = version_and_variant(version);
+    let rest = other.strip_prefix(mine);
+    tag == version
+        || tag == "latest"
+        || !mine.is_empty()
+            && my_variant == variant
+            && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The one that is used if none is said.
+fn tag(image: &str) -> &str {
+    match sources::name_and_tag(image).1 {
+        "" => "latest",
+        tag => tag,
+    }
+}
+
+/// Which updates take the place of each other: the last one is enough.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Update<'a> {
+    /// What runs in a server.
+    Of(Option<&'a String>, Option<&'a String>),
+    /// Another image with the same tag.
+    Changed(&'a str),
+    /// Another version of the same line.
+    New((&'a str, &'a str)),
+}
+
+impl<'a> Update<'a> {
+    fn new(incident: &'a Incident, kind: SourceKind) -> Self {
+        if kind == SourceKind::Watchtower {
+            let server = of_kind(incident, SubjectKind::Server).next();
+            return Self::Of(server, incident.service.as_ref());
+        }
+        // Diun does not know where it runs.
+        let tag = tag(incident.service.as_deref().unwrap_or_default());
+        if sources::diun::is_new(incident) {
+            Self::New(line(tag))
+        } else {
+            Self::Changed(tag)
+        }
+    }
+
+    /// Whether what Watchtower did, about the same image, is what `incident` waits for.
+    fn is_done_by(&self, incident: &Incident, done: &'a Incident) -> bool {
+        if let Self::Of(..) = self {
+            return *self == Self::new(done, SourceKind::Watchtower)
+                && done.last_seen >= incident.last_seen;
+        }
+        let new = tag(incident.service.as_deref().unwrap_or_default());
+        let installed = tag(sources::watchtower::image(done));
+        let is_it = match self {
+            Self::Changed(_) => installed == new,
+            _ => has(installed, new),
+        };
+        is_it
+            && done
+                .last_seen
+                .saturating_add(LATE)
+                .is_ok_and(|at| at >= incident.last_seen)
+    }
 }
 
 /// The image or the repository that has the problem.
@@ -172,7 +291,11 @@ fn thing(incident: &Incident, kind: SourceKind) -> Option<Subject> {
             return Some(Subject { kind, value });
         }
     }
-    // Those from before Alertfold kept what they are about.
+    // Those from before Alertfold kept what they are about. If it is known, it is of
+    // neither, such as the vulnerabilities of a folder.
+    if !incident.about.is_empty() {
+        return None;
+    }
     let kind = match kind {
         SourceKind::Trivy | SourceKind::Diun => SubjectKind::Image,
         SourceKind::Github => SubjectKind::Repository,
@@ -185,6 +308,7 @@ fn thing(incident: &Incident, kind: SourceKind) -> Option<Subject> {
 /// From what they said, the latest first.
 fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Timestamp) -> Software {
     let from = api::before(now, DAYS);
+    let repeated = api::before(now, DAYS_WITHOUT_REPEATING);
     let mut things = BTreeMap::<Subject, Thing>::new();
     let mut servers = BTreeMap::<Subject, BTreeSet<String>>::new();
     let mut made = BTreeMap::<Subject, BTreeSet<String>>::new();
@@ -200,20 +324,21 @@ fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Time
         };
         let is_open = incident.status == Status::Open;
         let is_recent = incident.last_seen >= from;
-        if is_open || is_recent {
-            let on = servers.entry(subject.clone()).or_default();
-            on.extend(of_kind(incident, SubjectKind::Server).cloned());
-            if subject.kind == SubjectKind::Image {
-                for repository in of_kind(incident, SubjectKind::Repository) {
-                    let code = Subject {
-                        kind: SubjectKind::Repository,
-                        value: repository.clone(),
-                    };
-                    let image = subject.value.clone();
-                    made.entry(code).or_default().insert(image);
-                    let its = made.entry(subject.clone()).or_default();
-                    its.insert(repository.clone());
-                }
+        let on = servers.entry(subject.clone()).or_default();
+        on.extend(of_kind(incident, SubjectKind::Server).cloned());
+        if kind == SourceKind::Github {
+            flaws.learn(incident);
+        }
+        if subject.kind == SubjectKind::Image && (is_open || is_recent) {
+            for repository in of_kind(incident, SubjectKind::Repository) {
+                let code = Subject {
+                    kind: SubjectKind::Repository,
+                    value: repository.clone(),
+                };
+                let image = subject.value.clone();
+                made.entry(code).or_default().insert(image);
+                let its = made.entry(subject.clone()).or_default();
+                its.insert(repository.clone());
             }
         }
         if is_open {
@@ -225,7 +350,7 @@ fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Time
         } else if incident.status == Status::Notice && is_recent {
             match (kind, sources::watchtower::step(incident)) {
                 (SourceKind::Diun, _) => waiting.push((subject, incident, kind)),
-                (SourceKind::Watchtower, Some(Step::Waits)) => {
+                (SourceKind::Watchtower, Some(Step::Waits)) if incident.last_seen >= repeated => {
                     waiting.push((subject, incident, kind));
                 }
                 (SourceKind::Watchtower, Some(Step::Done)) => done.push((subject, incident)),
@@ -237,15 +362,12 @@ fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Time
     waiting.sort_by_key(|(_, incident, _)| Reverse((incident.last_seen, incident.id)));
     let mut told = BTreeSet::new();
     for (subject, incident, kind) in waiting {
-        // Diun does not know where it runs, and Watchtower says it of each container.
-        let here = (kind == SourceKind::Watchtower).then(|| place(incident));
-        let is_done = done.iter().any(|(other, update)| {
-            *other == subject
-                && here.is_none_or(|here| place(update) == here)
-                && update.last_seen >= incident.last_seen
-        });
+        let update = Update::new(incident, kind);
+        let is_done = done
+            .iter()
+            .any(|(other, done)| *other == subject && update.is_done_by(incident, done));
         // Only the last version matters.
-        if !told.insert((subject.clone(), here)) || is_done {
+        if !told.insert((subject.clone(), update)) || is_done {
             continue;
         }
         let thing = things.entry(subject.clone());
@@ -260,12 +382,18 @@ fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Time
             its.into_iter().collect()
         };
         (thing.servers, thing.made) = (its(&mut servers), its(&mut made));
-        let order = |item: &Item| Reverse((item.fixable, item.severity, item.at));
-        thing.problems.sort_by_key(order);
-        thing.to_do = !thing.updates.is_empty() || thing.worst().is_some();
+        thing.problems.sort_by_key(|item| {
+            Reverse((item.fixable, item.needs_somebody(), item.severity, item.at))
+        });
+        thing.to_do = thing.worst(|_| true).is_some();
+        thing.needs_somebody = thing.worst(Item::needs_somebody).is_some();
     }
     // The names are already in order.
-    things.sort_by_key(|thing| Reverse((thing.to_do, thing.worst())));
+    things.sort_by_key(|thing| {
+        let worst = (thing.worst(Item::needs_somebody), thing.worst(|_| true));
+        let has_problem = thing.problems.iter().any(|item| item.fixable);
+        Reverse((worst, has_problem))
+    });
 
     done.sort_by_key(|(_, incident)| Reverse((incident.last_seen, incident.id)));
     let updated = done.into_iter().take(MAX_UPDATED);
@@ -274,12 +402,14 @@ fn sum_up(incidents: &[Incident], kinds: &HashMap<String, SourceKind>, now: Time
         at: incident.last_seen,
         ..Item::new(incident, SourceKind::Watchtower)
     });
+    let flaws_cut = flaws.is_cut;
     let (flaws, flaws_total) = flaws.shared();
     Software {
         days: DAYS,
         things,
         flaws,
         flaws_total,
+        flaws_cut,
         updated: updated.collect(),
     }
 }
@@ -289,15 +419,14 @@ struct Flaws<'a> {
     found: BTreeMap<&'a str, (BTreeSet<Subject>, bool)>,
     /// GitHub says the two names that a vulnerability may have: others only say one.
     names: HashMap<&'a str, &'a str>,
+    is_cut: bool,
 }
 
 impl<'a> Flaws<'a> {
-    fn add(&mut self, incident: &'a Incident, thing: &Subject, fixable: bool) {
+    /// From an alert of GitHub, also if it ended: an image may still have it.
+    fn learn(&mut self, incident: &'a Incident) {
         let all: Vec<_> = of_kind(incident, SubjectKind::Advisory).collect();
-        // An image has many, that are not the same one.
-        if let [one, other] = all[..]
-            && thing.kind == SubjectKind::Repository
-        {
+        if let [one, other] = all[..] {
             let is_cve = |name: &str| name.starts_with("CVE-");
             match (is_cve(one), is_cve(other)) {
                 (true, false) => self.names.insert(other, one),
@@ -305,7 +434,11 @@ impl<'a> Flaws<'a> {
                 _ => None,
             };
         }
-        for name in all {
+    }
+
+    fn add(&mut self, incident: &'a Incident, thing: &Subject, fixable: bool) {
+        self.is_cut |= incident.about.len() >= Details::MAX_ABOUT;
+        for name in of_kind(incident, SubjectKind::Advisory) {
             let (things, is_fixable) = self.found.entry(name).or_default();
             things.insert(thing.clone());
             *is_fixable |= fixable;
@@ -345,7 +478,7 @@ mod tests {
     use super::*;
     use crate::{
         sources::{diun, github, trivy, watchtower},
-        store::{Routed, Sqlite, Store},
+        store::{Action, Routed, Sqlite, Target},
     };
 
     const HOUR: i64 = 3600;
@@ -408,11 +541,26 @@ mod tests {
             self.tell("diun", hour, events).await;
         }
 
+        async fn rebuilt(&self, hour: i64, image: &str) {
+            let digest = format!("sha256:{hour}");
+            let body = json!({"status": "update", "image": image, "digest": digest});
+            let events = diun::parse(body.to_string().as_bytes(), None).unwrap();
+            self.tell("diun", hour, events).await;
+        }
+
+        async fn updates(&self, hour: i64) -> Vec<String> {
+            let page = self.page(hour).await;
+            let things = page["things"].as_array().unwrap().iter();
+            let updates = things.flat_map(|thing| all(&thing["updates"], "/title"));
+            updates.map(str::to_owned).collect()
+        }
+
         /// `how` is the list of its report where the container is.
         async fn watchtower(&self, hour: i64, host: &str, how: &str, name: &str, id: &str) {
+            let (name, tag) = name.split_once(':').unwrap_or((name, "latest"));
             let mut report = json!({"updated": [], "failed": [], "stale": [], "fresh": []});
             report[how] = json!([{
-                "name": name, "imageName": format!("acme/{name}:latest"), "latestImageId": id,
+                "name": name, "imageName": format!("acme/{name}:{tag}"), "latestImageId": id,
                 "error": if how == "failed" { "no space left" } else { "" },
             }]);
             let body = json!({"host": host, "entries": [], "report": report});
@@ -429,8 +577,7 @@ mod tests {
             ]
             .map(|(name, kind)| (name.to_owned(), kind))
             .into();
-            let names = kinds.keys().cloned().collect();
-            let found = self.0.since(names, Timestamp::UNIX_EPOCH).await.unwrap();
+            let found = read(&self.0, &kinds, at(hour)).await.unwrap();
             serde_json::to_value(sum_up(&found, &kinds, at(hour))).unwrap()
         }
     }
@@ -533,6 +680,164 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_tag_has_its_updates() {
+        let tools = Tools::new();
+        for tag in ["15", "17"] {
+            tools.rebuilt(0, &format!("acme/db:{tag}")).await;
+        }
+        for (hour, tag) in [(1, "15.8"), (2, "15.9"), (3, "17.2"), (4, "17.2-alpine")] {
+            tools.diun(hour, &format!("acme/db:{tag}")).await;
+        }
+        let of_17 = [
+            "acme/db 17.2-alpine is available",
+            "acme/db 17.2 is available",
+        ];
+        let before = [&of_17[..], &["acme/db 15.9 is available"]].concat();
+        let changed = ["acme/db 17 has changed", "acme/db 15 has changed"];
+        assert_eq!(tools.updates(5).await, [&before[..], &changed].concat());
+        // It has the last one of 15, and nothing of 17.
+        tools.watchtower(6, "app-1", "updated", "db:15", "b").await;
+        let left = [&of_17[..], &changed[..1]].concat();
+        assert_eq!(tools.updates(7).await, left);
+    }
+
+    #[test]
+    fn a_tag_has_the_versions_of_its_line() {
+        for (tag, version) in [
+            ("latest", "1.2"),
+            ("1", "1.2.3"),
+            ("v1.2", "1.2.3"),
+            ("1.2-alpine", "1.2.3-alpine3.22"),
+            ("nightly", "nightly"),
+        ] {
+            assert!(has(tag, version), "{tag} {version}");
+        }
+        for (tag, version) in [
+            ("1", "10.2"),
+            ("1.2", "1.3"),
+            ("1", "1.2-alpine"),
+            ("nightly", "1.2"),
+            ("1", "nightly"),
+        ] {
+            assert!(!has(tag, version), "{tag} {version}");
+        }
+    }
+
+    #[tokio::test]
+    async fn diun_may_see_an_update_after_it_was_made() {
+        let tools = Tools::new();
+        tools.watchtower(0, "app-1", "updated", "shop", "b").await;
+        tools.rebuilt(3, "acme/shop:latest").await;
+        assert!(tools.updates(4).await.is_empty());
+        // That one is another.
+        tools.rebuilt(30, "acme/shop:latest").await;
+        assert_eq!(tools.updates(31).await, ["acme/shop latest has changed"]);
+    }
+
+    #[tokio::test]
+    async fn what_watchtower_no_longer_repeats_was_made() {
+        let tools = Tools::new();
+        for day in 0..20 {
+            tools
+                .watchtower(24 * day, "app-1", "stale", "shop", "b")
+                .await;
+        }
+        let last = 24 * 19;
+        assert_eq!(tools.updates(last + 24 * 7).await.len(), 1);
+        assert!(tools.updates(last + 24 * 9).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_somebody_is_on_does_not_need_anybody() {
+        let tools = Tools::new();
+        tools.trivy(0, "a/shop:1", &[("CVE-2099-1", "2")]).await;
+        let page = tools.page(1).await;
+        assert_eq!(page["things"][0]["needs_somebody"], true);
+        let id = page["things"][0]["problems"][0]["id"].as_i64().unwrap();
+        let who = tools.0.act(
+            None,
+            Target::Incident(id),
+            Action::Acknowledge,
+            "Ana",
+            at(1),
+        );
+        who.await.unwrap();
+        tools.diun(2, "b/api:2").await;
+        let page = tools.page(3).await;
+        assert_eq!(all(&page["things"], "/subject/value"), ["b/api", "a/shop"]);
+        assert_eq!(page["things"][1]["to_do"], true);
+        assert_eq!(page["things"][1]["needs_somebody"], false);
+    }
+
+    #[tokio::test]
+    async fn a_repository_that_trivy_looked_at_is_the_one_of_github() {
+        let tools = Tools::new();
+        let body = json!({
+            "ArtifactName": "https://github.com/acme/shop", "ArtifactType": "repository",
+            "Results": [{"Vulnerabilities": [
+                {"VulnerabilityID": "CVE-2099-7", "PkgName": "a", "FixedVersion": "2", "Severity": "HIGH"},
+                {"VulnerabilityID": "GHSA-dddd-eeee-ffff", "PkgName": "b", "FixedVersion": "2",
+                 "Severity": "HIGH"}]}],
+        });
+        let events = trivy::parse(body.to_string().as_bytes(), None).unwrap();
+        tools.tell("trivy", 0, events).await;
+        tools.dependabot(0, 1, Some("CVE-2099-1"), true).await;
+        // They are two, and not the names of one.
+        for (image, flaw) in [
+            ("acme/a:1", "CVE-2099-7"),
+            ("acme/b:1", "GHSA-dddd-eeee-ffff"),
+        ] {
+            tools.trivy(0, image, &[(flaw, "2")]).await;
+        }
+        let page = tools.page(1).await;
+        let repositories = page["things"].as_array().unwrap().iter();
+        let repositories: Vec<_> = repositories
+            .filter(|thing| thing["subject"]["kind"] == "repository")
+            .collect();
+        assert_eq!(repositories.len(), 1);
+        assert_eq!(repositories[0]["problems"].as_array().unwrap().len(), 2);
+        assert_eq!(page["flaws_total"], 2);
+    }
+
+    #[tokio::test]
+    async fn where_it_runs_is_known_after_the_updates_are_old() {
+        let tools = Tools::new();
+        tools.watchtower(0, "app-1", "updated", "shop", "b").await;
+        let later = 24 * i64::from(DAYS) + 48;
+        tools
+            .trivy(later, "acme/shop:1", &[("CVE-2099-1", "2")])
+            .await;
+        let page = tools.page(later + 1).await;
+        assert_eq!(page["things"][0]["servers"], json!(["app-1"]));
+        assert_eq!(page["updated"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn the_two_names_are_known_after_the_alert_ends() {
+        let tools = Tools::new();
+        tools.dependabot(0, 1, Some("CVE-2099-1"), true).await;
+        let key = "acme/shop/dependabot/1";
+        tools.tell("github", 1, vec![Event::resolved(key)]).await;
+        tools
+            .trivy(2, "acme/shop:1", &[("GHSA-aaaa-bbbb-cccc", "2")])
+            .await;
+        tools.trivy(2, "acme/api:1", &[("CVE-2099-1", "2")]).await;
+        let page = tools.page(3).await;
+        assert_eq!(all(&page["things"], "/subject/kind"), ["image", "image"]);
+        assert_eq!(all(&page["flaws"], "/name"), ["CVE-2099-1"]);
+        assert_eq!(page["flaws_cut"], false);
+    }
+
+    #[tokio::test]
+    async fn says_if_an_alert_does_not_name_them_all() {
+        let tools = Tools::new();
+        let names: Vec<_> = (0..180).map(|n| format!("CVE-2099-{n:04}")).collect();
+        let flaws: Vec<_> = names.iter().map(|name| (&**name, "")).collect();
+        tools.trivy(0, "acme/shop:1", &flaws).await;
+        assert_eq!(tools.page(1).await["flaws_cut"], true);
+    }
+
+    #[tokio::test]
     async fn what_nobody_can_fix_is_last() {
         let tools = Tools::new();
         tools.trivy(0, "a/known:1", &[("CVE-2099-1", "")]).await;
@@ -546,6 +851,38 @@ mod tests {
         assert_eq!(names, ["c/fixed", "b/newer", "a/known"]);
         assert_eq!(page["things"][1]["to_do"], true);
         assert_eq!(page["things"][2]["to_do"], false);
+    }
+
+    #[tokio::test]
+    async fn what_is_not_an_image_nor_a_repository_is_not_here() {
+        let tools = Tools::new();
+        let body = json!({
+            "ArtifactName": "/srv/app", "ArtifactType": "filesystem",
+            "Results": [{"Vulnerabilities": [
+                {"VulnerabilityID": "CVE-2099-1", "PkgName": "openssl", "FixedVersion": "3.0.9",
+                 "Severity": "HIGH"}]}],
+        });
+        let events = trivy::parse(body.to_string().as_bytes(), None).unwrap();
+        tools.tell("trivy", 0, events).await;
+        assert_eq!(tools.page(1).await["things"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn what_is_open_is_here_however_old_it_is() {
+        let tools = Tools::new();
+        tools
+            .trivy(0, "acme/shop:1.0", &[("CVE-2099-1", "2")])
+            .await;
+        let page = tools.page(24 * i64::from(DAYS) + 1).await;
+        assert_eq!(all(&page["things"], "/subject/value"), ["acme/shop"]);
+    }
+
+    #[tokio::test]
+    async fn a_long_name_does_not_hide_that_there_is_no_fix() {
+        let tools = Tools::new();
+        let image = format!("registry.example.com/{}:1.0", "shop/".repeat(52) + "web");
+        tools.trivy(0, &image, &[("CVE-2099-1", "")]).await;
+        assert_eq!(tools.page(1).await["things"][0]["to_do"], false);
     }
 
     #[tokio::test]

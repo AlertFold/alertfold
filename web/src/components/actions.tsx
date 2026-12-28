@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { Button } from '@/components/ui/button'
-import { act, ApiError, incidentQuery } from '@/lib/api'
+import { act, ApiError, incidentQuery, softwareQuery } from '@/lib/api'
 import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody } from '@/lib/text'
 import type { Act, Incident } from '@/lib/types'
@@ -27,6 +27,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
         client.cancelQueries({ queryKey }),
         client.cancelQueries({ queryKey: ['incidents'] }),
         client.cancelQueries({ queryKey: ['overview'] }),
+        client.cancelQueries({ queryKey: softwareQuery.queryKey }),
       ]),
     onSuccess: (page) => {
       client.setQueryData(queryKey, page)
@@ -37,6 +38,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
       return Promise.all([
         client.invalidateQueries({ queryKey: ['incidents'] }),
         client.invalidateQueries({ queryKey: ['overview'] }),
+        client.invalidateQueries({ queryKey: softwareQuery.queryKey }),
       ])
     },
     onError: () => client.invalidateQueries({ queryKey }),

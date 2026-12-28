@@ -52,6 +52,7 @@ macro_rules! store_suite {
             the_end_is_told_if_it_was_told_before_a_silence,
             the_history_says_what_happened,
             spans_are_those_going_on_since_then,
+            what_is_open_or_recent_can_be_read_apart,
             some_sources_can_be_read_apart,
             a_destination_is_stuck_until_something_arrives,
             who_shares_a_message_can_be_chosen,
@@ -915,6 +916,41 @@ pub async fn spans_are_those_going_on_since_then<S: Store>(new: impl AsyncFn() -
         ..Filter::default()
     };
     assert_eq!(store.spans(at(0), filter, 10).await.unwrap().len(), 1);
+}
+
+pub async fn what_is_open_or_recent_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let down = |key| Event::Firing(details(key, Severity::Warning));
+    let notice = |key| Event::Notice(details(key, Severity::Info));
+    for (event, second) in [
+        (down("open"), 0),
+        (down("ended"), 1),
+        (down("over"), 2),
+        (Event::resolved("over"), 3),
+        (notice("again"), 4),
+        (notice("old"), 5),
+        (Event::resolved("ended"), 10),
+        // It is still the same one.
+        (notice("again"), 11),
+        (notice("new"), 12),
+    ] {
+        send(&store, event, second).await;
+    }
+    let current = async |source: &str| -> Vec<String> {
+        let found = store.current(vec![source.into()], at(10)).await.unwrap();
+        found.into_iter().map(|incident| incident.title).collect()
+    };
+    assert_eq!(
+        current("test").await,
+        [
+            "new is down",
+            "again is down",
+            "ended is down",
+            "open is down"
+        ]
+    );
+    assert!(current("another").await.is_empty());
+    assert!(store.current(vec![], at(0)).await.unwrap().is_empty());
 }
 
 pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) {

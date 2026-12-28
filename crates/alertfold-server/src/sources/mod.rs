@@ -97,7 +97,7 @@ fn about_url(details: Details, url: &str) -> Details {
 }
 
 /// "docker.io/library/nginx:1.30" is "nginx" and "1.30".
-fn name_and_tag(image: &str) -> (&str, &str) {
+pub fn name_and_tag(image: &str) -> (&str, &str) {
     let (name, tag) = match image.rsplit_once(':') {
         // The colon of a port: registry:5000/name.
         Some((_, tag)) if tag.contains('/') => (image, ""),

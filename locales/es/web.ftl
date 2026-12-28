@@ -316,6 +316,11 @@ software-headline =
         [one] { $count } imagen o repositorio necesita algo
        *[other] { $count } imágenes y repositorios necesitan algo
     }
+software-headline-none-need =
+    { $count ->
+        [one] { $count } imagen o repositorio tiene algo por hacer, y no te necesita
+       *[other] { $count } imágenes y repositorios tienen algo por hacer, y ninguno te necesita
+    }
 software-note = Lo que está abierto y las actualizaciones de los últimos { $days } días que nadie ha dicho que se hicieran.
 software-to-do = Por hacer
 software-unfixed = Todavía sin arreglo
@@ -328,6 +333,7 @@ software-less = Mostrar menos
 software-silenced = Silenciada
 software-flaws = Vulnerabilidades en varios sitios
 software-flaws-note = Abiertas en más de una imagen o repositorio.
+software-flaws-cut = Algunas imágenes tienen más vulnerabilidades de las que caben en una alerta, así que puede haber otras.
 software-flaw-fix = Hay un arreglo
 software-flaw-no-fix = Todavía sin arreglo
 

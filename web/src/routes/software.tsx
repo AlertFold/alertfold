@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
+import { cn } from 'cn'
 import { ChevronDown } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Area, Empty, Panel } from '@/components/area'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -20,10 +21,11 @@ const FEW = 4
 export function Software() {
   const { t } = useI18n()
   const { data: overview } = useQuery(overviewQuery)
-  const { data, isError } = useQuery(softwareQuery)
+  const empty = overview !== undefined && !hasSoftware(overview)
+  const { data, isError } = useQuery({ ...softwareQuery, enabled: !empty })
   return (
     <Area title={t('software-title')}>
-      {overview && !hasSoftware(overview) ? (
+      {empty ? (
         <Empty>
           {t('software-empty-config')} <code>trivy</code>, <code>github</code>, <code>diun</code>, <code>watchtower</code>.
         </Empty>
@@ -40,9 +42,20 @@ function Overview({ data }: { data: Data }) {
   const { t } = useI18n()
   const toDo = data.things.filter((thing) => thing.to_do)
   const unfixed = data.things.filter((thing) => !thing.to_do)
+  const needs = toDo.filter((thing) => thing.needs_somebody).length
+  const { hash } = useLocation()
+  // The router looks for it before there is anything. It does find it for the next ones.
+  const [first] = useState(hash)
+  useEffect(() => {
+    if (first) document.getElementById(first)?.scrollIntoView()
+  }, [first])
   return (
     <>
-      <p className="headline">{t('software-headline', { count: toDo.length })}</p>
+      <p className="headline">
+        {needs === 0 && toDo.length > 0
+          ? t('software-headline-none-need', { count: toDo.length })
+          : t('software-headline', { count: needs })}
+      </p>
       <p className="mt-2 mb-8 max-w-[70ch] text-muted-foreground">{t('software-note', { days: data.days })}</p>
       <div className="grid gap-14">
         {toDo.length > 0 && (
@@ -50,7 +63,9 @@ function Overview({ data }: { data: Data }) {
             <Things things={toDo} />
           </Panel>
         )}
-        {data.flaws.length > 0 && <Flaws flaws={data.flaws} total={data.flaws_total} />}
+        {(data.flaws.length > 0 || data.flaws_cut) && (
+          <Flaws flaws={data.flaws} total={data.flaws_total} cut={data.flaws_cut} />
+        )}
         {unfixed.length > 0 && (
           <Panel title={t('software-unfixed')}>
             <Things things={unfixed} />
@@ -66,20 +81,30 @@ function Overview({ data }: { data: Data }) {
   )
 }
 
-const Things = ({ things }: { things: Thing[] }) => (
-  <ul className="border-t">
-    {things.map((thing) => (
-      <li
-        key={`${thing.subject.kind} ${thing.subject.value}`}
-        id={anchor(thing.subject)}
-        className="grid scroll-mt-4 gap-x-10 gap-y-3 border-b py-5 target:bg-muted/60 md:grid-cols-[minmax(0,2fr)_minmax(0,5fr)]"
-      >
-        <About thing={thing} />
-        <What thing={thing} />
-      </li>
-    ))}
-  </ul>
-)
+function Things({ things }: { things: Thing[] }) {
+  const { hash } = useLocation()
+  return (
+    <ul className="border-t">
+      {things.map((thing) => {
+        const id = anchor(thing.subject)
+        return (
+          <li
+            key={id}
+            id={id}
+            className={cn(
+              'grid scroll-mt-4 gap-x-10 gap-y-3 border-b py-5 md:grid-cols-[minmax(0,2fr)_minmax(0,5fr)]',
+              // Somebody came for this one. `:target` does not know of the router.
+              hash === id && '-mx-3 bg-muted px-3',
+            )}
+          >
+            <About thing={thing} />
+            <What thing={thing} />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 const anchor = ({ kind, value }: Subject) => `${kind}-${value}`
 
@@ -122,7 +147,12 @@ function What({ thing: { problems, updates } }: { thing: Thing }) {
   const { locale, t } = useI18n()
   const [all, setAll] = useState(false)
   const id = useId()
-  const items = [...problems, ...updates]
+  // First what somebody can do something about.
+  const items = [
+    ...problems.filter(({ fixable }) => fixable),
+    ...updates,
+    ...problems.filter(({ fixable }) => !fixable),
+  ]
   const more = items.length - FEW
   return (
     <div className="min-w-0 md:-mt-1" id={id}>
@@ -185,11 +215,14 @@ function Items({ items, done }: { items: Item[]; done?: boolean }) {
   )
 }
 
-function Flaws({ flaws, total }: { flaws: Flaw[]; total: number }) {
+function Flaws({ flaws, total, cut }: { flaws: Flaw[]; total: number; cut: boolean }) {
   const { locale, t } = useI18n()
   return (
     <Panel title={t('software-flaws')}>
-      <p className="mb-3 max-w-[70ch] text-muted-foreground">{t('software-flaws-note')}</p>
+      <p className="mb-3 max-w-[70ch] text-muted-foreground">
+        {t('software-flaws-note')}
+        {cut && ` ${t('software-flaws-cut')}`}
+      </p>
       <ul className="border-t">
         {flaws.map(({ name, things, fixable }) => (
           <li

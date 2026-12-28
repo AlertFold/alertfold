@@ -26,8 +26,9 @@ If you have a source of kind `trivy`, `github`, `diun` or `watchtower`, the page
 - **Without a fix yet**: images and repositories with nothing to do but wait.
 - **Latest updates made**, as Watchtower reports them.
 
-A new version stays there for 30 days, or until Watchtower says that it was installed. If you
-update by hand, Alertfold doesn't know. When Trivy knows which repository an image is built
+A new version that Diun reports stays there for 30 days, or until Watchtower says that it was
+installed in one server. One that Watchtower reports leaves 8 days after it stops repeating it,
+such as when you update by hand. Only Watchtower says where an image runs. When Trivy knows which repository an image is built
 from, each one shows the other. These alerts are also in the general lists.
 
 ## Linking messages to alerts
