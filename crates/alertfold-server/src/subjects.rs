@@ -152,8 +152,13 @@ fn host(text: &str) -> Option<String> {
         None => &*text,
     };
     let address = |text: &str| text.parse::<IpAddr>().ok();
-    let host = if let Some(rest) = text.strip_prefix('[') {
-        rest.split(']').next().unwrap_or_default()
+    // "[prod] db" is a name, and not an address with its port. One may have a zone.
+    let inside = text.strip_prefix('[').and_then(|rest| rest.split_once(']'));
+    let inside = inside
+        .map(|(inside, _)| inside)
+        .filter(|inside| address(inside.split('%').next().unwrap_or_default()).is_some());
+    let host = if let Some(inside) = inside {
+        inside
     } else if address(text).is_some() {
         text
     } else {
@@ -249,6 +254,7 @@ fn repository(text: &str) -> Option<String> {
     };
     let name = name.trim_end_matches('/');
     let name = name.strip_suffix(".git").unwrap_or(name);
+    let name = name.trim_end_matches('/');
     (!name.is_empty()).then(|| name.to_owned())
 }
 
@@ -304,6 +310,9 @@ mod tests {
             (Machine, "::ffff:10.20.0.11", "server edge-1"),
             (Machine, "shop.example.com", "server edge-1"),
             (Machine, "[2001:db8::1]:9100", "server 2001:db8::1"),
+            (Machine, "[fe80::1%eth0]:9100", "server fe80::1%eth0"),
+            (Machine, "[prod] db", "server [prod] db"),
+            (Machine, "[prod] web:9100", "server [prod] web"),
             (Machine, "2001:db8::1", "server 2001:db8::1"),
             (Machine, "My NAS", "server my nas"),
             (
@@ -450,6 +459,10 @@ mod tests {
             ("git@github.com:acme", ""),
             ("https://github.com//acme//shop.git", "repository acme/shop"),
             ("https://git.example.com/", ""),
+            (
+                "https://git.example.com/acme/.git",
+                "repository git.example.com/acme",
+            ),
         ] {
             assert_eq!(settled(Repository, text), expected, "{text}");
         }

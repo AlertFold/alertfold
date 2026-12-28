@@ -275,9 +275,12 @@ pub fn renamed(old: &str, known: &Known) -> Option<String> {
         complete &= !all.is_empty();
         by[at] = json!({ kind.as_str(): all });
     }
-    // Now it may be known all that it is about, so others can join.
-    if complete && key.is_object() {
-        key = key["by"].take();
+    // Now it may be known all that it is about, so others can join. If it was and is not,
+    // because it would be about too much, nothing says who else is like it.
+    match (complete, key.is_object()) {
+        (true, true) => key = key["by"].take(),
+        (false, false) => return None,
+        _ => {}
     }
     let new = key.to_string();
     (new != old).then_some(new)
@@ -351,6 +354,40 @@ mod tests {
 
     fn config(text: &str) -> GroupingConfig {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_key_gets_the_names_of_now() {
+        let sites: Vec<_> = (0..100).map(|n| format!("s{n}.example.com")).collect();
+        let mut servers: Vec<_> = sites
+            .iter()
+            .enumerate()
+            .map(|(n, site)| crate::settings::Server {
+                name: format!("web-{n}"),
+                aliases: Vec::new(),
+                sites: vec![site.clone()],
+            })
+            .collect();
+        servers[0].aliases = vec!["10.20.0.31".into()];
+        let known = Known::new(&servers).unwrap();
+        let too_many = json!([{ "server": ["db-1"] }, { "site": sites }]).to_string();
+        for (old, new) in [
+            (
+                r#"[{"server":["10.20.0.31"]},"warning"]"#,
+                Some(r#"[{"server":["web-0"]},"warning"]"#),
+            ),
+            (r#"[{"server":["db-1"]}]"#, None),
+            // Its website says which server it is.
+            (
+                r#"{"by":[{"server":[]},{"site":["s1.example.com"]}],"key":"k","source":"s"}"#,
+                Some(r#"[{"server":["web-1"]},{"site":["s1.example.com"]}]"#),
+            ),
+            // There is no place for its websites.
+            (&too_many, None),
+            ("", None),
+        ] {
+            assert_eq!(renamed(old, &known).as_deref(), new, "{old}");
+        }
     }
 
     #[test]

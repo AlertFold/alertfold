@@ -575,15 +575,16 @@ impl Store for Sqlite {
                 )?,
                 nearby: relatives(
                     t,
+                    // What only happened, and has no end, was when it was first told.
                     "SELECT o.incident_id, o.kind, o.value
                      FROM subjects m JOIN subjects o ON o.kind = m.kind AND o.value = m.value
                          JOIN incidents mine ON mine.id = m.incident_id
                          JOIN incidents other ON other.id = o.incident_id
                      WHERE m.incident_id = ?1 AND m.kind = 'server'
                        AND (mine.status = 'open'
-                            OR other.first_seen <= coalesce(mine.resolved_at, mine.last_seen) + ?2)
+                            OR other.first_seen <= coalesce(mine.resolved_at, mine.first_seen) + ?2)
                        AND (other.status = 'open'
-                            OR coalesce(other.resolved_at, other.last_seen) >= mine.first_seen - ?2)
+                            OR coalesce(other.resolved_at, other.first_seen) >= mine.first_seen - ?2)
                        AND NOT EXISTS (
                            SELECT 1 FROM subjects WHERE kind = 'address'
                                AND incident_id IN (m.incident_id, o.incident_id))

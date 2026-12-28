@@ -59,6 +59,7 @@ macro_rules! store_suite {
             what_others_say_of_the_same_thing_is_found,
             what_happens_near_is_found_only_if_it_was_then,
             an_attack_is_only_related_to_its_attacker,
+            a_notice_told_again_is_not_near_what_came_in_between,
             a_server_can_get_its_name_later,
             a_message_does_not_take_more_than_it_may,
             the_first_one_can_wait_but_not_if_it_is_urgent,
@@ -1161,6 +1162,23 @@ pub async fn what_happens_near_is_found_only_if_it_was_then<S: Store>(new: impl 
     assert_eq!(nearby, ["still-open is down", "just-before is down"]);
     // It ended long before the others began.
     assert_eq!(related(&store, "long-ago").await.1, ["still-open is down"]);
+}
+
+pub async fn a_notice_told_again_is_not_near_what_came_in_between<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    let backup = || Event::Notice(details("backup", Severity::Info).about(Server, "db-1"));
+    let minute = 60;
+    send(&store, backup(), 0).await;
+    tell(&store, "soon", 10 * minute, &[(Server, "db-1")]).await;
+    send(&store, Event::resolved("soon"), 11 * minute).await;
+    tell(&store, "between", 60 * minute, &[(Server, "db-1")]).await;
+    send(&store, Event::resolved("between"), 61 * minute).await;
+    send(&store, backup(), 120 * minute).await;
+    assert_eq!(related(&store, "backup").await.1, ["soon is down"]);
+    assert!(related(&store, "between").await.1.is_empty());
 }
 
 pub async fn an_attack_is_only_related_to_its_attacker<S: Store>(new: impl AsyncFn() -> S) {
