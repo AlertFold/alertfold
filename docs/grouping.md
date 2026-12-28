@@ -90,7 +90,8 @@ notifies you, whatever `tell_from` says, so that you know that it keeps coming b
 From then on Alertfold only updates the message, until the alert has been calm for 30
 minutes. You are still notified if:
 
-- it stays open for 30 minutes and nobody has acknowledged it
+- it stays open for 30 minutes and nobody has acknowledged it. If it is silenced by then,
+  you are notified when you remove the silence
 - it becomes more severe than you have been notified of
 - you silenced it and it becomes more severe than what you silenced
 - it opened while it was silenced, and the silence expires
