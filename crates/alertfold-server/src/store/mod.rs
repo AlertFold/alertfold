@@ -85,6 +85,9 @@ pub struct Pending {
     /// Since when it is this severe, or worse, and nobody was on it and left it. Only of
     /// one that may have a reminder: of the rest, since it opened.
     pub since: Timestamp,
+    /// The most severe that it was. Only looked at if it may be left out: of the rest, how
+    /// severe it is.
+    pub worst: Severity,
     /// When to tell what was left for later.
     pub tell_at: Option<Timestamp>,
     /// It is time to.

@@ -104,6 +104,11 @@ impl Worker {
             Next::Group(group) => match self.deliver_group(group).await {
                 Ok(refs) => {
                     let (id, incidents) = (group.id, group.members.len());
+                    let done = if refs.is_empty() && group.refs.is_empty() {
+                        "nothing to tell"
+                    } else {
+                        "delivered"
+                    };
                     let rules = self.rules(group);
                     let can_edit = self.channel.can_edit();
                     let settled = settle(group.clone(), &rules, can_edit, (self.clock)());
@@ -117,7 +122,7 @@ impl Worker {
                         destination = self.destination,
                         group = id,
                         incidents,
-                        "delivered"
+                        "{done}"
                     );
                     return Ok(None);
                 }
@@ -384,17 +389,21 @@ fn skipped(group: &PendingGroup, rules: &Rules) -> bool {
         let wait = SignedDuration::from_secs(rules.wait_seconds.into());
         incident.resolved_at.is_some_and(|end| lasted(end) < wait)
             && incident.status == Status::Resolved
-            && incident.severity < Severity::Critical
-            && !rules.tell_from.includes(incident.severity)
+            && member.worst < Severity::Critical
+            && !rules.tell_from.includes(member.worst)
+            // It was time to, and it could not be sent.
+            && member.attempts == 0
             // One that comes back is a problem, however brief it is.
             && incident.episode == 1
             // It may come back once it was left out, and then its end is told again.
             && member.told.is_none_or(|(status, _)| status == Status::Resolved)
     };
+    // Or as many as there can be.
     let few = rules.grow_at.iter().min();
+    let few = few.map(|&few| few.min(rules.max_alerts));
     rules.skip_brief
         && group.refs.is_empty()
-        && few.is_none_or(|&few| group.members.len() < few as usize)
+        && few.is_none_or(|few| group.members.len() < few as usize)
         && group.members.iter().all(brief)
 }
 
@@ -1491,6 +1500,40 @@ mod tests {
             let rules = "wait_seconds = 60";
             let sent = seconds(can_edit, rules, &blip(0, "a")).await;
             assert_eq!(sent, ["60: send resolved warning"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_critical_or_could_not_be_sent_is_not_brief() {
+        use Severity::{Critical, Warning};
+        for can_edit in [true, false] {
+            // Before the worker looks, it was critical for a moment.
+            let events = [
+                (0, other("a", Critical)),
+                (0, other("a", Warning)),
+                (30, Event::resolved("a")),
+            ];
+            let sent = seconds(can_edit, "preset = \"quiet\"", &events).await;
+            assert_eq!(sent, ["60: send resolved warning"], "{can_edit}");
+
+            // As many as fit is as many as there can be.
+            let wave: Vec<_> = (0..4)
+                .flat_map(|n| {
+                    let key = format!("w{n}");
+                    [(0, other(&key, Warning)), (30, Event::resolved(key))]
+                })
+                .collect();
+            let sent = seconds(can_edit, "preset = \"quiet\"\nmax_alerts = 4", &wave).await;
+            assert_eq!(sent, ["60: send all 4 resolved, news info"], "{can_edit}");
+
+            // It had to be sent, so its end is told when it can.
+            let story = Story::new(can_edit, "preset = \"quiet\"");
+            let broken = ChannelError::Failed("broken".into());
+            *story.fake.errors.lock().unwrap() = vec![broken];
+            assert_eq!(story.at(0, vec![other("a", Critical)]).await, [""; 0]);
+            story.arrive(0, vec![other("a", Warning)]).await;
+            story.arrive(0, vec![Event::resolved("a")]).await;
+            assert_eq!(story.at(2, Vec::new()).await, ["send resolved warning"]);
         }
     }
 

@@ -349,10 +349,16 @@ impl Store for Sqlite {
                 Next::One(one) => std::slice::from_mut(&mut **one),
                 Next::Group(group) => &mut group.members,
             };
-            // Only for those that may have a reminder, as it reads all their changes.
+            // Only for those that need it, as it reads all their changes.
             for member in members {
                 let incident = &member.incident;
                 let rules = grouping.get(&incident.nature);
+                if incident.status == Status::Resolved
+                    && member.told.is_none()
+                    && rules.is_some_and(|rules| rules.skip_brief)
+                {
+                    member.worst = worst(t, incident)?;
+                }
                 if incident.status == Status::Open
                     && incident.acknowledged_by.is_none()
                     && incident.silenced.is_none()
@@ -1860,6 +1866,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     incident.returned_as = optional(row, "back_as", parse)?.filter(|_| continued);
     Ok(Pending {
         since: incident.first_seen,
+        worst: incident.severity,
         incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
@@ -1875,6 +1882,18 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
             .transpose()?,
         due: row.get("due")?,
     })
+}
+
+/// The most severe that it was, even if nobody was told.
+fn worst(t: &Transaction<'_>, incident: &Incident) -> Result<Severity> {
+    let mut changes =
+        t.prepare_cached("SELECT DISTINCT severity FROM changes WHERE incident_id = ?1")?;
+    let mut changes = changes.query(params![incident.id])?;
+    let mut worst = incident.severity;
+    while let Some(change) = changes.next()? {
+        worst = worst.max(required(change, "severity", parse)?);
+    }
+    Ok(worst)
 }
 
 /// Since when it is as severe as now, or more, and nobody was on it and left it.

@@ -160,10 +160,13 @@ skip_brief = true
 
 You are always told about:
 
-- critical alerts, and those at or above `tell_from`
+- critical alerts, and those at or above `tell_from`, even if they became less severe before
+  they ended
+- alerts that had to be sent and couldn't be, for example during a network outage
 - an alert that opens again within 30 minutes, however brief it is each time
-- many brief alerts in the same group: as many as the lowest number of `grow_at`, because
-  something is happening. If `grow_at` is `[]`, there is no such limit
+- many brief alerts in the same group: as many as the lowest number of `grow_at`, or
+  `max_alerts` if it is lower, because something is happening. If `grow_at` is `[]`, there is
+  no such limit
 
 If another alert of the group is still open, or lasted longer, the message is sent and lists
 the brief ones too. Alerts that `alone_from` sends in a message of their own aren't held, so
