@@ -132,7 +132,7 @@ export function resolveStorageChange(
     return undefined
   }
   if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return undefined
-  if (event.key === null || event.newValue === null) {
+  if (event.key === null || event.newValue === null || !matchLocale(event.newValue)) {
     clearLocaleCookie()
     return resolveLocale(undefined, languages)
   }

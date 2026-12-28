@@ -446,6 +446,10 @@ describe('resilience regressions', () => {
       expect(resolveStorageChange({ key: 'locale', newValue: null }, ['en-US'])).toBe('en')
       expect(currentCookie).toBe('')
 
+      currentCookie = 'locale=es'
+      expect(resolveStorageChange({ key: 'locale', newValue: 'fr' }, ['en-US'])).toBe('en')
+      expect(currentCookie).toBe('')
+
       expect(resolveStorageChange({ key: 'locale', newValue: 'es' }, ['en-US'])).toBe('es')
     } finally {
       if (hadDocument && prevDocument) {
