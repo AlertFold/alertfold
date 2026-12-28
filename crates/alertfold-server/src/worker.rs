@@ -334,6 +334,9 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool) -> PendingGrou
             None
         } else if ended && rules.unstable(incident.episode) {
             calm_at(incident)
+        } else if member.due && incident.silenced.is_some() && incident.acknowledged_by.is_none() {
+            // Not now, but somebody may remove the silence.
+            member.tell_at.and_then(|at| at.checked_add(CALM).ok())
         } else if member.due || sound || incident.acknowledged_by.is_some() {
             None
         } else {
@@ -1283,6 +1286,48 @@ mod tests {
         assert_eq!(sounds(&story.at(500, vec![]).await), 1);
         assert_eq!(store.health("ops").await.unwrap().waiting, 0);
         assert!(!store.stuck("ops").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn if_it_lasts_after_a_silence_it_makes_a_sound() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            for until in [None, Some(36_000)] {
+                // It has to be told at minute 60, and it is silenced.
+                let story = unstable(can_edit, "").await;
+                story.wait_until(31 * 60);
+                story.act(Action::Silence(until)).await;
+                for minute in 31..150 {
+                    assert_eq!(sounds(&story.at(minute, vec![]).await), 0, "{minute}");
+                }
+                story.act(Action::Unsilence).await;
+                let mut heard = 0;
+                for minute in 150..=180 {
+                    heard += sounds(&story.at(minute, vec![]).await);
+                }
+                assert_eq!(heard, 1, "{can_edit}");
+                assert_eq!(sounds(&story.at(300, vec![]).await), 0, "{can_edit}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn after_a_silence_nothing_is_told_if_it_ended_or_somebody_is_on_it() {
+        use crate::store::Action;
+        for ends in [true, false] {
+            let story = unstable(true, "").await;
+            story.act(Action::Silence(None)).await;
+            story.at(100, vec![]).await;
+            if ends {
+                story.ends(101).await;
+            } else {
+                story.act(Action::Acknowledge).await;
+                story.act(Action::Unsilence).await;
+            }
+            for minute in 102..200 {
+                assert_eq!(sounds(&story.at(minute, vec![]).await), 0, "{ends}");
+            }
+        }
     }
 
     #[tokio::test]
