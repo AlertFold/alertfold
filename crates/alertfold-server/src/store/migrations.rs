@@ -59,6 +59,9 @@ const MIGRATIONS: &[&str] = &[
                AND n.status <> 'notice' AND o.destination = d.destination
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
+    // 7: urgent alerts that join a group that failed.
+    "-- Whether one of them already skipped the wait, since something was last delivered.
+     ALTER TABLE shared_messages ADD COLUMN tried_early INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
