@@ -1,15 +1,17 @@
+import { type LucideIcon, Shield } from 'lucide-react'
 import type { Filter } from './filter'
 import type { Overview, SourceKind, Tally } from './types'
 
 export interface Module {
   kind: SourceKind
   title: string
+  icon: LucideIcon
   to: '/crowdsec'
 }
 
 /** The sources with an area of their own. The server has the same ones in `modules`. */
 const MODULES: Module[] = [
-  { kind: 'crowdsec', title: 'CrowdSec', to: '/crowdsec' },
+  { kind: 'crowdsec', title: 'CrowdSec', icon: Shield, to: '/crowdsec' },
 ]
 
 /** Those that are in the configuration. */
