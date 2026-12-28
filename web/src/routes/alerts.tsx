@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { cn } from 'cn'
+import { Bell, BellOff, CircleDashed, UserCheck } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { AlertTable } from '@/components/alert-table'
 import { Area, Empty, tab } from '@/components/area'
+import { type FilterOption, FilterSelect } from '@/components/filter-select'
+import { Mark } from '@/components/severity'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { incidentsQuery, overviewQuery } from '@/lib/api'
@@ -66,38 +68,99 @@ export function Alerts() {
 function Filters({ status, filter }: { status: Status; filter: Filter }) {
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
-  const choose = (name: 'nature' | 'severity' | 'source', all: string, choices: [string, string][]) => (
-    <select
-      aria-label={all}
-      value={filter[name] ?? ''}
-      onChange={(event) => {
-        const value = event.target.value || undefined
-        navigate({ search: (before) => ({ ...before, [name]: value }) })
-      }}
-      className={cn(
-        'narrow h-9 max-w-full cursor-pointer rounded-sm border px-2',
-        filter[name] ? 'border-foreground bg-foreground text-background' : 'bg-card hover:border-foreground',
-      )}
-    >
-      <option value="">{all}</option>
-      {choices.map(([value, title]) => {
-        const asked = { ...filter, [name]: value }
-        const count = overview && summary(counted(overview, asked), { ...asked, status }).count
-        return (
-          <option key={value} value={value}>
-            {title}
-            {count !== undefined && ` (${count})`}
-          </option>
-        )
-      })}
-    </select>
-  )
+  const count = (asked: Filter) =>
+    overview && summary(counted(overview, asked), { ...asked, status }).count
+  const choose = <K extends Exclude<keyof Filter, 'status'>>(
+    name: K,
+    label: string,
+    choices: { value: string; label: string; icon?: ReactNode }[],
+    parse: (value: string) => Filter[K],
+    groupEmpty?: boolean,
+  ) => {
+    const current = filter[name]
+    const options: FilterOption[] = choices.map((choice) => ({
+      ...choice,
+      count: count({ ...filter, [name]: parse(choice.value) }),
+    }))
+    if (groupEmpty) {
+      options.sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
+    }
+    return (
+      <FilterSelect
+        label={label}
+        value={current === undefined ? undefined : String(current)}
+        options={options}
+        allCount={count({ ...filter, [name]: undefined })}
+        groupEmpty={groupEmpty}
+        onChange={(value) =>
+          navigate({
+            search: (before) => ({ ...before, [name]: value === undefined ? undefined : parse(value) }),
+          })
+        }
+      />
+    )
+  }
+  const flag = (value: string) => value === 'true'
   return (
     <div role="group" aria-label="Filters" className="mb-4 flex flex-wrap items-center gap-2">
-      {choose('nature', 'All categories', keys(NATURES).map((key) => [key, NATURES[key]]))}
-      {choose('severity', 'All severities', keys(SEVERITIES).map((key) => [key, SEVERITIES[key]]))}
-      {choose('source', 'All sources', (overview?.sources ?? []).map(({ name }) => [name, name]))}
-      {Object.keys(filter).length > 0 && (
+      {choose(
+        'nature',
+        'All categories',
+        keys(NATURES).map((key) => ({ value: key, label: NATURES[key] })),
+        (value) => value as Filter['nature'],
+      )}
+      {choose(
+        'severity',
+        'All severities',
+        keys(SEVERITIES).map((key) => ({
+          value: key,
+          label: SEVERITIES[key],
+          icon: <Mark severity={key} />,
+        })),
+        (value) => value as Filter['severity'],
+      )}
+      {choose(
+        'source',
+        'All sources',
+        (overview?.sources ?? []).map(({ name }) => ({ value: name, label: name })),
+        (value) => value,
+        true,
+      )}
+      {choose(
+        'acknowledged',
+        'Handled or not',
+        [
+          {
+            value: 'false',
+            label: 'Nobody is on it',
+            icon: <CircleDashed aria-hidden className="size-3.5 shrink-0 opacity-75" />,
+          },
+          {
+            value: 'true',
+            label: 'Someone is on it',
+            icon: <UserCheck aria-hidden className="size-3.5 shrink-0 opacity-75" />,
+          },
+        ],
+        flag,
+      )}
+      {choose(
+        'silenced',
+        'Silenced or not',
+        [
+          {
+            value: 'false',
+            label: 'Not silenced',
+            icon: <Bell aria-hidden className="size-3.5 shrink-0 opacity-75" />,
+          },
+          {
+            value: 'true',
+            label: 'Silenced',
+            icon: <BellOff aria-hidden className="size-3.5 shrink-0 opacity-75" />,
+          },
+        ],
+        flag,
+      )}
+      {Object.keys(filter).length > 1 && (
         <Button variant="ghost" size="sm" asChild>
           <Link to="/alerts" search={{ status: status === 'open' ? undefined : status }}>
             Clear filters

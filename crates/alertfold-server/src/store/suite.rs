@@ -457,9 +457,104 @@ pub async fn filters_combine<S: Store>(new: impl AsyncFn() -> S) {
         ..status(Status::Notice)
     };
     assert_eq!(count(both).await, (0, 0));
+
+    let open = store.incidents(true, any(), 10).await.unwrap();
+    let critical = open
+        .iter()
+        .find(|i| i.severity == Severity::Critical)
+        .unwrap();
+    let info = open.iter().find(|i| i.severity == Severity::Info).unwrap();
+    assert!(act(&store, critical.id, Action::Acknowledge, 1).await);
+    assert!(act(&store, info.id, Action::Silence(None), 1).await);
+
+    let acknowledged = |value| Filter {
+        acknowledged: Some(value),
+        ..any()
+    };
+    let silenced = |value| Filter {
+        silenced: Some(value),
+        ..any()
+    };
+    assert_eq!(count(acknowledged(true)).await, (1, 0));
+    assert_eq!(count(acknowledged(false)).await, (1, 1));
+    assert_eq!(count(silenced(true)).await, (1, 0));
+    assert_eq!(count(silenced(false)).await, (1, 1));
+    let unhandled_unsilenced = Filter {
+        acknowledged: Some(false),
+        silenced: Some(false),
+        ..any()
+    };
+    assert_eq!(count(unhandled_unsilenced).await, (0, 1));
+    let spans = |filter: Filter| {
+        let store = &store;
+        async move { store.spans(at(0), filter, 10).await.unwrap().len() }
+    };
+    assert_eq!(spans(acknowledged(true)).await, 1);
+    assert_eq!(spans(acknowledged(false)).await, 2);
+    assert_eq!(spans(silenced(true)).await, 1);
+    assert_eq!(spans(silenced(false)).await, 2);
+
     let tallies = store.tallies().await.unwrap();
     assert_eq!(tallies.iter().map(|tally| tally.count).sum::<usize>(), 3);
     assert_eq!(tallies.len(), 3);
+    assert!(
+        tallies
+            .iter()
+            .any(|t| t.severity == Severity::Critical && t.acknowledged && !t.silenced)
+    );
+    assert!(tallies.iter().any(|t| t.severity == Severity::Info
+        && t.status == Status::Open
+        && !t.acknowledged
+        && t.silenced));
+    assert!(
+        tallies
+            .iter()
+            .any(|t| t.status == Status::Notice && !t.acknowledged && !t.silenced)
+    );
+
+    // Both flags on the same alert, and independent combinations.
+    assert!(act(&store, critical.id, Action::Silence(None), 2).await);
+    let state = |ack, sil| Filter {
+        acknowledged: Some(ack),
+        silenced: Some(sil),
+        ..any()
+    };
+    assert_eq!(count(state(true, true)).await, (1, 0));
+    assert_eq!(count(state(true, false)).await, (0, 0));
+    assert_eq!(count(state(false, true)).await, (1, 0));
+    assert_eq!(count(state(false, false)).await, (0, 1));
+    assert_eq!(spans(state(true, true)).await, 1);
+    assert_eq!(spans(state(false, true)).await, 1);
+
+    // Releasing and unsilencing move the alert back.
+    assert!(act(&store, critical.id, Action::Release, 3).await);
+    assert_eq!(count(acknowledged(true)).await, (0, 0));
+    assert_eq!(count(silenced(true)).await, (2, 0));
+    assert!(act(&store, critical.id, Action::Unsilence, 4).await);
+    assert_eq!(count(silenced(true)).await, (1, 0));
+    assert_eq!(count(state(false, false)).await, (1, 1));
+
+    // A silence at info no longer covers the alert once it escalates.
+    send(&store, Event::Firing(details("b", Severity::Critical)), 5).await;
+    assert_eq!(count(silenced(true)).await, (0, 0));
+    assert_eq!(count(silenced(false)).await, (2, 1));
+    let tallies = store.tallies().await.unwrap();
+    assert!(tallies.iter().all(|t| !t.silenced));
+
+    // A resolved alert keeps who was on it, but is no longer silenced.
+    assert!(act(&store, info.id, Action::Acknowledge, 6).await);
+    assert!(act(&store, info.id, Action::Silence(None), 6).await);
+    send(&store, Event::resolved("b"), 7).await;
+    assert_eq!(count(acknowledged(true)).await, (0, 1));
+    assert_eq!(count(silenced(true)).await, (0, 0));
+    assert_eq!(spans(acknowledged(true)).await, 1);
+    assert_eq!(spans(silenced(true)).await, 0);
+    let tallies = store.tallies().await.unwrap();
+    assert!(
+        tallies
+            .iter()
+            .any(|t| t.status == Status::Resolved && t.acknowledged && !t.silenced)
+    );
 }
 
 pub async fn act(store: &dyn Store, id: i64, action: Action, second: i64) -> bool {

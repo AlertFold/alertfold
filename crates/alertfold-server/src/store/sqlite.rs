@@ -409,6 +409,8 @@ impl Store for Sqlite {
                    AND (?3 IS NULL OR severity = ?3)
                    AND (?4 IS NULL OR source = ?4)
                    AND (?5 IS NULL OR status = ?5)
+                   AND (?8 IS NULL OR (acknowledged_by IS NOT NULL) = ?8)
+                   AND (?9 IS NULL OR (silenced_by IS NOT NULL) = ?9)
                    AND source NOT IN (SELECT value FROM json_each(?7))
                  ORDER BY CASE WHEN ?1 THEN
                               CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
@@ -423,7 +425,9 @@ impl Store for Sqlite {
                     filter.source,
                     filter.status.map(Status::as_str),
                     limit,
-                    to_json(&filter.except)?
+                    to_json(&filter.except)?,
+                    filter.acknowledged,
+                    filter.silenced
                 ],
                 incident,
             )?;
@@ -435,8 +439,12 @@ impl Store for Sqlite {
     async fn tallies(&self) -> Result<Vec<Tally>> {
         self.run(|t| {
             let mut statement = t.prepare(
-                "SELECT status, nature, severity, source, count(*) AS count FROM incidents
-                 GROUP BY status, nature, severity, source",
+                "SELECT status, nature, severity, source,
+                        acknowledged_by IS NOT NULL AS acknowledged,
+                        silenced_by IS NOT NULL AS silenced,
+                        count(*) AS count
+                 FROM known_incidents
+                 GROUP BY status, nature, severity, source, acknowledged, silenced",
             )?;
             let rows = statement.query_map([], |row| {
                 Ok(Tally {
@@ -444,6 +452,8 @@ impl Store for Sqlite {
                     nature: required(row, "nature", parse)?,
                     severity: required(row, "severity", parse)?,
                     source: row.get("source")?,
+                    acknowledged: row.get("acknowledged")?,
+                    silenced: row.get("silenced")?,
                     count: row.get::<_, u32>("count")? as usize,
                 })
             })?;
@@ -488,12 +498,14 @@ impl Store for Sqlite {
             let mut statement = t.prepare(
                 "SELECT id, source, service, title, status, nature, severity, count,
                         first_seen, resolved_at, resolved_at > last_seen AS quiet
-                 FROM incidents
+                 FROM known_incidents
                  WHERE (status = 'open' OR coalesce(resolved_at, first_seen) >= ?1)
                    AND (?2 IS NULL OR nature = ?2)
                    AND (?3 IS NULL OR severity = ?3)
                    AND (?4 IS NULL OR source = ?4)
                    AND (?5 IS NULL OR status = ?5)
+                   AND (?8 IS NULL OR (acknowledged_by IS NOT NULL) = ?8)
+                   AND (?9 IS NULL OR (silenced_by IS NOT NULL) = ?9)
                    AND source NOT IN (SELECT value FROM json_each(?7))
                  ORDER BY status = 'open' DESC, first_seen DESC, id DESC
                  LIMIT ?6",
@@ -506,7 +518,9 @@ impl Store for Sqlite {
                     filter.source,
                     filter.status.map(Status::as_str),
                     limit,
-                    to_json(&filter.except)?
+                    to_json(&filter.except)?,
+                    filter.acknowledged,
+                    filter.silenced
                 ],
                 |row| {
                     let end: Option<i64> = row.get("resolved_at")?;
