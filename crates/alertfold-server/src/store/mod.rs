@@ -101,6 +101,8 @@ pub struct PendingGroup {
     pub refs: Vec<String>,
     /// Silences that ended since it was last told.
     pub again: i64,
+    /// How many were open, at most, when it was last told with a sound.
+    pub grown: u32,
     /// All it tells, the open ones and the most severe first.
     pub members: Vec<Pending>,
 }

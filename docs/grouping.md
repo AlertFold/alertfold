@@ -19,6 +19,9 @@ message again to trigger a notification and deletes the previous one.
 Only alerts of the same nature are grouped. The web interface always lists every alert
 separately.
 
+It is also sent again when the group grows to 5, 15 and 40 open alerts, so you notice that a
+problem is spreading.
+
 ## Options
 
 | Option | Default | Description |
@@ -34,6 +37,7 @@ separately.
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
 | `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
+| `grow_at` | `[5, 15, 40]` | Send the message again when this many of its alerts are open. If you set it, no number can be higher than the `max_alerts` that applies there. `[]` to never do it |
 
 You can override any option for a specific nature:
 
@@ -75,6 +79,12 @@ alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own 
   expires.
 - If every alert in the group is resolved, the next one that joins is a new problem. The
   message is sent again, whatever its severity and `tell_from`.
+- Each number of `grow_at` notifies you once, whatever `tell_from` says, even if alerts of
+  the group are resolved and others open. If many open together, you are notified once.
+  Silenced alerts don't count, nor do those that
+  [keep coming back](#alerts-that-keep-coming-back) once they no longer notify you.
+  Acknowledged alerts do count, because a problem that spreads matters even if somebody is
+  working on it, but they don't make the notification more urgent.
 - Buttons apply to every open alert in the group.
 - Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to
@@ -99,7 +109,8 @@ notifies you, whatever `tell_from` says, so that you know that it keeps coming b
 From then on Alertfold only updates the message, until the alert has been calm for 30
 minutes. You are still notified if:
 
-- it stays open for 30 minutes and nobody has acknowledged it
+- it stays open for 30 minutes and nobody has acknowledged it. If it is silenced by then,
+  you are notified when you remove the silence
 - it becomes more severe than you have been notified of
 - you silenced it and it becomes more severe than what you silenced
 - it opened while it was silenced, and the silence expires

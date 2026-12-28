@@ -62,7 +62,15 @@ const MIGRATIONS: &[&str] = &[
     // 7: urgent alerts that join a group that failed.
     "-- Whether one of them already skipped the wait, since something was last delivered.
      ALTER TABLE shared_messages ADD COLUMN tried_early INTEGER NOT NULL DEFAULT 0;",
-    // 8: what incidents are about.
+    // 8: groups that grow.
+    "-- How many were open, at most, when it was last told with a sound.
+     ALTER TABLE shared_messages ADD COLUMN grown INTEGER NOT NULL DEFAULT 0;
+     -- Nobody is told now of what they already saw grow.
+     UPDATE shared_messages SET grown = (
+         SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+         WHERE d.shared_id = shared_messages.id AND d.status = 'open'
+           AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows);",
+    // 9: what incidents are about.
     "CREATE TABLE subjects (
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
          kind TEXT NOT NULL,
@@ -78,7 +86,7 @@ const MIGRATIONS: &[&str] = &[
      FROM incidents i LEFT JOIN silences s
          ON s.source = i.source AND s.key = i.key AND i.status = 'open'
          AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
-    // 9: messages of what is not about the same as before.
+    // 10: messages of what is not about the same as before.
     "-- 1 if something got another name, 2 if some alert `moved`, and 3 if both.
      ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
      -- Until when it waits for others if nothing in it is urgent.
@@ -354,6 +362,53 @@ mod tests {
             assert_eq!(version(&copy).unwrap(), 5);
             assert!(!schema(&copy).contains("episode"));
         }
+    }
+
+    #[test]
+    fn a_group_that_was_told_does_not_grow_with_an_update() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate_with(&mut connection, None, &MIGRATIONS[..2]).unwrap();
+        connection.execute_batch(ROWS).unwrap();
+        // The status of each one, what was told of it, and if it is silenced.
+        for (key, status, told, silenced) in [
+            ("told", "open", Some("open"), false),
+            ("knows", "open", Some("open"), false),
+            ("silenced", "open", Some("open"), true),
+            ("new", "open", None, false),
+            ("ended", "resolved", Some("open"), false),
+            ("another", "open", Some("open"), false),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
+                                            labels, links, first_seen, last_seen)
+                     VALUES ('s', ?1, ?2, 'task', 'warning', 't', '', '{}', '[]', 1, 1)",
+                    [key, status],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO deliveries (incident_id, destination, status, next_attempt_at, shared_id)
+                     VALUES (last_insert_rowid(), 'ops', ?1, 1, 1)",
+                    [told],
+                )
+                .unwrap();
+            if silenced {
+                connection
+                    .execute(
+                        "INSERT INTO silences (source, key, severity, author)
+                         VALUES ('s', ?1, 'warning', 'Mira')",
+                        [key],
+                    )
+                    .unwrap();
+            }
+        }
+        let knows = "UPDATE deliveries SET knows = 1
+            WHERE incident_id = (SELECT id FROM incidents WHERE key = 'knows')";
+        connection.execute(knows, []).unwrap();
+        migrate_with(&mut connection, None, &MIGRATIONS[..3]).unwrap();
+        let grown = "SELECT group_concat(grown) FROM shared_messages";
+        assert_eq!(text(&connection, grown), "2");
     }
 
     #[test]
