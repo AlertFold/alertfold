@@ -777,16 +777,18 @@ async fn a_storm_is_one_message() {
     events.push(firing("alone".into(), Nature::Task, Severity::Warning));
     running.client().send(&events[0]).await.unwrap();
     // The others come once it is sent, and before the message can change.
+    let mut sent = false;
     for _ in 0..200 {
         let requests = running.telegram.received_requests().await.unwrap();
-        if requests
+        sent = requests
             .iter()
-            .any(|r| r.url.path().ends_with("/sendMessage"))
-        {
+            .any(|r| r.url.path().ends_with("/sendMessage"));
+        if sent {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert!(sent, "the first one was not sent");
     for event in &events[1..] {
         running.client().send(event).await.unwrap();
     }
