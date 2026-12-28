@@ -82,6 +82,7 @@ macro_rules! store_suite {
             one_that_changes_of_server_while_it_waits_changes_of_message,
             what_a_sent_message_did_not_tell_changes_of_message,
             a_name_takes_what_was_not_told_out_of_a_sent_message,
+            a_name_keeps_together_what_got_worse,
             a_name_and_another_server_at_once_do_not_mix,
             one_that_changes_of_server_while_it_is_sent_stays_in_its_message,
             what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was,
@@ -95,6 +96,7 @@ macro_rules! store_suite {
             what_leaves_a_message_does_not_wait_again,
             what_waits_goes_together_once_it_has_the_same_name,
             what_leaves_a_message_after_a_failure_is_no_news,
+            what_got_worse_since_it_failed_is_news_where_it_goes,
             whatever_happens_a_message_is_of_one_server_and_in_time,
         }
     };
@@ -2030,6 +2032,33 @@ pub async fn a_name_takes_what_was_not_told_out_of_a_sent_message<S: Store>(
     assert!(!group.refs.is_empty(), "{group:?}");
 }
 
+pub async fn a_name_keeps_together_what_got_worse<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\", \"severity\"]";
+    for sent in [true, false] {
+        let store = new().await;
+        for key in ["a", "b"] {
+            tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+        }
+        share(&store, rules, 0).await;
+        if sent {
+            assert_eq!(messages_at(&store, rules, 0).await.len(), 1);
+        }
+        let worse = details("a", Severity::Critical).about(Machine, "10.20.0.31");
+        send(&store, Event::Firing(worse), 1).await;
+        tell(&store, "c", 1, &[(Machine, "10.20.0.31")]).await;
+        share(&store, rules, 1).await;
+        store
+            .rename(known(&[("db-1", "10.20.0.31", &[])]))
+            .await
+            .unwrap();
+        // It is still the message of the warnings.
+        tell(&store, "d", 2, &[(Machine, "db-1")]).await;
+        let all = ["a", "b", "c", "d"].map(|key| format!("{key} is down"));
+        assert_eq!(messages_at(&store, rules, 2).await, [all], "{sent}");
+    }
+}
+
 pub async fn a_name_and_another_server_at_once_do_not_mix<S: Store>(new: impl AsyncFn() -> S) {
     use SubjectKind::Server as Machine;
     let rules = "by = [\"server\"]\nwait_seconds = 10";
@@ -2281,6 +2310,26 @@ pub async fn what_leaves_a_message_after_a_failure_is_no_news<S: Store>(new: imp
     assert!(messages_at(&store, rules, 2).await.is_empty());
     let expected = vec![vec!["a is down", "b is down"]];
     assert_eq!(messages_at(&store, rules, 900).await, expected);
+}
+
+pub async fn what_got_worse_since_it_failed_is_news_where_it_goes<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    tell(&store, "b", 0, &[(Server, "app-1")]).await;
+    share(&store, rules, 0).await;
+    while let Some(group) = next_group(&store, 0).await {
+        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let failed = store.failed("ops", ids, "down".into(), at(900));
+        failed.await.unwrap();
+    }
+    let worse = details("a", Severity::Critical).about(Server, "app-1");
+    send(&store, Event::Firing(worse), 1).await;
+    let expected = vec![vec!["a is down", "b is down"]];
+    assert_eq!(messages_at(&store, rules, 2).await, expected);
 }
 
 /// Many times, what happens at random: alerts that come, change of server, get worse or

@@ -1318,6 +1318,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_comes_back_quietly_is_heard_where_its_name_says_that_it_is() {
+        let story = Story::new(
+            true,
+            "by = [\"server\"]\nwindow_seconds = 7200\nmax_minutes = 600",
+        );
+        let on = |key: &str, server: &str, severity| {
+            let details = Details::new(key, Nature::Task, severity, "t");
+            Event::Firing(details.about(SubjectKind::Server, server))
+        };
+        let shop = |severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            let details = details.about(SubjectKind::Server, "db-1");
+            Event::Firing(details.about(SubjectKind::Site, "shop.example.com"))
+        };
+        // Others are open where it is, and where it will be.
+        let both = Details::new("c", Nature::Task, Severity::Warning, "t");
+        let both = both.about(SubjectKind::Server, "db-1");
+        let others = vec![
+            on("b", "db-1", Severity::Warning),
+            Event::Firing(both.about(SubjectKind::Server, "app-1")),
+        ];
+        story.at(0, others).await;
+        for minute in [1, 10, 20] {
+            story.at(minute, vec![shop(Severity::Critical)]).await;
+            story.ends(minute + 5).await;
+        }
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        let log = story.at(30, vec![shop(Severity::Warning)]).await;
+        assert_eq!(sounds(&log), 0, "{log:?}");
+
+        let server = crate::settings::Server {
+            name: "app-1".into(),
+            aliases: Vec::new(),
+            sites: vec!["shop.example.com".into()],
+        };
+        let known = crate::subjects::Known::new(&[server]).unwrap();
+        story.worker.store.rename(known).await.unwrap();
+        let log = story.at(35, vec![]).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
         let story = Story::new(true, "by = [\"severity\"]");
         for minute in [0, 10, 20] {

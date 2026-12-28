@@ -435,7 +435,8 @@ impl Store for Sqlite {
             for incident in incidents {
                 t.execute(
                     "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
-                            next_attempt_at = ?4
+                            next_attempt_at = ?4,
+                            failed_as = (SELECT severity FROM incidents WHERE id = ?1)
                      WHERE incident_id = ?1 AND destination = ?2",
                     params![incident, destination, error, next.as_millisecond()],
                 )?;
@@ -1302,7 +1303,7 @@ fn share(
                         now,
                         if urgent { now } else { wait },
                         wait,
-                        left.is_some_and(|left| left.failed && left.tried_early),
+                        left.is_some_and(|left| left.tried_early),
                     ],
                 )?;
                 t.last_insert_rowid()
@@ -1316,7 +1317,9 @@ fn share(
         // One that was as urgent the last time, and could not be sent, is no news.
         let known = before.as_ref().is_some_and(|before| {
             before.shared == Some(id) && before.failed && rules.tell_from.includes(before.severity)
-        }) || left.is_some_and(|left| left.failed);
+        }) || left
+            .and_then(|left| left.failed_as)
+            .is_some_and(|severity| rules.tell_from.includes(severity));
         if urgent && !known && there_is.is_some() {
             try_early(t, id, now)?;
         }
@@ -1380,9 +1383,10 @@ fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<Str
 struct Left {
     /// Not if the message was sent, which waits for nobody.
     wait_until: Option<i64>,
+    /// By this alert or with it: not if it never failed.
     tried_early: bool,
-    /// Whether the alert could not be sent in it.
-    failed: bool,
+    /// How severe the alert was when it could not be sent in it, if that happened.
+    failed_as: Option<Severity>,
 }
 
 /// Looks again at the messages of what has another name, or is about something else.
@@ -1455,11 +1459,11 @@ fn rekey(
         let name = name.filter(|_| named).map_or(&key, |member| &member.key);
         let now = if sent {
             // What it told stays in it, even if now it is of more than one.
-            let same = others().all(|member| member.key == *name);
+            let same = others().all(|member| rules.alike(name, &member.key));
             if named && same {
                 t.execute(
                     "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
-                    params![id, name],
+                    params![id, rules.as_severe_as(&key, name)],
                 )?;
             }
             if same { name } else { &key }
@@ -1467,7 +1471,7 @@ fn rekey(
             let Some(first) = members.first() else {
                 continue;
             };
-            let same = members.iter().all(|member| member.key == first.key);
+            let same = members.iter().all(|one| rules.alike(&first.key, &one.key));
             let next = if named && others().next().is_some() {
                 name
             } else {
@@ -1484,7 +1488,12 @@ fn rekey(
                          WHERE destination = ?3 AND nature = ?4 AND key = ?2 AND NOT sent
                            AND id <> ?1
                            AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id))",
-                    params![id, next, destination, nature.as_str()],
+                    params![
+                        id,
+                        rules.as_severe_as(&key, next),
+                        destination,
+                        nature.as_str()
+                    ],
                 )? > 0;
             if goes { next } else { &key }
         };
@@ -1492,15 +1501,17 @@ fn rekey(
             if sent && member.told {
                 continue;
             }
-            // Of what it is about now nothing was heard, unless it only got a name.
-            if (member.moved || !named) && !rules.alike(name, &member.key) {
+            let leaves = !rules.alike(now, &member.key);
+            // Of what it is about now nothing was heard, unless it only got a name. One
+            // that leaves a sent message begins again: nobody would tell it later.
+            if sent && leaves || (member.moved || !named) && !rules.alike(name, &member.key) {
                 t.execute(
                     "UPDATE deliveries SET heard = NULL, knows = 0
                      WHERE incident_id = ?1 AND destination = ?2",
                     params![member.incident, destination],
                 )?;
             }
-            if !rules.alike(now, &member.key) {
+            if leaves {
                 left.insert(member.incident, leave(t, destination, member.incident)?);
             }
         }
@@ -1520,8 +1531,9 @@ struct Member {
 /// change: the destination may still be down.
 fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> {
     let left = t.query_row(
-        "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until, s.tried_early,
-                d.attempts > 0 AS failed
+        "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until,
+                d.attempts > 0 AND s.tried_early AS tried_early,
+                CASE WHEN d.attempts > 0 THEN d.failed_as END AS failed_as
          FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
          WHERE d.incident_id = ?1 AND d.destination = ?2",
         params![incident, destination],
@@ -1529,16 +1541,16 @@ fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> 
             Ok(Left {
                 wait_until: row.get("wait_until")?,
                 tried_early: row.get("tried_early")?,
-                failed: row.get("failed")?,
+                failed_as: optional(row, "failed_as", parse)?,
             })
         },
     )?;
     // The message told the last time, and may still have to say that it ended.
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, back_as,
-                                 attempts, last_error, next_attempt_at, shared_id)
+                                 attempts, last_error, failed_as, next_attempt_at, shared_id)
          SELECT p.id, d.destination, p.revision - 1, p.status, p.severity, p.returned_as,
-                d.attempts, d.last_error, d.next_attempt_at, d.shared_id
+                d.attempts, d.last_error, d.failed_as, d.next_attempt_at, d.shared_id
          FROM deliveries d JOIN incidents p ON p.id = d.instead_of
          WHERE d.incident_id = ?1 AND d.destination = ?2
          ON CONFLICT DO NOTHING",
@@ -1630,7 +1642,7 @@ impl Previous {
     fn replace(&self, t: &Transaction<'_>, destination: &str, by: i64) -> Result<()> {
         // If it could not be sent, that is still so: the wait does not start again.
         t.execute(
-            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
+            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error, failed_as = p.failed_as,
                     next_attempt_at = max(d.next_attempt_at, p.next_attempt_at),
                     instead_of = iif(p.status IS NULL, p.instead_of, p.incident_id)
              FROM deliveries p
@@ -1769,7 +1781,7 @@ fn told(
              severity = excluded.severity, refs = excluded.refs,
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
-             attempts = 0, last_error = NULL,
+             attempts = 0, last_error = NULL, failed_as = NULL,
              -- It may have changed while the message was on its way, which has it now.
              moved = 0",
         params![

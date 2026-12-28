@@ -96,6 +96,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE deliveries ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;
      -- The last time of the same problem, if the message told it and this took its place.
      ALTER TABLE deliveries ADD COLUMN instead_of INTEGER;
+     -- How severe it was when it last could not be sent.
+     ALTER TABLE deliveries ADD COLUMN failed_as TEXT;
      -- Looked at each time that something may have to be sent.
      CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed <> 0;",
 ];

@@ -192,6 +192,32 @@ impl Rules {
                 .all(|(by, (a, b))| matches!(by, By::Severity) || a == b)
     }
 
+    /// The second of two keys, with the severity of the first: a message keeps the one
+    /// that it began with.
+    pub fn as_severe_as(&self, old: &str, new: &str) -> String {
+        fn values(key: &mut Value) -> Option<&mut Vec<Value>> {
+            match key {
+                Value::Object(own) => own.get_mut("by")?.as_array_mut(),
+                key => key.as_array_mut(),
+            }
+        }
+        let both = (serde_json::from_str(old), serde_json::from_str(new));
+        let (Ok(mut old), Ok(mut key)) = both else {
+            return new.to_owned();
+        };
+        if let (Some(old), Some(new)) = (values(&mut old), values(&mut key))
+            && old.len() == self.by.len()
+            && new.len() == self.by.len()
+        {
+            for (by, (old, new)) in self.by.iter().zip(old.iter().zip(new)) {
+                if matches!(by, By::Severity) {
+                    new.clone_from(old);
+                }
+            }
+        }
+        key.to_string()
+    }
+
     /// What an alert has of what they need in common.
     pub fn key(&self, incident: &Incident) -> Key {
         let mut values = Vec::new();
