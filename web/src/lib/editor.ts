@@ -184,8 +184,11 @@ export function editor(box: HTMLElement, area: HTMLTextAreaElement, changed: () 
 
   /** `together`: undone in one go with the one before, if it was just now. */
   const change = (next: Selected, together = false) => {
-    const before = { ...state, ...selected() }
+    const before = { source: visual ? state.source : area.value, ...selected() }
+    // What was written as code is not undone here.
+    const written = before.source !== state.source
     if (!put(next)) return
+    if (written) past = []
     const now = Date.now()
     if (!together || now - writing > WORDS) past.push(before)
     writing = together ? now : 0
@@ -346,7 +349,7 @@ export function editor(box: HTMLElement, area: HTMLTextAreaElement, changed: () 
       if (wanted === visual || (wanted && !parses(area.value))) return
       visual = wanted
       if (visual) {
-        // What was written as code is not undone here.
+        // What was written as code is not undone here either.
         if (area.value !== state.source) {
           past = []
           future = []

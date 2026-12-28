@@ -351,7 +351,11 @@ mod tests {
         );
         let page = std::fs::read_to_string(path).unwrap();
         for name in template::VARIABLES {
-            assert!(page.contains(&format!("'{name}'")), "{name}");
+            // In a row of its own, or in the list of those that are worked out.
+            let shown = page.contains(&format!("{{ name: '{name}',"))
+                || page.contains(&format!("\n    name: '{name}',"))
+                || page.contains(&format!("\n  '{name}',\n"));
+            assert!(shown, "{name}");
         }
     }
 
