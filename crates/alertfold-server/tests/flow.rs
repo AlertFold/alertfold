@@ -789,7 +789,7 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
 
 #[tokio::test]
 async fn a_storm_is_one_message() {
-    let grouping = "[destinations.grouping]\nupdate_seconds = 1\nnatures.task.enabled = false";
+    let grouping = "[destinations.grouping]\nupdate_seconds = 2\nnatures.task.enabled = false";
     let running = start_with("storm", 200, grouping).await;
     let firing = |key: String, nature, severity| {
         Event::Firing(Details::new(
@@ -808,16 +808,30 @@ async fn a_storm_is_one_message() {
         ));
     }
     events.push(firing("alone".into(), Nature::Task, Severity::Warning));
-    for event in &events {
+    running.client().send(&events[0]).await.unwrap();
+    // The others come once it is sent, and before the message can change.
+    let mut sent = false;
+    for _ in 0..200 {
+        let requests = running.telegram.received_requests().await.unwrap();
+        sent = requests
+            .iter()
+            .any(|r| r.url.path().ends_with("/sendMessage"));
+        if sent {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(sent, "the first one was not sent");
+    for event in &events[1..] {
         running.client().send(event).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
     running
         .client()
         .send(&firing("db".into(), Nature::Outage, Severity::Critical))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
 
     let requests = running.telegram.received_requests().await.unwrap();
     let said: Vec<(String, String)> = requests
@@ -837,8 +851,8 @@ async fn a_storm_is_one_message() {
         .iter()
         .filter(|(call, _)| call == "sendMessage")
         .count();
-    // The first, the one that does not share, and the urgent one.
-    assert_eq!(sent, 3, "{said:?}");
+    // The first, the one that does not share, when there are 20, and the urgent one.
+    assert_eq!(sent, 4, "{said:?}");
     assert_eq!(said.last().unwrap().0, "deleteMessage");
     let last = &said[said.len() - 2].1;
     assert_eq!(last, "🔴 <b>Outages: 21 open</b>");

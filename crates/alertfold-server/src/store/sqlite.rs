@@ -352,13 +352,14 @@ impl Store for Sqlite {
             }
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
-                        not_before = ?4, tried_early = 0
+                        not_before = ?4, tried_early = 0, grown = ?5
                  WHERE id = ?1",
                 params![
                     group.id,
                     to_json(&refs)?,
                     group.again,
-                    not_before.as_millisecond()
+                    not_before.as_millisecond(),
+                    group.grown,
                 ],
             )?;
             Ok(())
@@ -1333,6 +1334,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
                 nature: required(row, "nature", parse)?,
                 refs: json(row, "refs")?,
                 again: row.get("again")?,
+                grown: row.get("grown")?,
                 members,
             })
         },
