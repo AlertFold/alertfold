@@ -5,6 +5,8 @@ export interface Filter {
   nature?: Nature
   severity?: Severity
   source?: string
+  acknowledged?: boolean
+  silenced?: boolean
 }
 
 export const STATUSES: Record<Status, string> = {
@@ -42,6 +44,12 @@ export const keys = <K extends string>(titles: Record<K, string>) => Object.keys
 const one = <K extends string>(titles: Record<K, string>, value: unknown) =>
   keys(titles).find((key) => key === value)
 
+const flag = (value: unknown): boolean | undefined => {
+  if (value === true || value === 'true') return true
+  if (value === false || value === 'false') return false
+  return undefined
+}
+
 /** What the address asks for. Anything unknown is as if it was not there. */
 export function readFilter(search: Record<string, unknown>): Filter {
   const filter: Filter = {
@@ -49,6 +57,8 @@ export function readFilter(search: Record<string, unknown>): Filter {
     nature: one(NATURES, search.nature),
     severity: one(SEVERITIES, search.severity),
     source: search.source ? String(search.source) : undefined,
+    acknowledged: flag(search.acknowledged),
+    silenced: flag(search.silenced),
   }
   return Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined))
 }

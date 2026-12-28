@@ -360,6 +360,9 @@ async fn what_the_pages_read_is_filtered_by_everything_at_once() {
         "&source=script",
         "&status=open",
         "&status=open&nature=task&severity=critical&source=script",
+        "&acknowledged=false",
+        "&silenced=false",
+        "&acknowledged=false&silenced=false",
     ] {
         assert_eq!(count(&format!("incidents?open=true{path}")).await, 1);
         let history = running.read(&format!("history?days=1{path}")).await;
@@ -372,6 +375,8 @@ async fn what_the_pages_read_is_filtered_by_everything_at_once() {
         "&source=gatus",
         "&status=resolved",
         "&nature=task&source=gatus",
+        "&acknowledged=true",
+        "&silenced=true",
     ] {
         assert_eq!(count(&format!("incidents?open=true{path}")).await, 0);
         let history = running.read(&format!("history?days=1{path}")).await;
@@ -383,7 +388,8 @@ async fn what_the_pages_read_is_filtered_by_everything_at_once() {
     assert_eq!(
         overview["tallies"],
         json!([{"status": "open", "nature": "task", "severity": "critical",
-                "source": "script", "count": 1}])
+                "source": "script", "acknowledged": false, "silenced": false,
+                "count": 1}])
     );
     assert!(overview["sources"][0]["last_event_at"].is_string());
     assert_eq!(overview["sources"][1]["last_event_at"], Value::Null);
@@ -593,6 +599,33 @@ async fn an_alert_can_be_handled_from_its_page() {
     let page: Value = act(1, silence).await.json().await.unwrap();
     assert_eq!(page["incident"]["silenced"]["by"], "Mira");
     assert!(page["incident"]["silenced"]["until"].is_string());
+
+    let filtered = running
+        .read("incidents?open=true&acknowledged=true&silenced=true")
+        .await;
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    let history = running
+        .read("history?days=1&acknowledged=true&silenced=true")
+        .await;
+    assert_eq!(history["spans"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        running.read("incidents?open=true&acknowledged=false").await,
+        json!([])
+    );
+    assert_eq!(
+        running.read("incidents?open=true&silenced=false").await,
+        json!([])
+    );
+    let overview = running.read("overview").await;
+    assert_eq!(overview["tallies"][0]["acknowledged"], true);
+    assert_eq!(overview["tallies"][0]["silenced"], true);
+    let invalid = reqwest::Client::new()
+        .get(running.url("/api/v1/incidents?open=true&acknowledged=maybe"))
+        .basic_auth("admin", Some("web-password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), 400);
 
     for (id, body, status) in [
         (1, json!({"action": "silence", "seconds": 0}), 422),

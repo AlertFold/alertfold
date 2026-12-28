@@ -24,6 +24,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
       Promise.all([
         client.cancelQueries({ queryKey }),
         client.cancelQueries({ queryKey: ['incidents'] }),
+        client.cancelQueries({ queryKey: ['overview'] }),
       ]),
     onSuccess: (page) => {
       client.setQueryData(queryKey, page)
@@ -31,7 +32,10 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
       client.setQueriesData<Incident[]>({ queryKey: ['incidents'] }, (list) =>
         list?.map((one) => (one.id === page.incident.id ? page.incident : one)),
       )
-      return client.invalidateQueries({ queryKey: ['incidents'] })
+      return Promise.all([
+        client.invalidateQueries({ queryKey: ['incidents'] }),
+        client.invalidateQueries({ queryKey: ['overview'] }),
+      ])
     },
     onError: () => client.invalidateQueries({ queryKey }),
   })

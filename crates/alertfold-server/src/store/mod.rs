@@ -123,6 +123,8 @@ pub struct Filter {
     pub nature: Option<Nature>,
     pub severity: Option<Severity>,
     pub source: Option<String>,
+    pub acknowledged: Option<bool>,
+    pub silenced: Option<bool>,
     /// Without what these sent.
     pub except: Vec<String>,
 }
@@ -145,6 +147,8 @@ pub struct Tally {
     pub nature: Nature,
     pub severity: Severity,
     pub source: String,
+    pub acknowledged: bool,
+    pub silenced: bool,
     #[cfg_attr(test, ts(type = "number"))]
     pub count: usize,
 }
