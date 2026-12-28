@@ -76,6 +76,9 @@ pub struct Pending {
     /// It was told, with a sound, that it keeps coming back. One that has this before
     /// it is told comes back without a sound.
     pub knows: bool,
+    /// How many times somebody silenced it. If there is one more once it is told, what
+    /// it says of `heard` and `knows` is old.
+    pub silences: i64,
     /// When to tell what was left for later.
     pub tell_at: Option<Timestamp>,
     /// It is time to.
@@ -97,6 +100,8 @@ pub struct PendingGroup {
     pub refs: Vec<String>,
     /// Silences that ended since it was last told.
     pub again: i64,
+    /// How many were open, at most, when it was last told with a sound.
+    pub grown: u32,
     /// All it tells, the open ones and the most severe first.
     pub members: Vec<Pending>,
 }
