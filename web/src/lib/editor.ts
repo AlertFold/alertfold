@@ -143,6 +143,8 @@ export function editor(box: HTMLElement, area: HTMLTextAreaElement, changed: () 
   let writing = 0
   const life = new AbortController()
   const { signal } = life
+  // An empty template is not loaded, as it is already there.
+  draw(box, [])
 
   const parses = (source: string) => {
     try {

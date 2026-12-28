@@ -29,6 +29,8 @@ describe('the values of the playground', () => {
 
   test('make sense of what is half written', () => {
     expect(readValues({ count: '', episode: '2.7' })).toEqual({ count: 1, episode: 2 })
+    const most = Number.MAX_SAFE_INTEGER
+    expect(readValues({ count: '1e309', episode: '1e20' })).toEqual({ count: most, episode: most })
     expect(readValues({ links: 'https://example.com' }).links).toEqual([
       { title: 'https://example.com', url: 'https://example.com' },
     ])

@@ -21,7 +21,7 @@ function link(line: string) {
   return { title: line.slice(0, -url.length).trim() || url, url }
 }
 
-const number = (text: string) => Math.max(1, Math.trunc(Number(text)) || 1)
+const number = (text: string) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(Number(text)) || 1))
 
 export function readValues({ labels, links, count, episode, ...texts }: Written): Values {
   return {

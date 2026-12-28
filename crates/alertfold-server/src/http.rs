@@ -44,6 +44,7 @@ pub fn router(app: Arc<App>) -> Router {
             get(modules::crowdsec::health::page),
         )
         .route("/playground", get(web::index))
+        .route("/playground/", get(web::index))
         .route("/playground/preview", post(playground::preview))
         .route("/playground/send", post(playground::send))
         .route_layer(middleware::from_fn_with_state(Arc::clone(&app), password))

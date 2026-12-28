@@ -301,6 +301,7 @@ async fn the_pages_and_what_they_read_need_the_password() {
         "/crowdsec/attacks",
         "/config",
         "/config/sources",
+        "/playground/",
         "/api/v1/crowdsec?days=7",
         "/api/v1/overview",
         "/api/v1/incidents?open=true",
