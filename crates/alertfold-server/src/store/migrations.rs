@@ -110,6 +110,23 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE shared_messages ADD COLUMN critical_from INTEGER NOT NULL DEFAULT 0;
      -- What `not_before` was, if a critical alert brought it forward.
      ALTER TABLE shared_messages ADD COLUMN put_off_until INTEGER;",
+    // 12: what is told again while its message is on its way.
+    "-- How many times it has to be told as if it was new, if it shares no message.
+     ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+     -- How many there were of what it counts when it was last told as if it was new, and
+     -- when, if it counts something.
+     ALTER TABLE deliveries ADD COLUMN told_many INTEGER;
+     ALTER TABLE deliveries ADD COLUMN told_many_at INTEGER;
+     -- Who may not hear of an incident any more, not even if a message was on its way.
+     CREATE TABLE withdrawn (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         destination TEXT NOT NULL,
+         -- The one that has its message now, if there is one.
+         taken_by INTEGER REFERENCES incidents (id) ON DELETE SET NULL,
+         PRIMARY KEY (incident_id, destination)
+     ) STRICT;
+     -- Looked at each time that an incident is deleted.
+     CREATE INDEX withdrawn_taken_by ON withdrawn (taken_by) WHERE taken_by IS NOT NULL;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

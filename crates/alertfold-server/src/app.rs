@@ -1,12 +1,12 @@
 //! Puts the pieces together from the configuration.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::Event;
+use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -32,8 +32,15 @@ use crate::{
         webhook::Webhook,
     },
     config::{Access, Config, ConfigError, MIN_KEY_LENGTH, MIN_PASSWORD_LENGTH},
+    grouping::{Attacks, Grouping},
     jobs::{self, Jobs},
-    modules::crowdsec::health::Engine,
+    modules::{
+        attacks::{
+            self,
+            watch::{Audience, Listens},
+        },
+        crowdsec::health::Engine,
+    },
     routing,
     settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
@@ -55,6 +62,8 @@ pub struct App {
     bells: Vec<Arc<Notify>>,
     /// One per destination, in the same order.
     pub channels: Vec<Arc<dyn Channel>>,
+    /// How each destination shares its messages, in the same order.
+    groupings: Vec<Arc<Grouping>>,
     /// Each CrowdSec that says how it is doing.
     pub engines: Vec<Arc<Engine>>,
     pub jobs: Jobs,
@@ -127,6 +136,10 @@ impl App {
             .filter_map(Listener::open_webhook)
             .collect();
 
+        let groupings = workers
+            .iter()
+            .map(|worker| Arc::clone(&worker.grouping))
+            .collect();
         let channels = workers
             .iter()
             .map(|worker| Arc::clone(&worker.channel))
@@ -149,12 +162,6 @@ impl App {
         store.rename(known.clone()).await?;
 
         let mut tasks = JoinSet::new();
-        for worker in workers {
-            tasks.spawn(worker.run(stop.clone()));
-        }
-        for listener in listeners {
-            tasks.spawn(listener.run(stop.clone()));
-        }
         let mut engines = Vec::new();
         for source in &settings.sources {
             if let Some(url) = &source.metrics_url {
@@ -176,14 +183,27 @@ impl App {
             password,
             bells,
             channels,
+            groupings,
             engines,
             jobs: Jobs::default(),
             last_test: Mutex::default(),
             inboxes,
         });
+        // What was still to be told may not be for them any more.
+        attacks::watch::withdraw_all(&app).await?;
+        for worker in workers {
+            tasks.spawn(worker.run(stop.clone()));
+        }
+        for listener in listeners {
+            tasks.spawn(listener.run(stop.clone()));
+        }
         let sources = &app.settings.sources;
         if sources.iter().any(|source| source.kind == SourceKind::Jobs) {
             tasks.spawn(jobs::run(Arc::clone(&app), stop.clone()));
+        }
+        // The demo has its own story.
+        if !app.settings.demo {
+            tasks.spawn(attacks::watch::run(Arc::clone(&app), stop.clone()));
         }
         Ok((app, tasks))
     }
@@ -224,6 +244,15 @@ impl App {
     }
 
     pub async fn ingest(&self, source: &Source, events: Vec<Event>) -> Result<(), StoreError> {
+        self.ingest_at(source, events, Timestamp::now()).await
+    }
+
+    pub async fn ingest_at(
+        &self,
+        source: &Source,
+        events: Vec<Event>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
         let events = events
             .into_iter()
             .map(|event| {
@@ -231,7 +260,15 @@ impl App {
                 let event = self.known.read(event);
                 let destinations = match &event {
                     Event::Firing(details) | Event::Notice(details) => {
-                        routing::destinations(&self.settings, source, details)
+                        let mut all = routing::destinations(&self.settings, source, details);
+                        if attacks::tool(source.kind).is_some()
+                            && attacks::watch::is_attack(details)
+                            && attacks::watch::is_blocked(details)
+                        {
+                            // The others hear of it with the rest.
+                            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
+                        }
+                        all
                     }
                     // Told wherever the problem was.
                     Event::Resolved { .. } => Vec::new(),
@@ -243,7 +280,6 @@ impl App {
                 }
             })
             .collect();
-        let now = Timestamp::now();
         self.store.ingest(&source.name, events, now).await?;
         // Only now that it is speaking: when a source is down all its alerts are
         // quiet, and they are not over.
@@ -260,6 +296,93 @@ impl App {
         }
         self.ring();
         Ok(())
+    }
+
+    /// How a destination wants to hear of attacks.
+    fn attacks(&self, destination: &str, nature: Nature) -> Attacks {
+        let mut all = self.settings.destinations.iter().zip(&self.groupings);
+        let grouping = all.find(|(one, _)| one.name == destination);
+        let rules = grouping.and_then(|(_, grouping)| grouping.get(&nature));
+        rules.map_or(Attacks::Each, |rules| rules.attacks)
+    }
+
+    /// Whether a destination can change what it was told.
+    pub fn can_edit(&self, destination: &str) -> bool {
+        let mut all = self.settings.destinations.iter().zip(&self.channels);
+        all.any(|(one, channel)| one.name == destination && channel.can_edit())
+    }
+
+    /// Who hears of attacks this severe, but not of each. Those that hear of the same
+    /// sources go together: what one of them told is not for the rest.
+    pub fn audiences(&self, severity: Severity) -> Vec<Audience> {
+        let sources = self.settings.sources.iter();
+        let sources: Vec<_> = sources
+            .filter(|source| attacks::tool(source.kind).is_some())
+            .map(|source| {
+                let nature = source.nature.unwrap_or(Nature::Security);
+                let details = Details::new("", nature, severity, "");
+                let to = routing::destinations(&self.settings, source, &details);
+                (source, nature, to)
+            })
+            .collect();
+        let mut audiences: Vec<Audience> = Vec::new();
+        for (destination, channel) in self.settings.destinations.iter().zip(&self.channels) {
+            for &nature in Nature::ALL {
+                let how = self.attacks(&destination.name, nature);
+                let of = sources
+                    .iter()
+                    .filter(|(_, its, to)| *its == nature && to.contains(&destination.name));
+                let of: BTreeSet<_> = of.map(|(source, ..)| source.name.clone()).collect();
+                if of.is_empty() || how == Attacks::Each {
+                    continue;
+                }
+                let listener = Listens {
+                    name: destination.name.clone(),
+                    can_edit: channel.can_edit(),
+                    how,
+                };
+                match audiences.iter_mut().find(|one| one.sources == of) {
+                    Some(audience) => audience.destinations.push(listener),
+                    None => audiences.push(Audience {
+                        sources: of,
+                        nature,
+                        destinations: vec![listener],
+                    }),
+                }
+            }
+        }
+        audiences
+    }
+
+    /// Who may hear of all of these sources of attacks, and wants to. One that is not in
+    /// the configuration any more does not matter.
+    pub fn may_hear(
+        &self,
+        sources: &[&str],
+        severity: Severity,
+        nature: Nature,
+        wants: impl Fn(Attacks) -> bool,
+    ) -> Vec<String> {
+        let all = self.settings.sources.iter();
+        let heard: Vec<_> = all
+            .filter(|source| attacks::tool(source.kind).is_some())
+            .filter(|source| sources.contains(&source.name.as_str()))
+            .map(|source| {
+                let nature = source.nature.unwrap_or(Nature::Security);
+                let details = Details::new("", nature, severity, "");
+                let to = routing::destinations(&self.settings, source, &details);
+                (nature, to)
+            })
+            .collect();
+        let names = self.settings.destinations.iter().map(|one| &one.name);
+        names
+            .filter(|name| {
+                let mut each = heard.iter();
+                each.all(|(its, to)| to.contains(name) && wants(self.attacks(name, *its)))
+                    && (!heard.is_empty() || wants(self.attacks(name, nature)))
+            })
+            .cloned()
+            .collect()
     }
 
     /// There may be something to tell.

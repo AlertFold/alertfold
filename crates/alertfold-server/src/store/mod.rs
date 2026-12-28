@@ -82,6 +82,8 @@ pub struct Pending {
     /// How many times somebody silenced it. If there is one more once it is told, what
     /// it says of `heard` and `knows` is old.
     pub silences: i64,
+    /// How many times it had to be told as if it was new, on its own.
+    pub again: i64,
     /// Since when it is this severe, or worse, and nobody was on it and left it. Only of
     /// one that may have a reminder: of the rest, since it opened.
     pub since: Timestamp,
@@ -182,6 +184,27 @@ pub struct Health {
     pub last_error: Option<String>,
 }
 
+/// How one that counts something is told.
+#[derive(Debug, Clone, Default)]
+pub struct Tells {
+    /// How many there are, for those that hear of it as something new.
+    pub many: i64,
+    /// Who hears of it as if it was new if it is open, unless somebody is on it or
+    /// silenced it.
+    pub again: Vec<String>,
+}
+
+/// How many there were when a destination was last told as if it was new, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToldMany {
+    pub incident: i64,
+    pub destination: String,
+    pub many: i64,
+    pub at: Timestamp,
+    /// It still has to be sent.
+    pub waits: bool,
+}
+
 /// Where incidents and their deliveries are kept. Each method is done as a whole or
 /// not at all. What they have to do is in `suite`, which tests any of them.
 #[async_trait]
@@ -215,6 +238,29 @@ pub trait Store: Send + Sync {
     /// Ends the silences whose time is over. What is still going on is told again,
     /// as if it was new.
     async fn wake(&self, now: Timestamp) -> Result<usize>;
+
+    /// The same with only one, that takes the place of others: who was told of them has
+    /// the same message for this one.
+    async fn ingest_instead(
+        &self,
+        source: &str,
+        event: Routed,
+        of: Vec<i64>,
+        tells: Tells,
+        now: Timestamp,
+    ) -> Result<()>;
+
+    /// What these destinations were last told of how many there are, in each of these
+    /// incidents. Nothing of those that do not hear of it.
+    async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>>;
+
+    /// For those of `told_many` that still wait for the message: it will say how many there
+    /// are now, so they count from now.
+    async fn count_again(&self, of: Vec<ToldMany>, many: i64, now: Timestamp) -> Result<()>;
+
+    /// Only these destinations hear any more of each incident. The others keep the messages
+    /// that they have, as they are.
+    async fn only_for(&self, each: Vec<(i64, Vec<String>)>) -> Result<()>;
 
     /// The next thing to tell a destination, the most severe first.
     async fn next_pending(
@@ -283,6 +329,9 @@ pub trait Store: Send + Sync {
     /// What these sources have open, however old it is, and what they last said after
     /// `from`. In the same order.
     async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
+
+    /// Only what they last said from then on, open or not. In the same order.
+    async fn heard(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
     /// Whether something that the destination has to know keeps failing.
     async fn stuck(&self, destination: &str) -> Result<bool>;

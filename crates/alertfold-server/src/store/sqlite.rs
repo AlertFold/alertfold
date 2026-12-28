@@ -15,11 +15,12 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Action, CALM, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
-    Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
+    Result, Routed, Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
+    modules::attacks::watch,
     subjects::{Hosts, Known},
 };
 
@@ -86,6 +87,23 @@ fn transact<T>(
     Ok(value)
 }
 
+fn acknowledge(t: &Transaction<'_>, id: i64, who: Option<&str>) -> Result<()> {
+    t.execute(
+        "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
+        params![id, who],
+    )?;
+    Ok(())
+}
+
+fn silence(t: &Transaction<'_>, id: i64, until: Option<i64>, who: &str) -> Result<()> {
+    t.execute(
+        "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
+                 SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
+        params![id, until, who],
+    )?;
+    Ok(())
+}
+
 #[async_trait]
 impl Store for Sqlite {
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64> {
@@ -102,6 +120,17 @@ impl Store for Sqlite {
             t.execute(
                 "DELETE FROM channel_state WHERE destination NOT IN (SELECT value FROM json_each(?1))",
                 params![names],
+            )?;
+            t.execute(
+                "DELETE FROM withdrawn WHERE destination NOT IN (SELECT value FROM json_each(?1))",
+                params![names],
+            )?;
+            // One that comes back later does not hear of the days that it was not there.
+            t.execute(
+                "DELETE FROM source_activity
+                 WHERE substr(source, 1, length(?2)) = ?2
+                   AND substr(source, length(?2) + 1) NOT IN (SELECT value FROM json_each(?1))",
+                params![names, format!("{}/", watch::SOURCE)],
             )?;
             Ok(removed as u64)
         }).await
@@ -186,31 +215,109 @@ impl Store for Sqlite {
 
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
         let source = source.to_owned();
+        self.run(move |t| take_in(t, &source, &events, now)).await
+    }
+
+    async fn ingest_instead(
+        &self,
+        source: &str,
+        event: Routed,
+        of: Vec<i64>,
+        tells: Tells,
+        now: Timestamp,
+    ) -> Result<()> {
+        let source = source.to_owned();
         self.run(move |t| {
-            t.execute(
-                "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
-                 ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
-                params![source, now.as_millisecond()],
-            )?;
-            for Routed {
-                event,
-                hosts,
-                destinations,
-            } in &events
-            {
-                let at = Place {
-                    source: &source,
-                    now: now.as_millisecond(),
-                };
-                match event {
-                    Event::Firing(details) => {
-                        at.report(t, Status::Open, details, hosts, destinations)?
-                    }
-                    Event::Notice(details) => {
-                        at.report(t, Status::Notice, details, hosts, destinations)?
-                    }
-                    Event::Resolved { key } => at.resolve(t, key)?,
+            take_in(t, &source, std::slice::from_ref(&event), now)?;
+            let known: Option<(i64, bool, bool)> = t
+                .query_row(
+                    "SELECT id, status = 'open' AND acknowledged_by IS NULL
+                                AND silenced_by IS NULL AS again, count = 1 AS is_new
+                     FROM known_incidents
+                     WHERE source = ?1 AND key = ?2 AND status IN ('open', 'notice')",
+                    params![source, event.event.key()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let Some((id, mut may_be_again, is_new)) = known else {
+                return Ok(());
+            };
+            for old in of {
+                let mut taken = false;
+                for destination in &event.destinations {
+                    taken |= take_over(t, old, id, destination)?;
                 }
+                if taken && is_new && inherit(t, old, id)? {
+                    may_be_again = false;
+                }
+            }
+            let again = if may_be_again {
+                tells.again
+            } else {
+                Vec::new()
+            };
+            let nobody = again.is_empty();
+            let again = to_json(&again)?;
+            t.execute(
+                "UPDATE deliveries SET told_many = ?2, told_many_at = ?3
+                 WHERE incident_id = ?1
+                   AND (told_many IS NULL OR destination IN (SELECT value FROM json_each(?4)))",
+                params![id, tells.many, now.as_millisecond(), again],
+            )?;
+            if !nobody {
+                t.execute(
+                    "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
+                    params![id],
+                )?;
+                tell_as_new(t, id, Some(&again), now.as_millisecond())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>> {
+        self.run(move |t| {
+            let mut told = t.prepare_cached(
+                "SELECT incident_id, destination, told_many, told_many_at, status IS NULL
+                 FROM deliveries
+                 WHERE incident_id IN (SELECT value FROM json_each(?1))
+                   AND destination IN (SELECT value FROM json_each(?2))
+                   AND told_many IS NOT NULL",
+            )?;
+            let told = told.query_map(params![to_json(&ids)?, to_json(&destinations)?], |row| {
+                Ok(ToldMany {
+                    incident: row.get(0)?,
+                    destination: row.get(1)?,
+                    many: row.get(2)?,
+                    at: time(row.get(3)?)?,
+                    waits: row.get(4)?,
+                })
+            })?;
+            Ok(told.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn count_again(&self, of: Vec<ToldMany>, many: i64, now: Timestamp) -> Result<()> {
+        self.run(move |t| {
+            for one in of {
+                t.execute(
+                    "UPDATE deliveries SET told_many = ?3, told_many_at = ?4
+                     WHERE incident_id = ?1 AND destination = ?2 AND status IS NULL",
+                    params![one.incident, one.destination, many, now.as_millisecond()],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn only_for(&self, each: Vec<(i64, Vec<String>)>) -> Result<()> {
+        self.run(move |t| {
+            let others = "destination NOT IN (SELECT value FROM json_each(?2))";
+            for (id, destinations) in each {
+                withdraw(t, id, others, &to_json(&destinations)?)?;
             }
             Ok(())
         })
@@ -288,19 +395,7 @@ impl Store for Sqlite {
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
                 )?;
-                t.execute(
-                    "UPDATE shared_messages SET again = again + 1, not_before = 0
-                     WHERE id IN (SELECT shared_id FROM deliveries
-                                  WHERE incident_id = ?1 AND status IS NOT NULL)",
-                    params![id],
-                )?;
-                t.execute(
-                    "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
-                            status = iif(shared_id IS NULL, NULL, status),
-                            severity = iif(shared_id IS NULL, NULL, severity)
-                     WHERE incident_id = ?1",
-                    params![id, now],
-                )?;
+                tell_as_new(t, id, None, now)?;
             }
             let ended = t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?;
             for id in open {
@@ -323,7 +418,7 @@ impl Store for Sqlite {
             share(t, &destination, &grouping, now)?;
             let next = t
                 .query_row(
-                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
+                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again,
                             d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                             (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -781,6 +876,21 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn heard(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT * FROM known_incidents
+                 WHERE last_seen >= ?1
+                   AND source IN (SELECT value FROM json_each(?2))
+                 ORDER BY first_seen DESC, id DESC",
+            )?;
+            let rows = statement
+                .query_map(params![from.as_millisecond(), to_json(&sources)?], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
     async fn stuck(&self, destination: &str) -> Result<bool> {
         let destination = destination.to_owned();
         self.run(move |t| {
@@ -929,20 +1039,13 @@ fn act(
     match action {
         Action::Acknowledge | Action::Release => {
             let who = (action == Action::Acknowledge).then_some(who);
-            t.execute(
-                "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
-                params![id, who],
-            )?;
+            acknowledge(t, id, who)?;
         }
         Action::Silence(seconds) => {
             let until = seconds
                 .and_then(|s| now.checked_add(SignedDuration::from_secs(s)).ok())
                 .map(Timestamp::as_millisecond);
-            t.execute(
-                "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
-                 SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
-                params![id, until, who],
-            )?;
+            silence(t, id, until, who)?;
             // They will hear of it when the silence ends, or if it gets worse than what is
             // silenced, however bad it was before. So the severity they were told is at most
             // the one that is silenced: any is more than info, and only critical is more
@@ -1070,11 +1173,18 @@ impl Place<'_> {
         self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
-            added += t.execute(
+            let new = t.execute(
                 "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
                 params![id, destination, self.now],
             )?;
+            if new > 0 {
+                let mut back = t.prepare_cached(
+                    "DELETE FROM withdrawn WHERE incident_id = ?1 AND destination = ?2",
+                )?;
+                back.execute(params![id, destination])?;
+            }
+            added += new;
         }
         if added > 0 || kind == ChangeKind::Severity {
             is_back(t, id)?;
@@ -1220,6 +1330,131 @@ fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
     Ok(hosts.map(to_json).transpose()?)
 }
 
+/// Keeps what a source sent.
+fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp) -> Result<()> {
+    t.execute(
+        "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
+         ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
+        params![source, now.as_millisecond()],
+    )?;
+    for Routed {
+        event,
+        hosts,
+        destinations,
+    } in events
+    {
+        let at = Place {
+            source,
+            now: now.as_millisecond(),
+        };
+        match event {
+            Event::Firing(details) => at.report(t, Status::Open, details, hosts, destinations)?,
+            Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
+            Event::Resolved { key } => at.resolve(t, key)?,
+        }
+    }
+    Ok(())
+}
+
+/// The message that a destination has about one is about the other from now on.
+fn take_over(t: &Transaction<'_>, old: i64, new: i64, destination: &str) -> Result<bool> {
+    let had = t.execute(
+        "INSERT INTO withdrawn (incident_id, destination, taken_by)
+         SELECT incident_id, destination, ?2 FROM deliveries
+         WHERE incident_id = ?1 AND destination = ?3
+         ON CONFLICT DO UPDATE SET taken_by = excluded.taken_by",
+        params![old, new, destination],
+    )?;
+    if had == 0 {
+        return Ok(false);
+    }
+    // Also the message of one that this one took the place of before.
+    t.execute(
+        "UPDATE withdrawn SET taken_by = ?2 WHERE taken_by = ?1 AND destination = ?3",
+        params![old, new, destination],
+    )?;
+    t.execute(
+        "UPDATE deliveries
+         SET (status, severity, refs, heard, knows, told_many, told_many_at, again) = (
+             SELECT o.status, o.severity, o.refs, o.heard, o.knows, o.told_many,
+                    o.told_many_at, o.again
+             FROM deliveries o
+             WHERE o.incident_id = ?1 AND o.destination = ?3)
+         WHERE incident_id = ?2 AND destination = ?3 AND status IS NULL AND refs = '[]'",
+        params![old, new, destination],
+    )?;
+    t.execute(
+        "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
+        params![old, destination],
+    )?;
+    Ok(true)
+}
+
+/// Whoever is on one is on the one that takes its place, and it is as silent. Says whether
+/// it is any of them.
+fn inherit(t: &Transaction<'_>, old: i64, new: i64) -> Result<bool> {
+    let states = "SELECT acknowledged_by, silenced_by, silenced_until
+                  FROM known_incidents WHERE id = ?1";
+    let state = |id: i64| {
+        t.query_row(states, params![id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })
+    };
+    let (on_it, silenced_by, until) = state(old)?;
+    let (already_on_it, already_silenced, _) = state(new)?;
+    if on_it.is_some() && already_on_it.is_none() {
+        acknowledge(t, new, on_it.as_deref())?;
+    }
+    if let (Some(who), None) = (&silenced_by, &already_silenced) {
+        silence(t, new, until, who)?;
+    }
+    let all = [on_it, silenced_by, already_on_it, already_silenced];
+    Ok(all.iter().any(Option::is_some))
+}
+
+/// It hears no more of it, not even if a message is on its way.
+fn withdraw(t: &Transaction<'_>, id: i64, which: &str, value: &str) -> Result<()> {
+    t.execute(
+        &format!(
+            "INSERT INTO withdrawn (incident_id, destination)
+             SELECT incident_id, destination FROM deliveries
+             WHERE incident_id = ?1 AND {which}
+             ON CONFLICT DO NOTHING"
+        ),
+        params![id, value],
+    )?;
+    t.execute(
+        &format!("DELETE FROM deliveries WHERE incident_id = ?1 AND {which}"),
+        params![id, value],
+    )?;
+    Ok(())
+}
+
+/// Makes a sound with it, as if nobody had heard of it.
+fn tell_as_new(t: &Transaction<'_>, id: i64, only: Option<&str>, now: i64) -> Result<()> {
+    t.execute(
+        "UPDATE shared_messages SET again = again + 1, not_before = 0
+         WHERE id IN (SELECT shared_id FROM deliveries
+                      WHERE incident_id = ?1 AND status IS NOT NULL
+                        AND (?2 IS NULL OR destination IN (SELECT value FROM json_each(?2))))",
+        params![id, only],
+    )?;
+    t.execute(
+        "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
+                again = again + (shared_id IS NULL),
+                status = iif(shared_id IS NULL, NULL, status),
+                severity = iif(shared_id IS NULL, NULL, severity)
+         WHERE incident_id = ?1
+           AND (?3 IS NULL OR destination IN (SELECT value FROM json_each(?3)))",
+        params![id, now, only],
+    )?;
+    Ok(())
+}
+
 /// The message about the last time has to say how this one came back, in each destination
 /// that is about to be told of it: not while it is silenced, nor where it does not go.
 fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
@@ -1355,7 +1590,8 @@ fn share(
         let Some(rules) = grouping.get(&incident.nature) else {
             continue;
         };
-        if rules.alone_from.includes(incident.severity) {
+        // What tells of many attacks is not one of them.
+        if rules.alone_from.includes(incident.severity) || incident.source == watch::SOURCE {
             continue;
         }
         let left = left.get(&incident.id);
@@ -1975,6 +2211,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
         silences: row.get("silences")?,
+        again: row.get("told_again")?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -2019,7 +2256,7 @@ fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
-            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
+            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                     (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -2060,45 +2297,70 @@ fn told(
     let incident = &pending.incident;
     // If somebody silenced it since, what it had heard before no longer counts, nor that
     // it was worse than when they did.
-    let (silences, silenced) = t.query_row(
+    // This is for each message, and to prepare it again takes longer than to do it.
+    let mut last = t.prepare_cached(
         // With `max`, the severity is the one of that row.
         "SELECT count(*) AS silences, max(id), severity FROM changes
          WHERE incident_id = ?1 AND kind = 'silenced'",
-        params![incident.id],
-        |row| {
-            let severity: Option<Severity> = optional(row, "severity", parse)?;
-            Ok((row.get::<_, i64>("silences")?, severity))
-        },
     )?;
+    let (silences, silenced) = last.query_row(params![incident.id], |row| {
+        let severity: Option<Severity> = optional(row, "severity", parse)?;
+        Ok((row.get::<_, i64>("silences")?, severity))
+    })?;
     let same = silences == pending.silences;
     let heard = pending.heard.filter(|_| same);
     let silenced = silenced.filter(|_| !same);
     let severity = silenced.map_or(incident.severity, |at| incident.severity.min(at));
-    t.execute(
+    let mut write = t.prepare_cached(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
-         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents WHERE id = ?1
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents
+         WHERE id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM withdrawn WHERE incident_id = ?1 AND destination = ?2)
          ON CONFLICT DO UPDATE SET
-             revision = excluded.revision, status = excluded.status,
-             severity = excluded.severity, refs = excluded.refs,
+             revision = excluded.revision, refs = excluded.refs,
+             -- If it had to be told again since, this message does not count.
+             status = iif(again > ?11, NULL, excluded.status),
+             severity = iif(again > ?11, NULL, excluded.severity),
+             again = max(again - ?11, 0),
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
              attempts = 0, last_error = NULL, failed_as = NULL,
              -- It may have changed while the message was on its way, which has it now.
              moved = 0",
-        params![
-            incident.id,
-            destination,
-            pending.revision,
-            incident.status.as_str(),
-            severity.as_str(),
-            to_json(&refs)?,
-            shared,
-            heard.map(Severity::as_str),
-            pending.knows && same,
-            pending.tell_at.map(Timestamp::as_millisecond),
-        ],
     )?;
+    let written = write.execute(params![
+        incident.id,
+        destination,
+        pending.revision,
+        incident.status.as_str(),
+        severity.as_str(),
+        to_json(&refs)?,
+        shared,
+        heard.map(Severity::as_str),
+        pending.knows && same,
+        pending.tell_at.map(Timestamp::as_millisecond),
+        pending.again,
+    ])?;
+    if written == 0 {
+        // Another one took its place while a new message was on its way.
+        t.execute(
+            "UPDATE deliveries
+             SET refs = ?3, status = iif(again > ?6, NULL, ?4),
+                 severity = iif(again > ?6, NULL, ?5), again = max(again - ?6, 0)
+             WHERE destination = ?2 AND status IS NULL
+               AND incident_id = (SELECT taken_by FROM withdrawn
+                                  WHERE incident_id = ?1 AND destination = ?2)",
+            params![
+                incident.id,
+                destination,
+                to_json(&refs)?,
+                incident.status.as_str(),
+                severity.as_str(),
+                pending.again,
+            ],
+        )?;
+    }
     Ok(())
 }
 

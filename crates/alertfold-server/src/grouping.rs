@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{incident::Incident, subjects::Known};
+use crate::{incident::Incident, modules::attacks, subjects::Known};
 
 /// More would not fit in a message.
 const MAX_LIST: u32 = 50;
@@ -34,6 +34,7 @@ pub struct GroupingConfig {
     pub grow_at: Option<Vec<u32>>,
     pub remind_after: Option<Vec<u32>>,
     pub remind_from: Option<From>,
+    pub attacks: Option<Attacks>,
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
@@ -49,6 +50,18 @@ pub enum Preset {
     Quiet,
 }
 
+/// How to tell of the attacks that CrowdSec and fail2ban see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Attacks {
+    /// As any other alert.
+    Each,
+    /// What was blocked in a message a day, and an alert if there are many more than usual.
+    Daily,
+    /// Only the alert, and what nobody blocked.
+    Surges,
+}
+
 /// What alerts need to have in common, besides their nature.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -56,6 +69,8 @@ pub enum By {
     Source,
     Service,
     Severity,
+    /// The type of attack. What is not one goes together.
+    Attack,
     Label(String),
     /// What it is about, whatever each tool calls it.
     Subject(SubjectKind),
@@ -97,6 +112,7 @@ pub struct Rules {
     pub remind_after: Vec<u32>,
     /// From which severity.
     pub remind_from: From,
+    pub attacks: Attacks,
 }
 
 /// By nature. The ones that are not here have a message for each alert.
@@ -110,14 +126,15 @@ impl TryFrom<String> for By {
             "source" => Ok(Self::Source),
             "service" => Ok(Self::Service),
             "severity" => Ok(Self::Severity),
+            "attack" => Ok(Self::Attack),
             // An alert may be about many of them, and hardly ever the same ones.
             "advisory" => Err("cannot group by advisory".to_owned()),
             _ => match (text.strip_prefix("labels."), text.parse()) {
                 (Some(label), _) if !label.is_empty() => Ok(Self::Label(label.to_owned())),
                 (_, Ok(kind)) => Ok(Self::Subject(kind)),
                 _ => Err(format!(
-                    "cannot group by {text:?}: use source, service, severity, server, site, \
-                     image, repository, address or labels.NAME"
+                    "cannot group by {text:?}: use source, service, severity, attack, server, \
+                     site, image, repository, address or labels.NAME"
                 )),
             },
         }
@@ -161,6 +178,7 @@ impl Rules {
             grow_at: vec![5, 15, 40],
             remind_after: vec![60, 240, 1_440],
             remind_from: From(Some(Severity::Critical)),
+            attacks: Attacks::Daily,
         }
     }
 
@@ -182,6 +200,7 @@ impl Rules {
                 // Each day at the end, because some warnings are open for weeks.
                 remind_after: vec![30, 60, 240, 1_440],
                 remind_from: From(Some(Severity::Warning)),
+                attacks: Attacks::Each,
                 ..standard
             },
             Preset::Quiet => Self {
@@ -193,6 +212,7 @@ impl Rules {
                 quiet_after: 2,
                 grow_at: vec![10, 40],
                 remind_after: vec![240, 1_440],
+                attacks: Attacks::Surges,
                 ..standard
             },
         }
@@ -223,6 +243,7 @@ impl Rules {
             grow_at: config.grow_at.unwrap_or(self.grow_at),
             remind_after: config.remind_after.unwrap_or(self.remind_after),
             remind_from: config.remind_from.unwrap_or(self.remind_from),
+            attacks: config.attacks.unwrap_or(self.attacks),
         }
     }
 
@@ -306,6 +327,7 @@ impl Rules {
                 By::Source => json!(incident.source),
                 By::Service => json!(incident.service),
                 By::Severity => json!(incident.severity),
+                By::Attack => json!(attacks::kind(&incident.labels)),
                 By::Label(name) => json!(incident.labels.get(name)),
                 By::Subject(kind) => {
                     let about = incident.about.iter().filter(|s| s.kind == *kind);
@@ -386,9 +408,13 @@ impl GroupingConfig {
             .filter_map(|&nature| {
                 let own = self.natures.get(&nature).unwrap_or(&none);
                 let enabled = own.enabled.or(self.enabled).unwrap_or(true);
-                let rules = Rules::standard(can_edit)
+                let mut rules = Rules::standard(can_edit)
                     .change(self, can_edit)
                     .change(own, can_edit);
+                let chosen = own.by.is_some() || self.by.is_some();
+                if nature == Nature::Security && rules.attacks != Attacks::Each && !chosen {
+                    rules.by = vec![By::Attack];
+                }
                 enabled.then_some((nature, rules))
             })
             .collect()
