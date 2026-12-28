@@ -96,7 +96,14 @@ async fn incidents(url: &str) -> BTreeMap<i64, Value> {
         let found: Vec<Value> = answer.unwrap().json().await.unwrap();
         for mut incident in found {
             let fields = incident.as_object_mut().unwrap();
-            for field in ["first_seen", "last_seen", "resolved_at"] {
+            for field in [
+                "episode",
+                "recurring_since",
+                "returned_as",
+                "first_seen",
+                "last_seen",
+                "resolved_at",
+            ] {
                 fields.remove(field);
             }
             let id = fields.remove("id").unwrap().as_i64().unwrap();

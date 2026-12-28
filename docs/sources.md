@@ -591,9 +591,12 @@ changes and when it is resolved:
   "labels": {},
   "links": [],
   "count": 1,
+  "episode": 1,
+  "recurring_since": "2026-12-27T05:12:04Z",
   "first_seen": "2026-12-27T05:12:04Z",
   "last_seen": "2026-12-27T05:12:04Z",
   "resolved_at": null,
+  "returned_as": null,
   "acknowledged_by": null,
   "silenced": null
 }
@@ -604,6 +607,9 @@ The same alert can be delivered more than once, so make your handler idempotent.
 
 If `resolved_at` is later than `last_seen`, the source never reported the resolution and
 the alert was closed by `stale_after_hours`.
+
+An alert that comes back within 30 minutes has a new `id`, and `episode` says which time in
+a row it is. `recurring_since` is when the first of them began.
 
 ## Verifying the signature
 

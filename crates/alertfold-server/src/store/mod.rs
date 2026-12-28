@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use alertfold_sdk::{Event, Nature, Severity};
 use async_trait::async_trait;
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::{
     grouping::Grouping,
@@ -25,6 +25,9 @@ pub const MANY_ATTEMPTS: i64 = 7;
 /// Repeats closer than this to the first of them, in milliseconds, are kept
 /// together.
 pub const REPEATS: i64 = 3_600_000;
+/// A problem that comes back sooner than this after it ended is the same one again.
+/// One that stopped making a sound because of that makes it if it lasts this long.
+pub const CALM: SignedDuration = SignedDuration::from_mins(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -67,12 +70,22 @@ pub struct Pending {
     /// What the destination was last told, if anything.
     pub told: Option<(Status, Severity)>,
     pub refs: Vec<String>,
+    /// The most severe that the destination was told with a sound, of all the times in
+    /// a row.
+    pub heard: Option<Severity>,
+    /// It was told, with a sound, that it keeps coming back. One that has this before
+    /// it is told comes back without a sound.
+    pub knows: bool,
+    /// When to tell what was left for later.
+    pub tell_at: Option<Timestamp>,
+    /// It is time to.
+    pub due: bool,
 }
 
 impl Pending {
     /// Whether the destination does not know all of it, regardless of previous failures.
     pub fn waits(&self) -> bool {
-        self.told_revision < self.revision
+        self.told_revision < self.revision || self.due
     }
 }
 

@@ -33,6 +33,7 @@ separately.
 | `tell_from` | `"critical"` | Send the message again when an alert of this severity or higher joins: `"critical"`, `"warning"`, `"info"` or `"never"` |
 | `alone_from` | `"never"` | Send alerts of this severity or higher in a message of their own |
 | `list` | `15` | Maximum number of alerts listed in the message. The rest are shown as a count |
+| `quiet_after` | `3` | Number of times in a row that an alert can come back before it stops making a sound, at least `2`. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
 
 You can override any option for a specific nature:
 
@@ -63,6 +64,35 @@ window_seconds = 43200
   when delivery resumes.
 - Webhook destinations don't support grouping and receive each alert separately.
 
+## Alerts that keep coming back
+
+An alert that opens again within 30 minutes of being resolved is the same problem coming
+back. Its message says so, instead of listing it again:
+
+> 🟠 **Shop is slow**\
+> 🔁 3rd time in 20m
+
+The first three times, you are notified. While other alerts of the same message are open,
+the first two follow `tell_from`, like any other alert that joins. The third always
+notifies you, whatever `tell_from` says, so that you know that it keeps coming back.
+
+From then on Alertfold only updates the message, until the alert has been calm for 30
+minutes. You are still notified if:
+
+- it stays open for 30 minutes and nobody has acknowledged it
+- it becomes more severe than you have been notified of
+- it opened while it was silenced, and the silence expires
+
+If it comes back in a new message, the old one says that it escalated, if it is more severe
+now, or that it continued, instead of that it is resolved.
+
+Where messages can't be edited, such as in email, Alertfold sends nothing while the alert
+keeps coming back, and tells you that it is resolved after 30 calm minutes.
+
+Use `quiet_after` to change the number of times, or set it to `0` to be notified of all of
+them. This doesn't apply to alerts that `alone_from` sends in a message of their own, or to
+destinations without grouping. Their messages still say how many times it came back.
+
 ## Group templates
 
 For Telegram, use `group_template` to customize grouped messages, or
@@ -74,7 +104,7 @@ For Telegram, use `group_template` to customize grouped messages, or
 | `icon`, `nature` | Icon and nature of the group |
 | `title` | Name of the nature, such as `Outages` |
 | `state` | Summary, such as `2 open, 1 resolved` |
-| `total`, `open`, `resolved` | Number of alerts |
+| `total`, `open`, `resolved` | Number of alerts. `resolved` leaves out those that came back in another message |
 | `alerts` | Listed alerts. Each one has the variables of a message template, plus `url` |
 | `more` | Number of alerts that aren't listed |
 
