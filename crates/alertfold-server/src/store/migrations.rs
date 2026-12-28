@@ -79,8 +79,15 @@ const MIGRATIONS: &[&str] = &[
          ON s.source = i.source AND s.key = i.key AND i.status = 'open'
          AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
     // 9: messages of what is not about the same as before.
-    "-- 1 if something got another name, and 2 if an alert is now about something else.
+    "-- 1 if something got another name, 2 if some alert `moved`, and 3 if both.
      ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+     -- Until when it waits for others if nothing in it is urgent.
+     ALTER TABLE shared_messages ADD COLUMN wait_until INTEGER NOT NULL DEFAULT 0;
+     UPDATE shared_messages SET wait_until = not_before;
+     -- Whether it is about something else since it got its message, which did not tell it.
+     ALTER TABLE deliveries ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;
+     -- The last time of the same problem, if the message told it and this took its place.
+     ALTER TABLE deliveries ADD COLUMN instead_of INTEGER;
      -- Looked at each time that something may have to be sent.
      CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed <> 0;",
 ];

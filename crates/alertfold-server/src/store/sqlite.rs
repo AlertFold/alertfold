@@ -131,7 +131,7 @@ impl Store for Sqlite {
                 is_about(t, id, &new)?;
                 t.execute(
                     // One without a key is only there until its end is told.
-                    "UPDATE shared_messages SET renamed = max(renamed, 1)
+                    "UPDATE shared_messages SET renamed = renamed | 1
                      WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)
                        AND key <> ''",
                     params![id],
@@ -972,10 +972,16 @@ impl Place<'_> {
         }
         t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
         is_about(t, id, &new)?;
+        // What a message told stays in it.
         t.execute(
-            "UPDATE shared_messages SET renamed = 2
-             WHERE NOT sent AND key <> ''
-               AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
+            "UPDATE deliveries SET moved = 1
+             WHERE incident_id = ?1 AND shared_id IS NOT NULL AND status IS NULL",
+            params![id],
+        )?;
+        t.execute(
+            "UPDATE shared_messages SET renamed = renamed | 2
+             WHERE key <> ''
+               AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND moved)",
             params![id],
         )?;
         Ok(())
@@ -1261,31 +1267,34 @@ fn share(
             .optional()?;
         let urgent = rules.tell_from.includes(incident.severity);
         let left = left.get(&incident.id);
-        let until = left.map(|left| left.not_before);
+        let until = left.and_then(|left| left.wait_until);
         let id = match there_is {
             Some(id) => {
                 t.execute(
                     "UPDATE shared_messages SET joined_at = ?2,
                             not_before = iif(sent, not_before,
-                                             iif(?3, ?2, min(not_before, ifnull(?4, not_before))))
+                                             iif(?3, ?2, min(not_before, ifnull(?4, not_before)))),
+                            wait_until = min(wait_until, ifnull(?4, wait_until))
                      WHERE id = ?1",
                     params![id, now, urgent, until],
                 )?;
                 id
             }
             None => {
-                let wait = if urgent { 0 } else { rules.wait_seconds };
-                let wait = now + i64::from(wait) * 1_000;
+                let wait = now + i64::from(rules.wait_seconds) * 1_000;
+                let wait = until.map_or(wait, |until| until.min(wait));
                 t.execute(
                     "INSERT INTO shared_messages
-                         (destination, nature, key, created_at, joined_at, not_before, tried_early)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                         (destination, nature, key, created_at, joined_at, not_before,
+                          wait_until, tried_early)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
                     params![
                         destination,
                         incident.nature.as_str(),
                         key,
                         now,
-                        until.map_or(wait, |until| until.min(wait)),
+                        if urgent { now } else { wait },
+                        wait,
                         left.is_some_and(|left| left.tried_early),
                     ],
                 )?;
@@ -1362,7 +1371,8 @@ fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<Str
 
 /// How the message that an alert left was, so that it does not wait again.
 struct Left {
-    not_before: i64,
+    /// Not if the message was sent, which waits for nobody.
+    wait_until: Option<i64>,
     tried_early: bool,
     /// Whether the alert could not be sent in it.
     failed: bool,
@@ -1378,7 +1388,7 @@ fn rekey(
     let mut left = BTreeMap::new();
     let stale = t
         .prepare(
-            "SELECT id, nature, key, sent, renamed = 1 AS renamed FROM shared_messages
+            "SELECT id, nature, key, sent, renamed & 1 AS named FROM shared_messages
              WHERE destination = ?1 AND renamed <> 0",
         )?
         .query_map(params![destination], |row| {
@@ -1387,95 +1397,143 @@ fn rekey(
                 required(row, "nature", parse)?,
                 row.get::<_, String>("key")?,
                 row.get::<_, bool>("sent")?,
-                row.get::<_, bool>("renamed")?,
+                row.get::<_, bool>("named")?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    for (id, nature, key, sent, renamed) in stale {
+    for (id, nature, key, sent, named) in stale {
         // Without groups for now, it waits until there are again.
         let Some(rules) = grouping.get(&nature) else {
             continue;
         };
+        let members = t
+            .prepare(
+                "SELECT i.*, d.moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                 WHERE d.shared_id = ?1",
+            )?
+            .query_map(params![id], |row| {
+                Ok((incident(row)?, row.get::<_, bool>("moved")?))
+            })?
+            .map(|member| {
+                let (member, moved) = member?;
+                Ok(Member {
+                    incident: member.id,
+                    key: key_of(t, rules, &member)?,
+                    moved,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         t.execute(
             "UPDATE shared_messages SET renamed = 0 WHERE id = ?1",
             params![id],
         )?;
-        // What was sent stays where it was told.
-        if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) || sent && !renamed {
+        t.execute(
+            "UPDATE deliveries SET moved = 0 WHERE shared_id = ?1 AND moved",
+            params![id],
+        )?;
+        if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
             continue;
         }
-        let members = t
-            .prepare(
-                "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                 WHERE d.shared_id = ?1",
-            )?
-            .query_map(params![id], incident)?
-            .map(|member| {
-                let member = member?;
-                Ok((member.id, key_of(t, rules, &member)?))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let Some((_, first)) = members.first() else {
-            continue;
-        };
-        let same = members.iter().all(|(_, other)| other == first);
-        if sent {
-            if same {
+        // The ones that at most got a name say which one the message has now.
+        let others = || members.iter().filter(|member| !member.moved);
+        let like = |member: &&Member| rules.alike(&key, &member.key);
+        let name = others().find(like).or_else(|| others().next());
+        let name = name.filter(|_| named).map_or(&key, |member| &member.key);
+        let now = if sent {
+            // What it told stays in it, even if now it is of more than one.
+            let same = others().all(|member| member.key == *name);
+            if named && same {
                 t.execute(
                     "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
-                    params![id, first],
+                    params![id, name],
                 )?;
             }
-            continue;
-        }
-        let mut stay = members.iter().map(|(_, own)| own);
-        let stay = stay.find(|own| rules.alike(&key, own));
-        // The message goes with them, and still waits for as long as it had to. If there
-        // is another one of the same, they go to that one, as many as it may have.
-        let moves = (same || renamed)
-            && t.execute(
-                "UPDATE shared_messages SET key = ?2
-                 WHERE id = ?1 AND NOT EXISTS (
-                     SELECT 1 FROM shared_messages s
-                     WHERE destination = ?3 AND nature = ?4 AND key = ?2 AND NOT sent
-                       AND id <> ?1
-                       AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id))",
-                params![id, stay.unwrap_or(first), destination, nature.as_str()],
-            )? > 0;
-        let now = if moves { stay.unwrap_or(first) } else { &key };
-        for (member, own) in &members {
+            name
+        } else {
+            let Some(first) = members.first() else {
+                continue;
+            };
+            let same = members.iter().all(|member| member.key == first.key);
+            let next = if named && others().next().is_some() {
+                name
+            } else {
+                members.iter().find(like).map_or(&first.key, |one| &one.key)
+            };
+            // The message goes with them, and still waits for as long as it had to. If
+            // there is another one of the same, they go to that one, as many as it may
+            // have.
+            let goes = (same || named)
+                && t.execute(
+                    "UPDATE shared_messages SET key = ?2
+                     WHERE id = ?1 AND NOT EXISTS (
+                         SELECT 1 FROM shared_messages s
+                         WHERE destination = ?3 AND nature = ?4 AND key = ?2 AND NOT sent
+                           AND id <> ?1
+                           AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id))",
+                    params![id, next, destination, nature.as_str()],
+                )? > 0;
+            if goes { next } else { &key }
+        };
+        for member in &members {
+            if sent && !member.moved {
+                continue;
+            }
             // Of what it is about now nothing was heard, unless it only got a name.
-            if !renamed && !rules.alike(&key, own) {
+            if (member.moved || !named) && !rules.alike(name, &member.key) {
                 t.execute(
                     "UPDATE deliveries SET heard = NULL, knows = 0
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![member, destination],
+                    params![member.incident, destination],
                 )?;
             }
-            // When to try again does not change: the destination may still be down.
-            if !rules.alike(now, own) {
-                let was = t.query_row(
-                    "SELECT s.not_before, s.tried_early, d.attempts > 0 AS failed
-                     FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
-                     WHERE d.incident_id = ?1 AND d.destination = ?2",
-                    params![member, destination],
-                    |row| {
-                        Ok(Left {
-                            not_before: row.get("not_before")?,
-                            tried_early: row.get("tried_early")?,
-                            failed: row.get("failed")?,
-                        })
-                    },
-                )?;
-                left.insert(*member, was);
-                t.execute(
-                    "UPDATE deliveries SET shared_id = NULL
-                     WHERE incident_id = ?1 AND destination = ?2",
-                    params![member, destination],
-                )?;
+            if !rules.alike(now, &member.key) {
+                left.insert(member.incident, leave(t, destination, member.incident)?);
             }
         }
     }
+    Ok(left)
+}
+
+struct Member {
+    incident: i64,
+    /// Of the message that it should be in.
+    key: String,
+    moved: bool,
+}
+
+/// Takes an alert that was not told out of its message. When to try again does not
+/// change: the destination may still be down.
+fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> {
+    let left = t.query_row(
+        "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until, s.tried_early,
+                d.attempts > 0 AS failed
+         FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
+         WHERE d.incident_id = ?1 AND d.destination = ?2",
+        params![incident, destination],
+        |row| {
+            Ok(Left {
+                wait_until: row.get("wait_until")?,
+                tried_early: row.get("tried_early")?,
+                failed: row.get("failed")?,
+            })
+        },
+    )?;
+    // The message told the last time, and may still have to say that it ended.
+    t.execute(
+        "INSERT INTO deliveries (incident_id, destination, revision, status, severity, back_as,
+                                 next_attempt_at, shared_id)
+         SELECT p.id, d.destination, p.revision - 1, p.status, p.severity, p.returned_as,
+                d.next_attempt_at, d.shared_id
+         FROM deliveries d JOIN incidents p ON p.id = d.instead_of
+         WHERE d.incident_id = ?1 AND d.destination = ?2
+         ON CONFLICT DO NOTHING",
+        params![incident, destination],
+    )?;
+    t.execute(
+        "UPDATE deliveries SET shared_id = NULL, instead_of = NULL, tell_at = NULL
+         WHERE incident_id = ?1 AND destination = ?2",
+        params![incident, destination],
+    )?;
     Ok(left)
 }
 
@@ -1558,7 +1616,8 @@ impl Previous {
         // If it could not be sent, that is still so: the wait does not start again.
         t.execute(
             "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
-                    next_attempt_at = max(d.next_attempt_at, p.next_attempt_at)
+                    next_attempt_at = max(d.next_attempt_at, p.next_attempt_at),
+                    instead_of = iif(p.status IS NULL, p.instead_of, p.incident_id)
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
                AND p.incident_id = ?1 AND p.destination = ?2",

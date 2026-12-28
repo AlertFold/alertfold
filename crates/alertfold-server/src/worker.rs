@@ -1245,6 +1245,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_comes_back_quietly_and_changes_of_server_is_heard_there() {
+        let story = Story::new(true, "by = [\"server\"]");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.at(20, on("db-1", Severity::Critical)).await;
+        // Nobody was told that it ended, nor that it came back.
+        story.arrive(25, vec![Event::resolved("a")]).await;
+        story.arrive(26, on("db-1", Severity::Warning)).await;
+        let broken = ChannelError::Failed("broken".into());
+        story.fake.errors.lock().unwrap().push(broken);
+        assert_eq!(sounds(&story.work().await), 0);
+        let log = story.at(30, on("app-1", Severity::Warning)).await;
+        assert!(log.contains(&"send open warning".into()), "{log:?}");
+        // The message of the other server says that it went on in another one.
+        assert!(
+            log.contains(&"edit m1 continued critical".into()),
+            "{log:?}"
+        );
+        let log = story.at(31, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
         let story = Story::new(true, "by = [\"severity\"]");
         for minute in [0, 10, 20] {

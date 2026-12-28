@@ -226,7 +226,15 @@ fn repository(text: &str) -> Option<String> {
     };
     let name = match name.strip_prefix("github.com/") {
         // It may be the address of a folder of it.
-        Some(path) => path.splitn(3, '/').take(2).collect::<Vec<_>>().join("/"),
+        Some(path) => {
+            let mut parts = path.split('/').filter(|part| !part.is_empty());
+            // Who owns it is not enough: they may have many.
+            let (owner, name) = (parts.next()?, parts.next()?);
+            if name == ".git" {
+                return None;
+            }
+            format!("{owner}/{name}")
+        }
         None => name,
     };
     let name = name.trim_end_matches('/');
@@ -416,6 +424,11 @@ mod tests {
             ),
             ("git@github.com:", ""),
             ("https://github.com", ""),
+            ("https://github.com/acme", ""),
+            ("https://github.com/acme/", ""),
+            ("https://github.com/acme/.git", ""),
+            ("git@github.com:acme", ""),
+            ("https://github.com//acme//shop.git", "repository acme/shop"),
             ("https://git.example.com/", ""),
         ] {
             assert_eq!(settled(Repository, text), expected, "{text}");

@@ -80,6 +80,9 @@ macro_rules! store_suite {
             a_quietly_closed_alert_stays_related_to_overlapping_ones,
             a_website_named_like_a_server_gets_its_server_on_rename,
             one_that_changes_of_server_while_it_waits_changes_of_message,
+            what_a_sent_message_did_not_tell_changes_of_message,
+            a_name_and_another_server_at_once_do_not_mix,
+            one_that_leaves_an_urgent_message_waits_as_it_had_to,
             one_that_changes_of_server_after_a_failure_still_waits,
             one_that_waits_alone_takes_its_message_to_the_other_server,
             a_name_that_tells_apart_what_waits_splits_its_message,
@@ -1857,6 +1860,78 @@ pub async fn one_that_changes_of_server_while_it_waits_changes_of_message<S: Sto
     share(&store, rules, 2).await;
     let expected = vec![vec!["a is down"], vec!["b is down"]];
     assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
+pub async fn what_a_sent_message_did_not_tell_changes_of_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    tell(&store, "b", 1, &[(Server, "db-1")]).await;
+    share(&store, rules, 1).await;
+    for key in ["a", "b"] {
+        tell(&store, key, 2, &[(Server, "app-1")]).await;
+    }
+    share(&store, rules, 2).await;
+    // The first one was told, so it stays.
+    let group = next_group(&store, 2).await.unwrap();
+    assert!(group.refs.is_empty(), "{group:?}");
+    assert_eq!(group.members.len(), 1);
+    assert_eq!(group.members[0].incident.title, "b is down");
+}
+
+pub async fn a_name_and_another_server_at_once_do_not_mix<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // Whichever is first.
+    for (moves, stay) in [("a", ["b", "c"]), ("c", ["a", "b"])] {
+        let store = new().await;
+        for key in ["a", "b", "c"] {
+            tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+        }
+        share(&store, rules, 0).await;
+        let id = |group: PendingGroup| group.id;
+        let before = next_group(&store, 10).await.map(id);
+        let known = known(&[("db-1", "10.20.0.31", &[])]);
+        store.rename(known).await.unwrap();
+        tell(&store, moves, 1, &[(Machine, "app-1")]).await;
+        share(&store, rules, 1).await;
+        let mut found = Vec::new();
+        while let Some(group) = next_group(&store, 10).await {
+            let titles = group.members.iter().map(|m| m.incident.title.clone());
+            let titles: Vec<_> = titles.collect();
+            // The ones that only got a name keep their message.
+            assert_eq!(Some(group.id) == before, titles.len() == 2, "{group:?}");
+            found.push(titles);
+            let told = store.group_delivered("ops", group, vec!["m".into()], at(10));
+            told.await.unwrap();
+        }
+        found.sort_by_key(Vec::len);
+        let stay = stay.map(|key| format!("{key} is down")).to_vec();
+        assert_eq!(found, [vec![format!("{moves} is down")], stay]);
+    }
+}
+
+pub async fn one_that_leaves_an_urgent_message_waits_as_it_had_to<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let urgent = details("b", Severity::Critical).about(Server, "db-1");
+    send(&store, Event::Firing(urgent), 1).await;
+    tell(&store, "c", 1, &[(Server, "app-1")]).await;
+    share(&store, rules, 1).await;
+    tell(&store, "a", 1, &[(Server, "app-1")]).await;
+    assert_eq!(messages_at(&store, rules, 2).await, [["b is down"]]);
+    assert!(messages_at(&store, rules, 9).await.is_empty());
+    let expected = vec![vec!["a is down", "c is down"]];
+    assert_eq!(messages_at(&store, rules, 10).await, expected);
 }
 
 pub async fn one_that_changes_of_server_after_a_failure_still_waits<S: Store>(
