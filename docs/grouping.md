@@ -64,6 +64,8 @@ window_seconds = 43200
   the group are resolved and others open. If many open together, you are notified once.
   Silenced alerts don't count, nor do those that
   [keep coming back](#alerts-that-keep-coming-back) once they no longer notify you.
+  Acknowledged alerts do count, because a problem that spreads matters even if somebody is
+  working on it, but they don't make the notification more urgent.
 - Buttons apply to every open alert in the group.
 - Emails and Gotify messages can't be edited, so Alertfold sends another one when alerts
   are added or resolved. Emails stay in the same thread. Increase `update_seconds` to

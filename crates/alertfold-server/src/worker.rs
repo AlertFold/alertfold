@@ -243,15 +243,14 @@ impl Worker {
     }
 }
 
-/// How many are open that somebody wants to hear of: not those that are silenced, nor
-/// those that they know that keep coming back.
+/// Whether it is one more of those that are open: not if it is silenced, or if they
+/// know that it keeps coming back.
+fn counts(member: &Pending) -> bool {
+    member.incident.status == Status::Open && member.incident.silenced.is_none() && !member.knows
+}
+
 fn open(group: &PendingGroup) -> u32 {
-    let open = group.members.iter().filter(|member| {
-        member.incident.status == Status::Open
-            && member.incident.silenced.is_none()
-            && !member.knows
-    });
-    open.count() as u32
+    group.members.iter().filter(|member| counts(member)).count() as u32
 }
 
 /// Nothing that the message told is still going on, so what comes now is not one more
@@ -266,11 +265,11 @@ fn noticed<'a>(group: &'a PendingGroup, rules: &Rules) -> Vec<&'a Pending> {
     let open = group.members.iter().filter(|member| {
         member.incident.status != Status::Resolved && member.incident.silenced.is_none()
     });
-    let grew = rules.grew(group.grown, self::open(group));
-    if group.refs.is_empty() || group.again > 0 || grew {
+    if group.refs.is_empty() || group.again > 0 {
         return open.collect();
     }
     let over = over(group);
+    let grew = rules.grew(group.grown, self::open(group));
     open.filter(|member| {
         let incident = &member.incident;
         let told = member.told.map(|(_, severity)| severity);
@@ -281,7 +280,10 @@ fn noticed<'a>(group: &'a PendingGroup, rules: &Rules) -> Vec<&'a Pending> {
         } else {
             told
         };
+        // As loud as those that nobody is on, and not as what they already know.
+        let grows = grew && counts(member) && incident.acknowledged_by.is_none();
         lasts
+            || grows
             || match known {
                 None => {
                     // The third time is told even if others are open, or nobody
@@ -1097,6 +1099,15 @@ mod tests {
             assert!(done.await.unwrap());
         }
 
+        async fn act_on_all(&self, action: crate::store::Action) {
+            let store = &self.worker.store;
+            for open in store.incidents(true, Default::default(), 50).await.unwrap() {
+                let target = Target::Incident(open.id);
+                let done = store.act(None, target, action, "Mira", self.now());
+                done.await.unwrap();
+            }
+        }
+
         async fn opens(&self, minute: i64) -> Vec<String> {
             self.at(minute, vec![other("a", Severity::Warning)]).await
         }
@@ -1897,6 +1908,43 @@ mod tests {
         assert_eq!(sounds(&grow(&story, 8, 0..1).await), 0);
         assert_eq!(sounds(&grow(&story, 9, 10..14).await), 0);
         assert_eq!(sounds(&grow(&story, 10, 14..15).await), 1);
+    }
+
+    #[tokio::test]
+    async fn it_grows_as_loud_as_those_that_make_it_grow() {
+        // Somebody is on the critical one, or they know that it keeps coming back.
+        for known in [false, true] {
+            let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
+            let urgent = || vec![other("db", Severity::Critical)];
+            story.at(0, urgent()).await;
+            if known {
+                for minute in [2, 4, 6] {
+                    story.at(minute, vec![Event::resolved("db")]).await;
+                    story.at(minute + 1, urgent()).await;
+                }
+            } else {
+                story.act(crate::store::Action::Acknowledge).await;
+                story.work().await;
+            }
+            assert_eq!(sounds(&grow(&story, 8, 0..3).await), 0, "{known}");
+            let log = grow(&story, 9, 3..5).await;
+            assert_eq!(log[0], "send 6 open, news warning", "{known}");
+        }
+        // If nobody is on it, it matters as much as before.
+        let story = Story::new(true, "");
+        story.at(0, vec![other("db", Severity::Critical)]).await;
+        let log = grow(&story, 1, 0..5).await;
+        assert_eq!(log[0], "send 6 open, news critical");
+    }
+
+    #[tokio::test]
+    async fn if_somebody_is_on_all_of_them_it_does_not_grow_until_there_is_another() {
+        let story = Story::new(true, "natures.task.update_seconds = 60");
+        grow(&story, 0, 0..1).await;
+        assert!(grow(&story, 0, 1..6).await.is_empty());
+        story.act_on_all(crate::store::Action::Acknowledge).await;
+        assert_eq!(sounds(&story.at(2, vec![]).await), 0);
+        assert_eq!(sounds(&grow(&story, 4, 6..7).await), 1);
     }
 
     #[tokio::test]
