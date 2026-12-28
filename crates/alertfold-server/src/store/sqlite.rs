@@ -306,7 +306,14 @@ impl Store for Sqlite {
                          AND NOT EXISTS (SELECT 1 FROM deliveries WHERE shared_id = ?1)",
                     params![group.id],
                 )?;
-                return Ok(());
+                let still_there: bool = t.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM shared_messages WHERE id = ?1)",
+                    params![group.id],
+                    |row| row.get(0),
+                )?;
+                if !still_there {
+                    return Ok(());
+                }
             }
             t.execute(
                 "INSERT INTO shared_messages
@@ -1203,5 +1210,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_group_keeps_its_receipt_when_a_new_member_replaces_a_pruned_one() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        send(&store, Event::resolved("db-1"), 1).await;
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            2,
+        )
+        .await;
+        share(&store, "", 2).await;
+        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(10))
+            .await
+            .unwrap();
+        let next = crate::store::suite::next_group(&store, 10).await.unwrap();
+        assert_eq!(next.refs, ["m1"]);
+        assert_eq!(next.members.len(), 1);
+        assert_eq!(next.members[0].incident.title, "app-1 is down");
+    }
+
+    #[tokio::test]
+    async fn a_resurrected_group_rejects_joins_near_the_epoch() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let id = group.members[0].incident.id;
+        assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        // Deletes the group (joined_at = 0) while keeping db-1 (resolved_at = 2).
+        assert_eq!(store.prune(at(1)).await.unwrap(), 0);
+        store
+            .group_delivered("ops", group, vec!["m1".into()], at(3))
+            .await
+            .unwrap();
+        send(
+            &store,
+            Event::Firing(details("app-1", Severity::Warning)),
+            3,
+        )
+        .await;
+        share(&store, "", 3).await;
+        let end = crate::store::suite::next_group(&store, 3).await.unwrap();
+        assert_eq!(end.refs, ["m1"]);
+        assert_eq!(end.members.len(), 1);
+        assert_eq!(end.members[0].incident.status, Status::Resolved);
     }
 }
