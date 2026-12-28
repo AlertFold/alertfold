@@ -278,11 +278,17 @@ fn message(incident: &Incident) -> Message {
     let mut message = Message::default();
     message.text(format!("{} ", incident.icon()));
     message.bold(cut(&incident.title, MAX_LINE));
+    if let Some(continuation) = incident.continuation() {
+        message.text(format!("\n{continuation}"));
+    }
     if let Some(quiet) = incident.quiet() {
         message.text(format!("\nClosed: no news of it for {quiet}"));
     }
     if let Some(duration) = incident.duration() {
         message.text(format!("\nResolved after {duration}"));
+    }
+    if let Some(recurrence) = incident.recurrence() {
+        message.text(format!("\n🔁 {recurrence}"));
     }
     if !incident.summary.is_empty() {
         message.text(format!("\n{}", cut(&incident.summary, MAX_SUMMARY)));
@@ -331,6 +337,9 @@ fn group_message(group: &Group) -> Message {
         }
         if let Some(service) = &incident.service {
             line.text(format!(" · {}", cut(service, MAX_LINE)));
+        }
+        if let Some(recurrence) = incident.recurrence() {
+            line.text(format!(" 🔁 {recurrence}"));
         }
         if incident.status == Status::Open {
             if let Some(who) = &incident.acknowledged_by {
@@ -415,6 +424,9 @@ mod tests {
                 link("Alertfold", "https://alerts.example.com/alerts/7"),
             ],
             count: 1,
+            episode: 1,
+            recurring_since: at(0),
+            returned_as: None,
             first_seen: at(0),
             last_seen: at(60),
             resolved_at: None,

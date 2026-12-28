@@ -45,6 +45,7 @@ macro_rules! store_suite {
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
             a_silence_does_not_hide_what_gets_worse,
             what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
+            cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
             the_history_says_what_happened,
@@ -57,8 +58,10 @@ macro_rules! store_suite {
             one_that_waits_is_told_at_once_when_it_becomes_urgent,
             what_could_not_be_sent_goes_together,
             a_group_that_failed_is_tried_again_as_a_whole,
+            repeats_after_a_long_outage_allow_at_most_one_early_retry,
             a_change_after_a_long_outage_hurries_the_whole_group,
             an_urgent_one_gets_one_early_attempt_for_its_group,
+            one_that_comes_back_waits_with_its_failed_group,
             a_button_of_a_group_is_for_the_ones_it_shows,
         }
     };
@@ -618,6 +621,38 @@ pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: 
     assert!(pending(&store, 1).await.is_none());
 }
 
+pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+    share(&store, "", 0).await;
+
+    // The destination comes back after more than a day.
+    let day = 24 * 60 * 60;
+    let now = day + 3600;
+    let group = next_group(&store, now).await.unwrap();
+    let id = group.members[0].incident.id;
+    assert!(act(&store, id, Action::Silence(None), now + 1).await);
+    send(&store, Event::resolved("db-1"), now + 2).await;
+
+    // Cleanup runs before the worker saves the ID of the accepted message.
+    assert_eq!(store.prune(at(now + 3 - day)).await.unwrap(), 0);
+    store
+        .group_delivered("ops", group, vec!["m1".into()], at(now + 4))
+        .await
+        .unwrap();
+    // A new alert does not join a message that only waits for its end.
+    send(
+        &store,
+        Event::Firing(details("app-1", Severity::Warning)),
+        now + 4,
+    )
+    .await;
+    let end = next_group(&store, now + 4).await.unwrap();
+    assert_eq!(end.refs, ["m1"]);
+    assert_eq!(end.members.len(), 1);
+    assert_eq!(end.members[0].incident.status, Status::Resolved);
+}
+
 pub async fn a_group_silenced_on_its_way_is_told_the_end<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
     for key in ["a", "b"] {
@@ -1007,6 +1042,44 @@ pub async fn a_group_that_failed_is_tried_again_as_a_whole<S: Store>(new: impl A
     assert_eq!(keys(&store, 11).await, ["a is down", "b is down"]);
 }
 
+pub async fn repeats_after_a_long_outage_allow_at_most_one_early_retry<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let keys = ["db-1", "app-1", "app-2"];
+    let warning = |key| Event::Firing(details(key, Severity::Warning));
+    for key in keys {
+        send(&store, warning(key), 0).await;
+    }
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+    let fail = async |retry| {
+        store
+            .failed("ops", ids.clone(), "offline".into(), at(retry))
+            .await
+            .unwrap();
+    };
+    let delay = 15 * 60;
+    for attempt in 1..=RESET_AFTER {
+        fail(attempt * delay).await;
+    }
+
+    // Let the worker try between reports. Each failure should start a fresh wait.
+    let now = (RESET_AFTER - 1) * delay + 1;
+    let mut retries = 0;
+    for key in keys {
+        send(&store, warning(key), now).await;
+        if next_group(&store, now).await.is_some() {
+            retries += 1;
+            fail(now + delay).await;
+        }
+    }
+    assert!(retries <= 1, "{retries} retries in one second");
+    // It is still down, and the check of the deliveries has to say so.
+    assert!(store.stuck("ops").await.unwrap());
+}
+
 pub async fn a_change_after_a_long_outage_hurries_the_whole_group<S: Store>(
     new: impl AsyncFn() -> S,
 ) {
@@ -1083,6 +1156,38 @@ pub async fn an_urgent_one_gets_one_early_attempt_for_its_group<S: Store>(
         fail(&store, 0, 900).await;
         join(&store, config, "b", severity, 5).await;
         assert_eq!(next_group(&store, 5).await.is_some(), early, "{config}");
+    }
+}
+
+pub async fn one_that_comes_back_waits_with_its_failed_group<S: Store>(new: impl AsyncFn() -> S) {
+    let critical = |key| Event::Firing(details(key, Severity::Critical));
+    let fail = async |store: &S, second, next| {
+        let group = next_group(store, second).await.unwrap();
+        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let failed = store.failed("ops", ids, "no".into(), at(next));
+        failed.await.unwrap();
+    };
+    for with_another in [false, true] {
+        let store = new().await;
+        if with_another {
+            send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+            share(&store, "", 0).await;
+            fail(&store, 0, 900).await;
+        }
+        send(&store, critical("b"), 5).await;
+        share(&store, "", 5).await;
+        fail(&store, 5, 905).await;
+
+        // It is the same problem, and it was already tried in vain.
+        send(&store, Event::resolved("b"), 6).await;
+        send(&store, critical("b"), 7).await;
+        share(&store, "", 7).await;
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(905)));
+        // Nor does it give another attempt to the next one.
+        send(&store, critical("c"), 8).await;
+        share(&store, "", 8).await;
+        assert!(next_group(&store, 8).await.is_none());
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(905)));
     }
 }
 

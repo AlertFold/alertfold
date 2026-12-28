@@ -41,7 +41,7 @@ if (form) {
   const readField = ({ dataset, value }) => {
     const lines = LINES[dataset.value];
     if (lines) return lines.read(value.split("\n").map((line) => line.trim()).filter(Boolean));
-    return dataset.value === "count" ? Math.max(1, Math.trunc(Number(value)) || 1) : value;
+    return ["count", "episode"].includes(dataset.value) ? Math.max(1, Math.trunc(Number(value)) || 1) : value;
   };
   const showOriginal = () => {
     at("original").hidden = Object.keys(written).length === 0;

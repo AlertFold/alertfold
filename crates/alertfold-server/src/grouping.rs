@@ -26,6 +26,7 @@ pub struct GroupingConfig {
     pub tell_from: Option<From>,
     pub alone_from: Option<From>,
     pub list: Option<u32>,
+    pub quiet_after: Option<u32>,
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
@@ -66,6 +67,8 @@ pub struct Rules {
     pub alone_from: From,
     /// How many the message names.
     pub list: u32,
+    /// One that comes back more times in a row than this makes no sound. Never with 0.
+    pub quiet_after: u32,
 }
 
 /// By nature. The ones that are not here have a message for each alert.
@@ -121,6 +124,7 @@ impl Rules {
             tell_from: From(Some(Severity::Critical)),
             alone_from: From(None),
             list: 15,
+            quiet_after: 3,
         }
     }
 
@@ -136,7 +140,13 @@ impl Rules {
             tell_from: config.tell_from.unwrap_or(self.tell_from),
             alone_from: config.alone_from.unwrap_or(self.alone_from),
             list: config.list.unwrap_or(self.list),
+            quiet_after: config.quiet_after.unwrap_or(self.quiet_after),
         }
+    }
+
+    /// Whether it came back so many times that the next ones make no sound.
+    pub fn unstable(&self, episode: i64) -> bool {
+        self.quiet_after > 0 && episode >= i64::from(self.quiet_after)
     }
 
     /// What an alert has of what they need in common.
@@ -183,10 +193,14 @@ impl GroupingConfig {
                 ("wait_seconds", config.wait_seconds, 0, 3_600),
                 ("update_seconds", config.update_seconds, 0, 3_600),
                 ("list", config.list, 1, MAX_LIST),
+                ("quiet_after", config.quiet_after, 0, 1_000),
             ] {
                 if value.is_some_and(|value| !(least..=most).contains(&value)) {
                     return Err(format!("`{name}` goes from {least} to {most}"));
                 }
+            }
+            if config.quiet_after == Some(1) {
+                return Err("`quiet_after` is 0, for never, or at least 2".to_owned());
             }
         }
         Ok(())
@@ -228,6 +242,7 @@ mod tests {
         for (text, expected) in [
             ("list = 0", "`list` goes from 1"),
             ("natures.task.max_alerts = 1", "`max_alerts` goes from 2"),
+            ("quiet_after = 1", "at least 2"),
             ("natures.task.natures.task.list = 2", "other natures"),
         ] {
             let error = config(text).validate().unwrap_err();
