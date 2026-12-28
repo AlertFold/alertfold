@@ -1,4 +1,4 @@
-import type { Subject, SubjectKind, Values, Variables } from './types'
+import type { Format, Subject, SubjectKind, Values, Variables } from './types'
 
 /** What can be written over an alert, as text until it is sent. */
 export type Field = keyof Values
@@ -61,9 +61,13 @@ export function original(values: Variables, field: Field): string {
 }
 
 /** What to write in a template to have a variable there. */
-export function use(name: string, values: Variables) {
+export function use(name: string, values: Variables, format: Format, tags: string[]) {
+  // A list is already JSON.
+  if (format === 'json' && (name === 'links' || name === 'about')) return `{{ ${name} }}`
   if (name === 'links') {
-    const link = '<a href="{{ link.url }}">{{ link.title }}</a>'
+    const link = tags.includes('a')
+      ? '<a href="{{ link.url }}">{{ link.title }}</a>'
+      : '{{ link.title }}: {{ link.url }}'
     return `{% for link in links %}{% if not loop.first %} · {% endif %}${link}{% endfor %}`
   }
   if (name === 'about') {

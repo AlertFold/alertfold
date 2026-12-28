@@ -101,7 +101,7 @@ builds it, tests it and scans it with [Trivy](https://trivy.dev).
 | [Sources](docs/sources.md) | Connect your tools, or send alerts from your own scripts |
 | [Destinations](docs/destinations.md) | Set up Telegram, Slack, Discord, ntfy, Gotify, email and webhooks |
 | [Grouping alerts](docs/grouping.md) | Combine alerts that arrive close together into one message |
-| [Message templates](docs/templates.md) | Customize the Telegram messages |
+| [Message templates](docs/templates.md) | Customize the messages of each channel |
 | [Web interface](docs/web-interface.md) | Dashboard, filters, links to alerts and the playground |
 | [Deployment](docs/deployment.md) | Protect the web interface, upgrade and monitor Alertfold itself |
 | [Example configuration](alertfold.example.toml) | The main settings, with comments |

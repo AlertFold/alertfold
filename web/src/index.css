@@ -243,7 +243,7 @@
     font: inherit;
   }
 
-  /* A message as Telegram shows it, and the template that is written as it looks. */
+  /* A message as its channel shows it, and the template that is written as it looks. */
   .message {
     padding: 0.75rem 1rem;
     border: 1px solid var(--border);
@@ -262,6 +262,27 @@
   }
   .message :is(tg-spoiler, .tg-spoiler, .tag-span) {
     background: var(--border);
+  }
+  .message :is(footer, .tag-footer) {
+    color: var(--muted-foreground);
+    font-size: 0.85em;
+  }
+  .message a[href=""] {
+    color: inherit;
+    text-decoration: none;
+    pointer-events: none;
+  }
+  /* Its lines are those of its tags. Nothing of it goes out of its place. */
+  .email {
+    contain: layout paint;
+    white-space: normal;
+  }
+  .email :is(h1, h2, h3) {
+    font-weight: 700;
+  }
+  .email :is(ul, ol) {
+    padding-left: 1.5rem;
+    list-style: revert;
   }
   .message :is(code, pre) {
     border-radius: 3px;

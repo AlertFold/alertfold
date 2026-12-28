@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'bun:test'
-import { readFileSync } from 'node:fs'
 
 import { type Selected, encode, has, read, replace, tidy, toggle, when } from '../src/lib/markup'
+import { STANDARDS } from './standard'
 
-const rust = readFileSync(
-  new URL('../../crates/alertfold-server/src/channels/telegram/template.rs', import.meta.url),
-  'utf8',
-)
-const STANDARD = /STANDARD: &str = r#"([^]*?)"#;/.exec(rust)![1]
 
 /** 'a[b]c' is a text and its selection, and 'a|b' one with only the caret. */
 const mark = (text: string): [string, number, number] => {
@@ -24,7 +19,8 @@ const shown = ({ source, start, end }: Selected) =>
 
 test('the pieces make the same template', () => {
   for (const source of [
-    STANDARD,
+    ...Object.values(STANDARDS),
+    'a<br>b<hr><h1 style="x">c</h1>',
     '',
     "a > b & c &lt; {{ 'x }}' }} {{ unfinished",
     '<a href="{{ link["url"] }}">x</a>',
@@ -35,6 +31,13 @@ test('the pieces make the same template', () => {
   assert.deepEqual(
     read('{{ a {{ title }}').map((piece) => piece.type),
     ['text', 'value'],
+  )
+})
+
+test('what nothing closes is a piece of its own', () => {
+  assert.deepEqual(
+    read('<h2>a<br>b</h2>').map((piece) => piece.type),
+    ['tag', 'text', 'entity', 'text', 'tag'],
   )
 })
 

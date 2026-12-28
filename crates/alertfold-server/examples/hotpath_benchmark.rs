@@ -7,7 +7,10 @@
 use std::{error::Error, fs, hint::black_box, path::Path, sync::Arc};
 
 use alertfold::{
-    channels::telegram::template,
+    channels::{
+        telegram,
+        template::{Own, Templates},
+    },
     grouping::{Grouping, GroupingConfig},
     incident::Group,
     routing,
@@ -133,6 +136,7 @@ fn settings(sources: Vec<Source>) -> Settings {
 /// settles what is left for later: here all of them are written.
 async fn deliver(
     store: &Sqlite,
+    templates: &Templates,
     destination: &str,
     grouping: &Arc<Grouping>,
     now: Timestamp,
@@ -146,12 +150,12 @@ async fn deliver(
         messages += 1;
         match next {
             Next::One(pending) => {
-                black_box(template::standard(&pending.incident));
+                black_box(templates.standard(&pending.incident));
                 store.delivered(destination, &pending, refs()).await?;
             }
             Next::Group(mut pending) => {
                 let members = pending.members.iter();
-                black_box(template::standard_group(&Group {
+                black_box(templates.standard_group(&Group {
                     id: pending.id,
                     nature: pending.nature,
                     incidents: members.map(|member| member.incident.clone()).collect(),
@@ -182,6 +186,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ("alone", Arc::default()),
         ("grouped", Arc::new(GroupingConfig::default().rules(true))),
     ];
+    let templates = Templates::new(&telegram::DIALECT, "benchmark", Own::default());
     let mut now = Timestamp::from_second(START)?;
     let (mut events, mut messages) = (0, 0);
     let read = |payload: &Payload| {
@@ -215,7 +220,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             });
             store.ingest(&source.name, routed.collect(), now).await?;
             for (name, grouping) in &destinations {
-                messages += deliver(&store, name, grouping, now).await?;
+                messages += deliver(&store, &templates, name, grouping, now).await?;
             }
         }
         // As the page does when somebody looks at it.

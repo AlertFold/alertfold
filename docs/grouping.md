@@ -524,9 +524,10 @@ a `preset` of its own, it goes [before the options of the destination](#what-eac
 
 ## Group templates
 
-For Telegram, use `group_template` to customize grouped messages, or
-`group_templates.NATURE` for a specific nature. The syntax is the same as in
-[message templates](templates.md).
+Use `group_template` in the table of the channel to customize grouped messages, or
+`group_templates.NATURE` for a specific nature. The syntax and the tags are the same as in
+[message templates](templates.md). Webhooks don't group alerts, and the subject of a
+grouped email is always the one of its first alert.
 
 | Variable | Description |
 |---|---|
@@ -536,6 +537,8 @@ For Telegram, use `group_template` to customize grouped messages, or
 | `total`, `open`, `resolved` | Number of alerts. `resolved` leaves out those that came back in another message |
 | `alerts` | Listed alerts. Each one has the variables of a message template, plus `url` |
 | `more` | Number of alerts that aren't listed |
+| `color` | Color of the most important alert, such as `#cf222e` |
+| `page` | Address of Alertfold, if `url` is set in `[web]` |
 
 ```toml
 [destinations.telegram]

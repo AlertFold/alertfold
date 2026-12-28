@@ -365,6 +365,20 @@ mod tests {
                 "no variable called",
             ),
             (
+                &format!(
+                    "{open}[[destinations]]\nname = \"a\"\n[destinations.slack]\n\
+                     token = {{ env = \"X\" }}\nchannel = \"a\"\ntemplates.task = \"{{{{ titel }}}}\"\n"
+                ),
+                "no variable called",
+            ),
+            (
+                &format!(
+                    "{open}[[destinations]]\nname = \"a\"\n[destinations.webhook]\n\
+                     url = \"http://a\"\ngroup_template = \"x\"\n"
+                ),
+                "unknown field `group_template`",
+            ),
+            (
                 &format!("{}[destinations.grouping]\nlist = 99\n", telegram("")),
                 "`list` goes from 1 to 50",
             ),

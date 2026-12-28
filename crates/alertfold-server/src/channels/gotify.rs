@@ -10,26 +10,47 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Channel, ChannelError};
+use super::{
+    Channel, ChannelError, Given,
+    markup::{Rules, plain},
+    standard,
+    template::{Dialect, Drawn, Format, Templates},
+};
 use crate::{
     incident::{Group, Incident, Status},
-    settings::{GotifyConfig, Secret},
-    web,
+    settings::{GotifyConfig, Secret, own},
 };
 
 /// In characters. Gotify has no limits, but a phone has to show it.
 const MAX_LINE: usize = 300;
-const MAX_SUMMARY: usize = 2_500;
 const MAX_REASON: usize = 300;
 
 /// The Android app makes no sound up to 3.
 const QUIET: u8 = 2;
+
+pub static DIALECT: Dialect = Dialect {
+    rules: Rules {
+        name: "Gotify",
+        tags: &[],
+        also: |_| false,
+        addresses: &[],
+    },
+    key: "template",
+    table: "gotify",
+    format: Format::Message,
+    titled: true,
+    standard: standard::GOTIFY,
+    standard_group: standard::GOTIFY_GROUP,
+    summary: 2_500,
+    check: |_| Ok(()),
+};
 
 pub struct Gotify {
     http: reqwest::Client,
     url: String,
     token: Secret,
     tokens: BTreeMap<Nature, Secret>,
+    templates: Templates,
 }
 
 struct Message {
@@ -54,12 +75,13 @@ struct Problem {
 }
 
 impl Gotify {
-    pub fn new(http: reqwest::Client, config: &GotifyConfig) -> Self {
+    pub fn new(http: reqwest::Client, config: &GotifyConfig, name: &str) -> Self {
         Self {
             http,
             url: format!("{}/message", config.url.trim_end_matches('/')),
             token: config.token.clone(),
             tokens: config.tokens.clone(),
+            templates: Templates::new(&DIALECT, name, own!(config)),
         }
     }
 
@@ -99,7 +121,11 @@ impl Channel for Gotify {
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
-        self.publish(&message(incident)).await
+        self.publish(&message(
+            incident,
+            &self.templates.message(incident).message,
+        ))
+        .await
     }
 
     async fn edit(&self, _: &str, _: &Incident) -> Result<(), ChannelError> {
@@ -107,12 +133,22 @@ impl Channel for Gotify {
     }
 
     async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
-        self.publish(&group_message(group)).await
+        self.publish(&group_message(
+            group,
+            &self.templates.group_message(group).message,
+        ))
+        .await
     }
 
-    fn preview(&self, incident: &Incident, _: Option<&str>) -> Result<String, String> {
-        let message = message(incident);
-        Ok(format!("{}\n\n{}", message.title, message.text))
+    fn templates(&self) -> Option<&Templates> {
+        Some(&self.templates)
+    }
+
+    async fn send_test(&self, incident: &Incident, given: Given<'_>) -> Result<(), ChannelError> {
+        let drawn = self.templates.preview(incident, given.template);
+        let mut message = message(incident, &drawn.map_err(ChannelError::Failed)?);
+        message.title = format!("🧪 Test: {}", message.title);
+        self.publish(&message).await.map(|_| ())
     }
 }
 
@@ -130,43 +166,11 @@ fn body(message: &Message) -> Value {
     })
 }
 
-fn message(incident: &Incident) -> Message {
-    let mut lines = Vec::new();
-    if let Some(continuation) = incident.continuation() {
-        lines.push(continuation);
-    }
-    if let Some(quiet) = incident.quiet() {
-        lines.push(format!("Closed: no news of it for {quiet}"));
-    }
-    if let Some(duration) = incident.duration() {
-        lines.push(format!("Resolved after {duration}"));
-    }
-    if let Some(recurrence) = incident.recurrence() {
-        lines.push(format!("🔁 {recurrence}"));
-    }
-    if let Some(still_open) = incident.still_open() {
-        lines.push(format!("⏰ {still_open}"));
-    }
-    if !incident.summary.is_empty() {
-        lines.push(cut(&incident.summary, MAX_SUMMARY));
-    }
-    lines.push(match &incident.service {
-        Some(service) => format!("{} · {}", cut(service, MAX_LINE), incident.source),
-        None => incident.source.clone(),
-    });
-    if incident.status == Status::Open
-        && let Some(who) = &incident.acknowledged_by
-    {
-        lines.push(format!("✋ {who} is on it"));
-    }
-    // Only a notification can be touched, so they are all in the text too.
-    for link in &incident.links {
-        lines.push(format!("{}: {}", cut(&link.title, MAX_LINE), link.url));
-    }
+fn message(incident: &Incident, drawn: &Drawn) -> Message {
     Message {
         nature: incident.nature,
-        title: format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE)),
-        text: lines.join("\n"),
+        title: cut(&plain(&drawn.title_nodes), MAX_LINE),
+        text: drawn.body(),
         priority: match incident.status {
             Status::Resolved => QUIET,
             Status::Open | Status::Notice => priority(incident.severity),
@@ -176,42 +180,12 @@ fn message(incident: &Incident) -> Message {
     }
 }
 
-fn group_message(group: &Group) -> Message {
-    let mut lines = Vec::new();
-    for incident in group.listed() {
-        let mut line = format!("{} {}", incident.icon(), cut(&incident.title, MAX_LINE));
-        if let Some(service) = &incident.service {
-            line += &format!(" · {}", cut(service, MAX_LINE));
-        }
-        if let Some(recurrence) = incident.recurrence() {
-            line += &format!(" 🔁 {recurrence}");
-        }
-        if let Some(still_open) = incident.still_open() {
-            line += &format!(" ⏰ {still_open}");
-        }
-        if incident.status == Status::Open {
-            if let Some(who) = &incident.acknowledged_by {
-                line += &format!(" ✋ {who}");
-            }
-            if incident.silenced.is_some() {
-                line += " 🔕";
-            }
-        }
-        lines.push(line);
-    }
-    let more = group.incidents.len() - lines.len();
-    if more > 0 {
-        lines.push(format!("and {more} more"));
-    }
-    if let Some(page) = &group.page {
-        lines.push(format!("Alertfold: {page}"));
-    }
-    let icon = group.incidents.first().map_or("", Incident::icon);
+fn group_message(group: &Group, drawn: &Drawn) -> Message {
     let over = group.count(Status::Resolved) == group.incidents.len();
     Message {
         nature: group.nature,
-        title: format!("{icon} {}: {}", web::title(group.nature), group.state()),
-        text: lines.join("\n"),
+        title: cut(&plain(&drawn.title_nodes), MAX_LINE),
+        text: drawn.body(),
         priority: if over { QUIET } else { priority(group.news) },
         click: group.page.clone(),
     }
@@ -245,7 +219,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::channels::http_client;
+    use crate::channels::{http_client, template::Own};
 
     fn incident() -> Incident {
         let at = |second: i64| Timestamp::from_second(1_800_000_000 + second).unwrap();
@@ -301,6 +275,18 @@ mod tests {
         }
     }
 
+    fn message(incident: &Incident) -> Message {
+        super::message(incident, &standard().message(incident).message)
+    }
+
+    fn group_message(group: &Group) -> Message {
+        super::group_message(group, &standard().group_message(group).message)
+    }
+
+    fn standard() -> Templates {
+        Templates::new(&DIALECT, "phone", Own::default())
+    }
+
     /// In a folder of its address, as behind a proxy.
     async fn server(answer: ResponseTemplate) -> (MockServer, Gotify) {
         let server = MockServer::start().await;
@@ -313,8 +299,15 @@ mod tests {
             url: format!("{}/gotify/", server.uri()),
             token: "A-all".into(),
             tokens: [(Nature::Security, "A-security".into())].into(),
+            template: None,
+            templates: BTreeMap::new(),
+            group_template: None,
+            group_templates: BTreeMap::new(),
         };
-        (server, Gotify::new(http_client().unwrap(), &config))
+        (
+            server,
+            Gotify::new(http_client().unwrap(), &config, "phone"),
+        )
     }
 
     #[tokio::test]

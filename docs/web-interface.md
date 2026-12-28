@@ -66,8 +66,8 @@ url = "https://alerts.example.com"
 
 ## Playground
 
-Use `/playground` to preview a message template as you write it and to send a test
-message to any destination.
+Use `/playground` to preview the message template of any destination as you write it and
+to send a test message.
 
 - Edit the template in the **Visual** or **Code** tab. Some templates, such as those with
   conditional HTML tags, can only be edited as code.

@@ -83,8 +83,8 @@ create_topics = true
 # topics = { outage = 12, security = 15 }
 # Minimum severity that makes a sound.
 sound_from = "critical"
-# Customize the messages, for every nature or for specific ones. See
-# docs/templates.md.
+# Customize the messages, for every nature or for specific ones. Every channel has
+# these settings. See docs/templates.md.
 # template = '''
 # {{ icon }} <b>{{ title }}</b>
 # {{ summary }}'''

@@ -270,21 +270,29 @@ impl App {
     }
 }
 
-/// What can be wrong with a configuration once its secrets are read.
-pub fn check(config: &Config) -> Result<(), StartError> {
+/// What can be wrong with a configuration once its secrets are read. Gives what it can
+/// start with, such as a template that never works: its alerts go with the standard one.
+pub fn check(config: &Config) -> Result<Vec<String>, StartError> {
     let settings = &config.settings;
     long_secrets(&config.access, settings)?;
     tokens(&settings.sources)?;
     let http = http_client()?;
     let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory()?);
     let mut telegrams = Vec::new();
+    let mut problems = Vec::new();
     for destination in &settings.destinations {
-        if let Built::Telegram(telegram) = channel(destination, &http, &store)? {
-            telegrams.push((telegram, Arc::default()));
-        }
+        let problem = match channel(destination, &http, &store)? {
+            Built::Telegram(telegram) => {
+                let problem = telegram.problem();
+                telegrams.push((telegram, Arc::default()));
+                problem
+            }
+            Built::Other(channel) => channel.problem(),
+        };
+        problems.extend(problem.map(|why| format!("destination {:?}: {why}", destination.name)));
     }
     onboarding::listeners(&telegrams, &[])?;
-    Ok(())
+    Ok(problems)
 }
 
 /// Fails if a secret is easy to guess, and says all that are, so that they can be
@@ -355,14 +363,11 @@ fn channel(
         return Ok(Built::Telegram(Arc::new(telegram)));
     }
     if let Some(webhook) = &destination.webhook {
-        return Ok(Built::Other(Arc::new(Webhook::new(
-            http,
-            webhook.url.clone(),
-            webhook.secret.clone(),
-        ))));
+        let webhook = Webhook::new(http, webhook, &destination.name);
+        return Ok(Built::Other(Arc::new(webhook)));
     }
     if let Some(slack) = &destination.slack {
-        let slack = Slack::new(http, slack).map_err(|problem| {
+        let slack = Slack::new(http, slack, &destination.name).map_err(|problem| {
             ConfigError::Invalid(format!("destination {:?}: {problem}", destination.name))
         })?;
         return Ok(Built::Other(Arc::new(slack)));
@@ -375,13 +380,21 @@ fn channel(
         return Ok(Built::Other(Arc::new(discord)));
     }
     if let Some(ntfy) = &destination.ntfy {
-        return Ok(Built::Other(Arc::new(Ntfy::new(http, ntfy))));
+        return Ok(Built::Other(Arc::new(Ntfy::new(
+            http,
+            ntfy,
+            &destination.name,
+        ))));
     }
     if let Some(gotify) = &destination.gotify {
-        return Ok(Built::Other(Arc::new(Gotify::new(http, gotify))));
+        return Ok(Built::Other(Arc::new(Gotify::new(
+            http,
+            gotify,
+            &destination.name,
+        ))));
     }
     if let Some(email) = &destination.email {
-        let email = Email::new(http, email).map_err(|problem| {
+        let email = Email::new(http, email, &destination.name).map_err(|problem| {
             ConfigError::Invalid(format!("destination {:?}: {problem}", destination.name))
         })?;
         return Ok(Built::Other(Arc::new(email)));

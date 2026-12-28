@@ -8,7 +8,7 @@ use lettre::message::Mailbox;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    channels::telegram::template::{GroupTemplate, Template},
+    channels::template::{GroupTemplate, JsonTemplate, Template},
     grouping::GroupingConfig,
     subjects::{Known, is_server},
 };
@@ -180,6 +180,19 @@ pub struct Destination<S = Secret> {
     pub grouping: Option<GroupingConfig>,
 }
 
+/// The templates of a channel, which are the same settings in all of them.
+macro_rules! own {
+    ($config:expr) => {
+        $crate::channels::template::Own {
+            template: $config.template.clone(),
+            templates: $config.templates.clone(),
+            group_template: $config.group_template.clone(),
+            group_templates: $config.group_templates.clone(),
+        }
+    };
+}
+pub(crate) use own;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelegramConfig<S = Secret> {
@@ -223,6 +236,11 @@ pub struct WebhookConfig<S = Secret> {
     pub url: String,
     /// Signs each request, so the receiver can tell it is from here.
     pub secret: Option<S>,
+    /// The JSON to send. Without it, the alert.
+    pub template: Option<JsonTemplate>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, JsonTemplate>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,6 +258,15 @@ pub struct NtfyConfig<S = Secret> {
     /// for each change.
     #[serde(default = "yes")]
     pub updates: bool,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +278,15 @@ pub struct GotifyConfig<S = Secret> {
     /// Those of other applications, for some natures, instead of `token`.
     #[serde(default = "BTreeMap::new")]
     pub tokens: BTreeMap<Nature, S>,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,6 +300,15 @@ pub struct DiscordConfig<S = Secret> {
     /// Anything less severe arrives without a sound.
     #[serde(default = "default_sound_from")]
     pub sound_from: Severity,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,6 +323,15 @@ pub struct SlackConfig<S = Secret> {
     pub channels: BTreeMap<Nature, String>,
     #[serde(default = "default_slack_api")]
     pub api_url: String,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
 }
 
 /// Exactly one of `smtp` or `resend` has to be set.
@@ -302,6 +356,20 @@ pub struct EmailConfig<S = Secret> {
     pub natures: BTreeMap<Nature, EmailChanges>,
     pub smtp: Option<SmtpConfig<S>>,
     pub resend: Option<ResendConfig<S>>,
+    /// What the subjects say. Without it, the nature and the title.
+    pub subject: Option<Template>,
+    /// For some natures, instead of `subject`.
+    #[serde(default)]
+    pub subjects: BTreeMap<Nature, Template>,
+    /// What the messages say. Without it, the standard one.
+    pub template: Option<Template>,
+    /// For some natures, instead of `template`.
+    #[serde(default)]
+    pub templates: BTreeMap<Nature, Template>,
+    /// What the messages about several alerts say.
+    pub group_template: Option<GroupTemplate>,
+    #[serde(default)]
+    pub group_templates: BTreeMap<Nature, GroupTemplate>,
 }
 
 /// What is not here is as for the rest, and an empty list is nobody.
@@ -460,6 +528,10 @@ impl<S> GotifyConfig<S> {
             url: self.url,
             token: read(self.token)?,
             tokens,
+            template: self.template,
+            templates: self.templates,
+            group_template: self.group_template,
+            group_templates: self.group_templates,
         })
     }
 }
@@ -546,6 +618,12 @@ impl<S> EmailConfig<S> {
             natures: self.natures,
             smtp,
             resend,
+            subject: self.subject,
+            subjects: self.subjects,
+            template: self.template,
+            templates: self.templates,
+            group_template: self.group_template,
+            group_templates: self.group_templates,
         })
     }
 }
@@ -744,6 +822,8 @@ impl<S> Settings<S> {
                 Some(webhook) => Some(WebhookConfig {
                     url: webhook.url,
                     secret: webhook.secret.map(&mut read).transpose()?,
+                    template: webhook.template,
+                    templates: webhook.templates,
                 }),
                 None => None,
             };
@@ -758,6 +838,10 @@ impl<S> Settings<S> {
                     topics: ntfy.topics,
                     token: ntfy.token.map(&mut read).transpose()?,
                     updates: ntfy.updates,
+                    template: ntfy.template,
+                    templates: ntfy.templates,
+                    group_template: ntfy.group_template,
+                    group_templates: ntfy.group_templates,
                 }),
                 None => None,
             };
@@ -770,6 +854,10 @@ impl<S> Settings<S> {
                     webhook_url: read(discord.webhook_url)?,
                     threads: discord.threads,
                     sound_from: discord.sound_from,
+                    template: discord.template,
+                    templates: discord.templates,
+                    group_template: discord.group_template,
+                    group_templates: discord.group_templates,
                 }),
                 None => None,
             };
@@ -779,6 +867,10 @@ impl<S> Settings<S> {
                     channel: slack.channel,
                     channels: slack.channels,
                     api_url: slack.api_url,
+                    template: slack.template,
+                    templates: slack.templates,
+                    group_template: slack.group_template,
+                    group_templates: slack.group_templates,
                 }),
                 None => None,
             };
