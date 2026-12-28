@@ -416,7 +416,8 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
     let changed = |member: &Pending| {
         let now = (member.incident.status, member.incident.severity);
         // The first times were left out, and nobody would hear of it while it goes on.
-        let unheard = skips(rules) && group.refs.is_empty() && member.heard < Some(now.1);
+        let heard = member.heard.max(member.heard_before);
+        let unheard = skips(rules) && group.refs.is_empty() && heard < Some(now.1);
         // It keeps coming back, so its end is told if it does not.
         let held = rules.unstable(member.incident.episode)
             && (now.0 == Status::Resolved || member.knows)
@@ -432,7 +433,7 @@ fn plan_group(group: &PendingGroup, rules: &Rules, can_edit: bool) -> Plan {
         Plan::Send
     } else if skipped(group, rules) {
         Plan::Nothing
-    } else if can_edit {
+    } else if can_edit && !(skips(rules) && group.refs.is_empty()) {
         // If not, what was left for later no longer has to be told.
         let edit = group.members.iter().any(Pending::changed);
         if edit { Plan::Edit } else { Plan::Nothing }
@@ -1589,6 +1590,63 @@ mod tests {
         }
         // The first time, and that it ended once it is calm.
         assert_eq!(heard, [1, 66]);
+    }
+
+    #[tokio::test]
+    async fn what_is_brief_and_goes_from_server_to_server_is_heard_once() {
+        use crate::store::Action;
+        for can_edit in [true, false] {
+            // Each time has its own message.
+            let rules = "preset = \"quiet\"\nby = [\"server\"]\nwindow_seconds = 1";
+            let story = Story::new(can_edit, rules);
+            let on = |minute: i64, severity| {
+                let server = ["db-1", "app-1", "web-1"][minute as usize / 5 % 3];
+                let details = Details::new("a", Nature::Task, severity, "t");
+                Event::Firing(details.about(SubjectKind::Server, server))
+            };
+            let mut heard = Vec::new();
+            for minute in 0..=140 {
+                if minute % 5 == 0 && minute <= 65 {
+                    let severity = match minute {
+                        30 => Severity::Critical,
+                        _ => Severity::Warning,
+                    };
+                    story.arrive(minute, vec![on(minute, severity)]).await;
+                    if minute == 45 {
+                        story.act(Action::Silence(None)).await;
+                        story.act(Action::Unsilence).await;
+                    }
+                    story.arrive(minute, vec![Event::resolved("a")]).await;
+                }
+                let log = story.at(minute, Vec::new()).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            // The second time, when it is worse, after somebody silenced it, and that it
+            // ended once it is calm.
+            assert_eq!(heard, [6, 31, 46, 95], "{can_edit}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_goes_on_in_another_server_is_heard_even_if_it_was_brief_before() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "preset = \"quiet\"\nby = [\"server\"]");
+            let on = |server: &str| {
+                let details = Details::new("a", Nature::Task, Severity::Warning, "t");
+                Event::Firing(details.about(SubjectKind::Server, server))
+            };
+            let mut heard = Vec::new();
+            for minute in 0..=12 {
+                let events = match minute {
+                    0 | 5 => vec![on("db-1"), Event::resolved("a")],
+                    10 => vec![on("app-1")],
+                    _ => Vec::new(),
+                };
+                let log = story.at(minute, events).await;
+                heard.extend(std::iter::repeat_n(minute, sounds(&log)));
+            }
+            assert_eq!(heard, [6, 11], "{can_edit}");
+        }
     }
 
     #[tokio::test]

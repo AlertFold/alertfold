@@ -359,6 +359,11 @@ impl Store for Sqlite {
                 {
                     member.worst = worst(t, incident)?;
                 }
+                if incident.status == Status::Resolved
+                    && rules.is_some_and(|rules| rules.skip_brief)
+                {
+                    member.heard_before = heard_before(t, &destination, incident)?;
+                }
                 if incident.status == Status::Open
                     && incident.acknowledged_by.is_none()
                     && incident.silenced.is_none()
@@ -1757,6 +1762,34 @@ fn previous(
     .optional()?)
 }
 
+/// The worst that was heard of it the other times that it came back, wherever it was.
+/// What was heard before a silence does not count.
+fn heard_before(
+    t: &Transaction<'_>,
+    destination: &str,
+    incident: &Incident,
+) -> Result<Option<Severity>> {
+    if incident.episode < 2 {
+        return Ok(None);
+    }
+    let mut before = t.prepare(
+        "SELECT p.id, d.heard
+         FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
+             JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
+         WHERE i.id = ?1 AND p.first_seen >= i.recurring_since AND d.heard IS NOT NULL
+         ORDER BY p.id DESC",
+    )?;
+    let mut before = before.query(params![incident.id, destination])?;
+    let mut worst = None;
+    while let Some(row) = before.next()? {
+        if silenced_since(t, row.get("id")?, incident.id)? {
+            break;
+        }
+        worst = worst.max(optional(row, "heard", parse)?);
+    }
+    Ok(worst)
+}
+
 /// Whether somebody silenced it since the last time that the destination knows of, even
 /// if that is over. It may have come and gone in the silence, which nobody was told.
 fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
@@ -1871,6 +1904,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
     Ok(Pending {
         since: incident.first_seen,
         worst: incident.severity,
+        heard_before: None,
         incident,
         revision: row.get("revision")?,
         told_revision: row.get("told_revision")?,
