@@ -772,7 +772,12 @@ mod tests {
         let id = listener.first.pending().await.unwrap().incident.id;
         let store = &listener.first.telegram.store;
         store
-            .failed("me", vec![id], "not linked".into(), Timestamp::MAX)
+            .failed(
+                "me",
+                vec![(id, Severity::Info)],
+                "not linked".into(),
+                Timestamp::MAX,
+            )
             .await
             .unwrap();
         assert!(listener.first.pending().await.is_none());

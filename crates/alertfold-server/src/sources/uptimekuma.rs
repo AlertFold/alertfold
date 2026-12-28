@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{SourceError, about_host};
+use crate::subjects;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -103,9 +104,14 @@ fn down(key: String, monitor: Monitor, why: String, default: Option<Nature>) -> 
         &*monitor.kind,
         "http" | "keyword" | "json-query" | "real-browser"
     ) && let Some(url) = &monitor.url
-        && let Some(page) = page(url)
     {
-        details = details.link("Page", page).about(SubjectKind::Site, page);
+        if let Some(page) = page(url) {
+            details = details.link("Page", page);
+        }
+        // Without who signs in, so it is known even if there is no link.
+        if let Some(site) = subjects::site(url) {
+            details = details.about(SubjectKind::Site, site);
+        }
     }
     // For others it is who to ask, and not what is down.
     if matches!(&*monitor.kind, "port" | "ping")
@@ -226,6 +232,15 @@ mod tests {
         let page = Some("https://shop.example.com/health".to_owned());
         assert_eq!(link("https://shop.example.com/health?key=abc"), page);
         assert_eq!(link("https://mira:abc@shop.example.com"), None);
+        // Which is still known, without who signs in.
+        for url in [
+            "https://mira:abc@shop.example.com/a?b",
+            "https://shop.example.com",
+        ] {
+            let about = firing(json!({"url": url})).about;
+            let about: Vec<_> = about.iter().map(|one| one.value.as_str()).collect();
+            assert_eq!(about, ["shop.example.com"], "{url}");
+        }
         assert_eq!(firing(json!({"url": null})).links, []);
     }
 

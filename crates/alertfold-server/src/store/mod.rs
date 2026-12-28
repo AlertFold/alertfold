@@ -227,10 +227,12 @@ pub trait Store: Send + Sync {
         not_before: Timestamp,
     ) -> Result<()>;
 
+    /// With how severe each one was in the message that could not be sent: it may be more
+    /// by now.
     async fn failed(
         &self,
         destination: &str,
-        incidents: Vec<i64>,
+        incidents: Vec<(i64, Severity)>,
         error: String,
         next: Timestamp,
     ) -> Result<()>;

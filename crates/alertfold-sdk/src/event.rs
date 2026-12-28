@@ -291,8 +291,9 @@ impl Subject {
         }
         let text = self.value.trim();
         let (scheme, rest) = match text.find("://") {
-            Some(at) => text.split_at(at + 3),
-            None => ("", text),
+            // Another one may be in what comes after a path.
+            Some(at) if !text[..at].contains(['/', '?', '#']) => text.split_at(at + 3),
+            _ => ("", text),
         };
         let ends: &[char] = match self.kind {
             SubjectKind::Server | SubjectKind::Site => &['/', '?', '#'],
@@ -453,5 +454,23 @@ mod tests {
         assert_eq!(clamped.about.len(), 1);
         assert_eq!(clamped.summary.chars().count(), MAX_SUMMARY);
         Event::Firing(clamped).validate().unwrap();
+    }
+
+    #[test]
+    fn what_a_long_address_leads_to_is_not_its_site() {
+        let next = format!("https://other.example.com/{}", "x".repeat(MAX_SUBJECT));
+        for (text, site) in [
+            (
+                format!("shop.example.com/login?next={next}"),
+                "shop.example.com",
+            ),
+            (
+                format!("https://shop.example.com/{next}"),
+                "https://shop.example.com",
+            ),
+        ] {
+            let details = details().about(SubjectKind::Site, text).clamp();
+            assert_eq!(details.about[0].value, site);
+        }
     }
 }

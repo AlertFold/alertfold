@@ -131,10 +131,20 @@ pub fn is_server(text: &str) -> bool {
     host(text).is_some()
 }
 
+/// The scheme of a URL, and the rest. Another URL may be in what comes after a path.
+fn scheme(text: &str) -> Option<(&str, &str)> {
+    text.split_once("://").filter(|(scheme, _)| {
+        scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
+    })
+}
+
 /// "edge-1" of "Edge-1:9100". None for what every machine calls itself.
 fn host(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
-    let text = match text.split_once("://") {
+    let text = match scheme(&text) {
         Some((_, rest)) => {
             let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();
             rest.rsplit('@').next().unwrap_or_default()
@@ -161,9 +171,9 @@ fn host(text: &str) -> Option<String> {
 }
 
 /// The domain of a URL, which may come without its scheme.
-fn site(text: &str) -> Option<String> {
+pub fn site(text: &str) -> Option<String> {
     let text = text.trim();
-    if text.contains("://") {
+    if scheme(text).is_some() {
         host(text)
     } else {
         let site = text.split(['/', '?', '#']).next()?;
@@ -196,7 +206,7 @@ fn image(text: &str) -> Option<String> {
 fn repository(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
     let text = text.split(['?', '#']).next().unwrap_or_default();
-    let name = match (text.split_once("://"), text.strip_prefix("git@")) {
+    let name = match (scheme(text), text.strip_prefix("git@")) {
         (Some((scheme, rest)), _) => {
             // The address of a site alone is not one.
             let (site, path) = rest.split_once('/')?;
@@ -308,6 +318,16 @@ mod tests {
                 "site wiki.example.com",
             ),
             (Site, "tcp://db-1:5432", "server db-1"),
+            (
+                Site,
+                "wiki.example.com/login?next=https://other.example.com",
+                "site wiki.example.com",
+            ),
+            (
+                Repository,
+                "git.example.com/acme/shop/https://other.example.com",
+                "repository git.example.com/acme/shop/https://other.example.com",
+            ),
             (Site, "http://10.20.0.11/health", "server edge-1"),
             (Image, "docker.io/library/nginx:1.30", "image nginx"),
             (Image, "nginx@sha256:abc", "image nginx"),

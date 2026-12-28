@@ -426,19 +426,25 @@ impl Store for Sqlite {
     async fn failed(
         &self,
         destination: &str,
-        incidents: Vec<i64>,
+        incidents: Vec<(i64, Severity)>,
         error: String,
         next: Timestamp,
     ) -> Result<()> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            for incident in incidents {
+            for (incident, severity) in incidents {
                 t.execute(
                     "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
                             next_attempt_at = ?4,
-                            failed_as = (SELECT severity FROM incidents WHERE id = ?1)
+                            failed_as = ?5
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![incident, destination, error, next.as_millisecond()],
+                    params![
+                        incident,
+                        destination,
+                        error,
+                        next.as_millisecond(),
+                        severity.as_str()
+                    ],
                 )?;
             }
             Ok(())
@@ -1370,12 +1376,16 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
 fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<String> {
     Ok(match rules.key(incident) {
         Key::Shared(key) => key,
-        Key::Alone(values) => t.query_row(
-            "SELECT json_object('by', json(?2), 'source', source, 'key', key)
-             FROM incidents WHERE id = ?1",
-            params![incident.id, values],
-            |row| row.get(0),
-        )?,
+        Key::Alone(values) => {
+            let (source, key): (String, String) = t.query_row(
+                "SELECT source, key FROM incidents WHERE id = ?1",
+                params![incident.id],
+                |row| Ok((row.get("source")?, row.get("key")?)),
+            )?;
+            // Written as the rules write it, because it is compared as text.
+            let by: serde_json::Value = serde_json::from_str(&values).map_err(corrupt)?;
+            serde_json::json!({ "by": by, "source": source, "key": key }).to_string()
+        }
     })
 }
 
@@ -1502,9 +1512,10 @@ fn rekey(
                 continue;
             }
             let leaves = !rules.alike(now, &member.key);
-            // Of what it is about now nothing was heard, unless it only got a name. One
-            // that leaves a sent message begins again: nobody would tell it later.
-            if sent && leaves || (member.moved || !named) && !rules.alike(name, &member.key) {
+            // Where it is now nothing was heard of it, unless it only got the same name as
+            // the others. One that leaves a sent message begins again: nobody would tell
+            // it later.
+            if sent && leaves || !rules.alike(name, &member.key) {
                 t.execute(
                     "UPDATE deliveries SET heard = NULL, knows = 0
                      WHERE incident_id = ?1 AND destination = ?2",

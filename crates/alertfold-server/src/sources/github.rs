@@ -239,10 +239,11 @@ fn dependabot(told: Dependabot) -> Option<Event> {
         .about(SubjectKind::Repository, repository)
         .link("GitHub", alert.html_url);
     if let Some(found) = advisory {
-        let advisory = found.cve_id.unwrap_or(found.ghsa_id);
-        details = details
-            .about(SubjectKind::Advisory, &advisory)
-            .label("advisory", advisory);
+        // Others may know it by any of the two.
+        for name in found.cve_id.iter().chain([&found.ghsa_id]) {
+            details = details.about(SubjectKind::Advisory, name);
+        }
+        details = details.label("advisory", found.cve_id.unwrap_or(found.ghsa_id));
     }
     Some(Event::Firing(details.clamp()))
 }
@@ -419,6 +420,10 @@ mod tests {
             (Nature::Vulnerability, Severity::Warning)
         );
         assert_eq!(details.labels["advisory"], "CVE-2099-1");
+        let names = details.about.iter();
+        let names = names.filter(|one| one.kind == SubjectKind::Advisory);
+        let names: Vec<_> = names.map(|one| one.value.as_str()).collect();
+        assert_eq!(names, ["CVE-2099-1", "GHSA-1"]);
         for (level, severity) in [("critical", Severity::Critical), ("medium", Severity::Info)] {
             let details = firing(dependabot("reopened", level, Value::Null));
             assert_eq!(details.severity, severity);

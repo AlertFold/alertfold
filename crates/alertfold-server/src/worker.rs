@@ -119,6 +119,10 @@ impl Worker {
             Next::Group(group) => group.members.iter().filter(|m| m.waits()).collect(),
         };
         let incidents: Vec<i64> = waiting.iter().map(|pending| pending.incident.id).collect();
+        let tried = waiting.iter().map(|pending| &pending.incident);
+        let tried = tried
+            .map(|incident| (incident.id, incident.severity))
+            .collect();
         let attempts = waiting.iter().map(|pending| pending.attempts).max();
         let wait = match error {
             ChannelError::Wait(wait) => wait,
@@ -129,7 +133,7 @@ impl Worker {
             .checked_add(SignedDuration::from_secs(wait.as_secs() as i64))
             .unwrap_or(Timestamp::MAX);
         self.store
-            .failed(&self.destination, incidents, error.to_string(), next)
+            .failed(&self.destination, tried, error.to_string(), next)
             .await?;
         Ok(matches!(error, ChannelError::Wait(_)).then_some(Wait::Pause(wait)))
     }
