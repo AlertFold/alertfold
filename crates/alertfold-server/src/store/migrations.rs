@@ -105,6 +105,11 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE deliveries ADD COLUMN failed_as TEXT;
      -- Looked at each time that something may have to be sent.
      CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed <> 0;",
+    // 11: critical alerts that do not wait for the next change.
+    "-- When it can tell of another critical alert, since it told of one. 0 if it never did.
+     ALTER TABLE shared_messages ADD COLUMN critical_from INTEGER NOT NULL DEFAULT 0;
+     -- What `not_before` was, if a critical alert brought it forward.
+     ALTER TABLE shared_messages ADD COLUMN put_off_until INTEGER;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

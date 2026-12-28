@@ -102,7 +102,7 @@ impl Worker {
                 Err(error) => error,
             },
             Next::Group(group) => match self.deliver_group(group).await {
-                Ok(refs) => {
+                Ok((refs, sent)) => {
                     let (id, incidents) = (group.id, group.members.len());
                     let done = if refs.is_empty() && group.refs.is_empty() {
                         "nothing to tell"
@@ -111,7 +111,8 @@ impl Worker {
                     };
                     let rules = self.rules(group);
                     let can_edit = self.channel.can_edit();
-                    let settled = settle(group.clone(), &rules, can_edit, (self.clock)());
+                    let mut settled = settle(group.clone(), &rules, can_edit, (self.clock)());
+                    settled.sounded = sent.then(|| (self.clock)());
                     let pause = SignedDuration::from_secs(rules.update_seconds.into());
                     let not_before = (self.clock)().checked_add(pause);
                     let not_before = not_before.unwrap_or(Timestamp::MAX);
@@ -215,7 +216,11 @@ impl Worker {
 
     /// Returns the messages there are now about these incidents. With only one, it
     /// is the message it would have on its own.
-    async fn deliver_group(&self, pending: &PendingGroup) -> Result<Vec<String>, ChannelError> {
+    /// The messages about it, and whether one of them is new.
+    async fn deliver_group(
+        &self,
+        pending: &PendingGroup,
+    ) -> Result<(Vec<String>, bool), ChannelError> {
         let rules = self.rules(pending);
         let news = news(pending, &rules);
         let group = Group {
@@ -237,7 +242,7 @@ impl Worker {
         let about = alone.as_ref().map_or(About::Group(&group), About::One);
         let mut refs = Vec::new();
         match plan_group(pending, &rules, self.channel.can_edit()) {
-            Plan::Nothing => return Ok(pending.refs.clone()),
+            Plan::Nothing => return Ok((pending.refs.clone(), false)),
             Plan::Send => {}
             Plan::Edit => {
                 for message in &pending.refs {
@@ -248,7 +253,7 @@ impl Worker {
                     }
                 }
                 if !refs.is_empty() || pending.members.iter().all(nothing_new) {
-                    return Ok(refs);
+                    return Ok((refs, false));
                 }
             }
         }
@@ -257,11 +262,11 @@ impl Worker {
             About::Group(group) => self.channel.send_group(group).await?,
         };
         if !self.channel.can_edit() {
-            return Ok(vec![sent]);
+            return Ok((vec![sent], true));
         }
         let mut refs = self.replace(&pending.refs, about).await;
         refs.push(sent);
-        Ok(refs)
+        Ok((refs, true))
     }
 
     async fn edit(&self, message: &str, about: About<'_>) -> Result<(), ChannelError> {
@@ -456,7 +461,6 @@ fn settle(mut group: PendingGroup, rules: &Rules, can_edit: bool, now: Timestamp
     let noticed = noticed(&group, rules);
     let noticed: Vec<i64> = noticed.iter().map(|member| member.incident.id).collect();
     group.grown = grown(&group);
-    group.sounded = (plan == Plan::Send).then_some(now);
     // What was over by then makes a sound too if there was no message.
     let first = skips(rules) && group.refs.is_empty() && plan != Plan::Nothing;
     for member in &mut group.members {
@@ -1705,10 +1709,23 @@ mod tests {
     /// When something makes a sound, in seconds, with the pause between messages that a
     /// destination really has.
     async fn paced(can_edit: bool, rules: &str, script: &[(i64, Event)]) -> Vec<i64> {
+        paced_until_gone(can_edit, rules, script, None).await
+    }
+
+    /// Somebody deletes the message in the second `gone`.
+    async fn paced_until_gone(
+        can_edit: bool,
+        rules: &str,
+        script: &[(i64, Event)],
+        gone: Option<i64>,
+    ) -> Vec<i64> {
         let story = Story::new(can_edit, rules);
         let mut heard = Vec::new();
         for second in 0..=200 {
             story.wait_until(second);
+            if gone == Some(second) {
+                story.fake.errors.lock().unwrap().push(ChannelError::Gone);
+            }
             for (_, event) in script.iter().filter(|(at, _)| *at == second) {
                 let routed = Routed {
                     hosts: Default::default(),
@@ -1767,6 +1784,46 @@ mod tests {
         let back: Vec<_> = back.collect();
         let loud = "preset = \"loud\"\nnatures.task.update_seconds = 60";
         assert_eq!(paced(false, loud, &back).await, [0, 60, 120]);
+    }
+
+    #[tokio::test]
+    async fn if_the_critical_one_ends_the_others_wait_as_before() {
+        use Severity::{Critical, Warning};
+        let rules = "preset = \"loud\"\nnatures.task.update_seconds = 120";
+        let script = [
+            (0, other("a", Critical)),
+            (5, other("b", Critical)),
+            (6, other("c", Warning)),
+        ];
+        assert_eq!(paced(false, rules, &script).await[..2], [0, 60]);
+        let [a, b, c] = script;
+        let ends = [a, b, c, (10, Event::resolved("b"))];
+        assert_eq!(paced(false, rules, &ends).await, [0, 120]);
+    }
+
+    #[tokio::test]
+    async fn a_critical_one_that_got_better_still_counts_for_the_next() {
+        use Severity::{Critical, Warning};
+        let script = [
+            (0, other("a", Critical)),
+            (5, other("a", Warning)),
+            (31, other("b", Critical)),
+        ];
+        let rules = "natures.task.update_seconds = 30";
+        assert_eq!(paced(true, rules, &script).await, [0, 60]);
+    }
+
+    #[tokio::test]
+    async fn a_message_that_takes_the_place_of_a_deleted_one_is_a_sound_too() {
+        use Severity::{Critical, Warning};
+        let script = [
+            (0, other("a", Critical)),
+            (100, other("a", Warning)),
+            (105, other("b", Critical)),
+        ];
+        let rules = "natures.task.update_seconds = 30";
+        let heard = paced_until_gone(true, rules, &script, Some(100)).await;
+        assert_eq!(heard, [0, 100, 130]);
     }
 
     #[tokio::test]

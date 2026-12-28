@@ -477,12 +477,18 @@ impl Store for Sqlite {
                 && members.all(|member| {
                     member.incident.status == Status::Resolved && member.tell_at.is_none()
                 });
+            let critical = group.members.iter().any(|member| {
+                let incident = &member.incident;
+                incident.severity == Severity::Critical && incident.silenced.is_none()
+            });
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, again = again - ?3,
                         key = iif(NOT sent AND ?6, '', key), sent = 1,
                         -- There is no message to change too often.
                         not_before = iif(NOT sent AND ?6, 0, ?4), tried_early = 0, grown = ?5,
-                        wait_until = ifnull(?7, iif(sent, wait_until, 0))
+                        put_off_until = NULL,
+                        critical_from = iif(?7 IS NOT NULL AND (?8 OR critical_from > 0),
+                                            ?7, critical_from)
                  WHERE id = ?1",
                 params![
                     group.id,
@@ -492,6 +498,7 @@ impl Store for Sqlite {
                     group.grown,
                     left_out,
                     group.sounded.map(|at| at.as_millisecond() + BETWEEN_CRITICAL.as_millis() as i64),
+                    critical,
                 ],
             )?;
             Ok(())
@@ -1404,8 +1411,7 @@ fn share(
                     "UPDATE shared_messages SET joined_at = ?2,
                             not_before = iif(sent, not_before,
                                              min(not_before, ifnull(?3, not_before))),
-                            wait_until = iif(sent, wait_until,
-                                             min(wait_until, ifnull(?3, wait_until)))
+                            wait_until = min(wait_until, ifnull(?3, wait_until))
                      WHERE id = ?1",
                     params![id, now, until],
                 )?;
@@ -1856,9 +1862,8 @@ impl Previous {
     }
 }
 
-/// How long a critical alert waits after the last sound of its message, if that told of
-/// another, so that many of them are not a message each. Once it is sent, `wait_until`
-/// is when this ends.
+/// How long a critical alert waits after the last message of its group, if they told of
+/// another, so that many of them are not a message each.
 const BETWEEN_CRITICAL: SignedDuration = SignedDuration::from_secs(60);
 
 /// A message does not wait when one that it tells is urgent: neither for others to join
@@ -1910,18 +1915,19 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
             }
         }
     }
+    // It may have ended, or got better, while it waited for its minute.
+    let ids: Vec<i64> = urgent.iter().copied().collect();
+    t.execute(
+        "UPDATE shared_messages SET not_before = put_off_until, put_off_until = NULL
+         WHERE destination = ?1 AND put_off_until IS NOT NULL AND not_before > ?2
+           AND id NOT IN (SELECT value FROM json_each(?3))",
+        params![destination, now, to_json(&ids)?],
+    )?;
     for id in urgent {
         t.execute(
-            "UPDATE shared_messages SET not_before = free.at
-             FROM (SELECT iif(EXISTS (
-                       SELECT 1 FROM deliveries
-                       WHERE shared_id = ?1
-                         -- Or the last time of one that came back.
-                         AND 'critical' IN (iif(status IS NULL, NULL, severity),
-                                            instead_of ->> 'severity')
-                   ), max(wait_until, ?2), ?2) AS at
-                   FROM shared_messages WHERE id = ?1) AS free
-             WHERE id = ?1 AND not_before > free.at",
+            "UPDATE shared_messages SET not_before = max(critical_from, ?2),
+                    put_off_until = ifnull(put_off_until, not_before)
+             WHERE id = ?1 AND not_before > max(critical_from, ?2)",
             params![id, now],
         )?;
     }
