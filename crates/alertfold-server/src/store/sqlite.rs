@@ -1167,7 +1167,7 @@ fn share(
     if grouping.is_empty() {
         return Ok(());
     }
-    rekey(t, destination, grouping)?;
+    let left = rekey(t, destination, grouping)?;
     let new = t
         .prepare(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -1244,28 +1244,33 @@ fn share(
             )
             .optional()?;
         let urgent = rules.tell_from.includes(incident.severity);
+        let left = left.get(&incident.id);
+        let until = left.map(|left| left.not_before);
         let id = match there_is {
             Some(id) => {
                 t.execute(
                     "UPDATE shared_messages SET joined_at = ?2,
-                            not_before = iif(?3 AND NOT sent, ?2, not_before)
+                            not_before = iif(sent, not_before,
+                                             iif(?3, ?2, min(not_before, ifnull(?4, not_before))))
                      WHERE id = ?1",
-                    params![id, now, urgent],
+                    params![id, now, urgent, until],
                 )?;
                 id
             }
             None => {
                 let wait = if urgent { 0 } else { rules.wait_seconds };
+                let wait = now + i64::from(wait) * 1_000;
                 t.execute(
                     "INSERT INTO shared_messages
-                         (destination, nature, key, created_at, joined_at, not_before)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                         (destination, nature, key, created_at, joined_at, not_before, tried_early)
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
                     params![
                         destination,
                         incident.nature.as_str(),
                         key,
                         now,
-                        now + i64::from(wait) * 1_000,
+                        until.map_or(wait, |until| until.min(wait)),
+                        left.is_some_and(|left| left.tried_early),
                     ],
                 )?;
                 t.last_insert_rowid()
@@ -1279,7 +1284,7 @@ fn share(
         // One that was as urgent the last time, and could not be sent, is no news.
         let known = before.as_ref().is_some_and(|before| {
             before.shared == Some(id) && before.failed && rules.tell_from.includes(before.severity)
-        });
+        }) || left.is_some_and(|left| left.failed);
         if urgent && !known && there_is.is_some() {
             try_early(t, id, now)?;
         }
@@ -1339,8 +1344,22 @@ fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<Str
     })
 }
 
+/// How the message that an alert left was, so that it does not wait again.
+struct Left {
+    not_before: i64,
+    tried_early: bool,
+    /// Whether the alert could not be sent in it.
+    failed: bool,
+}
+
 /// Looks again at the messages of what has another name, or is about something else.
-fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<()> {
+/// The alerts that leave theirs, by their number, have none until they share again.
+fn rekey(
+    t: &Transaction<'_>,
+    destination: &str,
+    grouping: &Grouping,
+) -> Result<BTreeMap<i64, Left>> {
+    let mut left = BTreeMap::new();
     let stale = t
         .prepare(
             "SELECT id, nature, key, sent, renamed = 1 AS renamed FROM shared_messages
@@ -1395,22 +1414,17 @@ fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<
         }
         let mut stay = members.iter().map(|(_, own)| own);
         let stay = stay.find(|own| rules.alike(&key, own));
-        // The message goes with them, and still waits for as long as it had to.
+        // The message goes with them, and still waits for as long as it had to. If there
+        // is another one of the same, they go to that one, as many as it may have.
         let moves = (same || renamed)
             && t.execute(
                 "UPDATE shared_messages SET key = ?2
-                 WHERE id = ?1 AND (?3 OR NOT EXISTS (
+                 WHERE id = ?1 AND NOT EXISTS (
                      SELECT 1 FROM shared_messages s
-                     WHERE destination = ?4 AND nature = ?5 AND key = ?2 AND NOT sent
+                     WHERE destination = ?3 AND nature = ?4 AND key = ?2 AND NOT sent
                        AND id <> ?1
-                       AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)))",
-                params![
-                    id,
-                    stay.unwrap_or(first),
-                    renamed,
-                    destination,
-                    nature.as_str()
-                ],
+                       AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id))",
+                params![id, stay.unwrap_or(first), destination, nature.as_str()],
             )? > 0;
         let now = if moves { stay.unwrap_or(first) } else { &key };
         for (member, own) in &members {
@@ -1424,6 +1438,20 @@ fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<
             }
             // When to try again does not change: the destination may still be down.
             if !rules.alike(now, own) {
+                let was = t.query_row(
+                    "SELECT s.not_before, s.tried_early, d.attempts > 0 AS failed
+                     FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
+                     WHERE d.incident_id = ?1 AND d.destination = ?2",
+                    params![member, destination],
+                    |row| {
+                        Ok(Left {
+                            not_before: row.get("not_before")?,
+                            tried_early: row.get("tried_early")?,
+                            failed: row.get("failed")?,
+                        })
+                    },
+                )?;
+                left.insert(*member, was);
                 t.execute(
                     "UPDATE deliveries SET shared_id = NULL
                      WHERE incident_id = ?1 AND destination = ?2",
@@ -1432,7 +1460,7 @@ fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<
             }
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 /// The last time that a destination was to be told of a problem that came back.
