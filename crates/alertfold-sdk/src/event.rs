@@ -246,6 +246,9 @@ impl Details {
             .collect();
         self.links.retain(|link| link.validate().is_ok());
         self.links.truncate(MAX_LINKS);
+        for subject in &mut self.about {
+            subject.shorten();
+        }
         // Half a name would be another name.
         self.about.retain(|subject| subject.validate().is_ok());
         self.about.truncate(Self::MAX_ABOUT);
@@ -281,6 +284,29 @@ impl Details {
 }
 
 impl Subject {
+    /// Leaves out what a long address has besides the name.
+    fn shorten(&mut self) {
+        if self.value.chars().count() <= MAX_SUBJECT {
+            return;
+        }
+        let text = self.value.trim();
+        let (scheme, rest) = match text.find("://") {
+            Some(at) => text.split_at(at + 3),
+            None => ("", text),
+        };
+        let ends: &[char] = match self.kind {
+            SubjectKind::Server | SubjectKind::Site => &['/', '?', '#'],
+            SubjectKind::Repository => &['?', '#'],
+            _ => return,
+        };
+        let mut name = rest.split(ends).next().unwrap_or_default();
+        if self.kind != SubjectKind::Repository {
+            // Nor who signs in.
+            name = name.rsplit('@').next().unwrap_or_default();
+        }
+        self.value = format!("{scheme}{name}");
+    }
+
     fn validate(&self) -> Result<(), Invalid> {
         length("about value", self.value.trim(), 1, MAX_SUBJECT)
     }
@@ -368,6 +394,48 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn what_a_long_address_is_about_is_not_lost() {
+        let long = "x".repeat(MAX_SUBJECT);
+        for (kind, value, expected) in [
+            (
+                SubjectKind::Site,
+                format!("https://user:pass@shop.example.com:8443/{long}?q={long}"),
+                Some("https://shop.example.com:8443"),
+            ),
+            (
+                SubjectKind::Site,
+                format!("shop.example.com?q={long}"),
+                Some("shop.example.com"),
+            ),
+            (
+                SubjectKind::Server,
+                format!("tcp://db-1:5432/{long}"),
+                Some("tcp://db-1:5432"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://github.com/acme/shop?q={long}"),
+                Some("https://github.com/acme/shop"),
+            ),
+            // Half a name would be another one.
+            (
+                SubjectKind::Site,
+                format!("https://{long}x.example.com/"),
+                None,
+            ),
+            (SubjectKind::Image, format!("acme/{long}"), None),
+        ] {
+            let about = details().about(kind, value).clamp().about;
+            let about = about.first().map(|subject| &*subject.value);
+            assert_eq!(about, expected);
+        }
+        // The rest is as it was.
+        let short = "https://shop.example.com/health?q=1";
+        let about = details().about(SubjectKind::Site, short).clamp().about;
+        assert_eq!(about[0].value, short);
     }
 
     #[test]

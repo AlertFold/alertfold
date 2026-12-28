@@ -82,6 +82,8 @@ macro_rules! store_suite {
             one_that_changes_of_server_while_it_waits_changes_of_message,
             one_that_changes_of_server_after_a_failure_still_waits,
             one_that_waits_alone_takes_its_message_to_the_other_server,
+            a_name_that_tells_apart_what_waits_splits_its_message,
+            a_message_that_was_left_empty_takes_nobody,
         }
     };
     ($new:path => $($name:ident,)*) => {$(
@@ -1887,4 +1889,67 @@ pub async fn one_that_waits_alone_takes_its_message_to_the_other_server<S: Store
         assert!(messages_at(&store, rules, second).await.is_empty());
     }
     assert_eq!(messages_at(&store, rules, 10).await, [["a is down"]]);
+}
+
+pub async fn a_name_that_tells_apart_what_waits_splits_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]";
+    // The name that they share may be another one too.
+    for alias in ["db-1", "10.20.0.31"] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, alias)]).await;
+        let shop = [(Machine, alias), (Site, "shop.example.com")];
+        tell(&store, "b", 0, &shop).await;
+        share(&store, rules, 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let ids: Vec<_> = group.members.iter().map(|m| m.incident.id).collect();
+        assert_eq!(ids.len(), 2);
+        let failed = store.failed("ops", ids, "down".into(), at(900));
+        failed.await.unwrap();
+
+        let server = |name: &str, alias: &str, sites: &[&str]| Server {
+            name: name.into(),
+            aliases: vec![alias.into()],
+            sites: sites.iter().map(|&site| site.into()).collect(),
+        };
+        let known = Known::new(&[
+            server("db-1", "10.20.0.31", &[]),
+            server("app-1", "10.20.0.21", &["shop.example.com"]),
+        ]);
+        store.rename(known.unwrap()).await.unwrap();
+        tell(&store, "c", 5, &[(Machine, "db-1")]).await;
+        assert!(messages_at(&store, rules, 5).await.is_empty(), "{alias}");
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+        let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+        assert_eq!(messages_at(&store, rules, 900).await, expected, "{alias}");
+    }
+}
+
+pub async fn a_message_that_was_left_empty_takes_nobody<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    // It goes to the message of the other server, or ends while it is silenced.
+    for moves in [true, false] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Server, "db-1")]).await;
+        tell(&store, "b", 0, &[(Server, "app-1")]).await;
+        share(&store, rules, 0).await;
+        if moves {
+            tell(&store, "a", 1, &[(Server, "app-1")]).await;
+        } else {
+            let all = all(&store).await;
+            let a = all.iter().find(|one| one.title == "a is down").unwrap();
+            assert!(act(&store, a.id, Action::Silence(None), 1).await);
+            send(&store, Event::resolved("a"), 1).await;
+        }
+        assert_eq!(messages_at(&store, rules, 60).await.len(), 1, "{moves}");
+        tell(&store, "c", 3_600, &[(Server, "db-1")]).await;
+        assert!(
+            messages_at(&store, rules, 3_600).await.is_empty(),
+            "{moves}"
+        );
+        assert_eq!(messages_at(&store, rules, 3_610).await, [["c is down"]]);
+    }
 }

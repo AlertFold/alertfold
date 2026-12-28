@@ -1223,7 +1223,9 @@ fn share(
             .query_row(
                 "SELECT id FROM shared_messages s
                  WHERE destination = ?1 AND nature = ?2 AND key = ?3
-                   AND (NOT sent OR (joined_at >= ?4 AND created_at >= ?5))
+                   -- One that everybody left does not wait for anything.
+                   AND (NOT sent AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)
+                        OR sent AND joined_at >= ?4 AND created_at >= ?5)
                    -- One that comes back takes the place that it had.
                    AND (SELECT count(*) FROM deliveries
                         WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
@@ -1378,37 +1380,56 @@ fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<
                 Ok((member.id, key_of(t, rules, &member)?))
             })
             .collect::<Result<Vec<_>>>()?;
-        let same = members
-            .first()
-            .map(|(_, first)| first)
-            .filter(|first| members.iter().all(|(_, other)| other == *first));
-        // The message goes with them, and still waits for as long as it had to.
-        let moves = match same {
-            Some(same) if renamed || !rules.alike(&key, same) => {
-                t.execute(
-                    "UPDATE shared_messages SET key = ?2
-                     WHERE id = ?1 AND (?3 OR NOT EXISTS (
-                         SELECT 1 FROM shared_messages
-                         WHERE destination = ?4 AND nature = ?5 AND key = ?2 AND NOT sent))",
-                    params![id, same, renamed, destination, nature.as_str()],
-                )? > 0
-            }
-            _ => false,
+        let Some((_, first)) = members.first() else {
+            continue;
         };
-        if renamed {
+        let same = members.iter().all(|(_, other)| other == first);
+        if sent {
+            if same {
+                t.execute(
+                    "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
+                    params![id, first],
+                )?;
+            }
             continue;
         }
+        let mut stay = members.iter().map(|(_, own)| own);
+        let stay = stay.find(|own| rules.alike(&key, own));
+        // The message goes with them, and still waits for as long as it had to.
+        let moves = (same || renamed)
+            && t.execute(
+                "UPDATE shared_messages SET key = ?2
+                 WHERE id = ?1 AND (?3 OR NOT EXISTS (
+                     SELECT 1 FROM shared_messages s
+                     WHERE destination = ?4 AND nature = ?5 AND key = ?2 AND NOT sent
+                       AND id <> ?1
+                       AND EXISTS (SELECT 1 FROM deliveries WHERE shared_id = s.id)))",
+                params![
+                    id,
+                    stay.unwrap_or(first),
+                    renamed,
+                    destination,
+                    nature.as_str()
+                ],
+            )? > 0;
+        let now = if moves { stay.unwrap_or(first) } else { &key };
         for (member, own) in &members {
-            if rules.alike(&key, own) {
-                continue;
+            // Of what it is about now nothing was heard, unless it only got a name.
+            if !renamed && !rules.alike(&key, own) {
+                t.execute(
+                    "UPDATE deliveries SET heard = NULL, knows = 0
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    params![member, destination],
+                )?;
             }
-            // Of what it is about now nothing was heard. When to try again does not
-            // change: the destination may still be down.
-            t.execute(
-                "UPDATE deliveries SET heard = NULL, knows = 0, shared_id = iif(?3, shared_id, NULL)
-                 WHERE incident_id = ?1 AND destination = ?2",
-                params![member, destination, moves],
-            )?;
+            // When to try again does not change: the destination may still be down.
+            if !rules.alike(now, own) {
+                t.execute(
+                    "UPDATE deliveries SET shared_id = NULL
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    params![member, destination],
+                )?;
+            }
         }
     }
     Ok(())
