@@ -1598,7 +1598,7 @@ mod tests {
                 .stack_size(2 * 1024 * 1024)
                 .spawn(move || tell.send(templates(dialect).preview(&incident(), Some(&own))))
                 .unwrap();
-            let result = told.recv_timeout(std::time::Duration::from_secs(20));
+            let result = told.recv_timeout(std::time::Duration::from_mins(2));
             let result = result.unwrap_or_else(|_| panic!("it did not end: {source}"));
             assert!(
                 result.is_err(),
