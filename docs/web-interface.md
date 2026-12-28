@@ -4,8 +4,9 @@ The dashboard shows open alerts, a timeline of recent ones and the health of you
 and destinations. You can acknowledge or silence an open alert there or on its own page. In
 a list of alerts, press `J` and `K` to go to the next and the previous one.
 
-The theme follows your system. To use the other one, press the button at the right of the top
-bar: your browser remembers it.
+The theme and the language follow your browser. To use others, press the buttons at the end
+of the bar, which is at the side on wide screens and at the top on the rest: your browser
+remembers them.
 
 The list at `/alerts` can be filtered by status, category, severity and source. Filters
 are kept in the URL, so you can bookmark a view such as `/alerts?nature=security`.

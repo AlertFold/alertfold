@@ -3,18 +3,20 @@ import { ChevronDown } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { Button } from '@/components/ui/button'
 import { act, ApiError, incidentQuery } from '@/lib/api'
+import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody } from '@/lib/text'
 import type { Act, Incident } from '@/lib/types'
 
 const HOUR = 3_600
 const SILENCES = [
-  ['For 1 hour', HOUR],
-  ['For 1 day', 24 * HOUR],
-  ['Until it ends', null],
+  ['action-silence-1h', HOUR],
+  ['action-silence-1d', 24 * HOUR],
+  ['action-silence-end', null],
 ] as const
 
 /** What can be done about an open alert, as with the buttons of Telegram. */
 export function Actions({ incident, small }: { incident: Incident; small?: boolean }) {
+  const { t } = useI18n()
   const client = useQueryClient()
   const { queryKey } = incidentQuery(String(incident.id))
   const { mutate, isPending, error } = useMutation({
@@ -52,17 +54,17 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
             disabled={isPending}
             onClick={() => mutate({ action: incident.acknowledged_by ? 'release' : 'acknowledge' })}
           >
-            {incident.acknowledged_by ? 'Release' : "I'm on it"}
+            {incident.acknowledged_by ? t('action-release') : t('action-ack')}
           </Button>
           {incident.silenced ? (
             <Button size={size} disabled={isPending} onClick={() => mutate({ action: 'unsilence' })}>
-              End the silence
+              {t('action-unsilence')}
             </Button>
           ) : (
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
                 <Button size={size} disabled={isPending}>
-                  Silence
+                  {t('action-silence')}
                   <ChevronDown aria-hidden />
                 </Button>
               </DropdownMenu.Trigger>
@@ -72,13 +74,13 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
                   sideOffset={4}
                   className="z-50 min-w-40 rounded-sm bg-foreground p-1 text-background"
                 >
-                  {SILENCES.map(([title, seconds]) => (
+                  {SILENCES.map(([labelKey, seconds]) => (
                     <DropdownMenu.Item
-                      key={title}
+                      key={labelKey}
                       onSelect={() => mutate({ action: 'silence', seconds })}
                       className="cursor-pointer rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
                     >
-                      {title}
+                      {t(labelKey)}
                     </DropdownMenu.Item>
                   ))}
                 </DropdownMenu.Content>
@@ -89,7 +91,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
       )}
       {error && (
         <p role="alert" className="basis-full">
-          {ended ? 'It had already ended.' : 'It could not be done. Try again.'}
+          {ended ? t('action-error-ended') : t('action-error-failed')}
         </p>
       )}
     </div>

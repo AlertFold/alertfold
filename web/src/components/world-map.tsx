@@ -4,8 +4,9 @@ import { cn } from 'cn'
 import { useState } from 'react'
 import { healthQuery, overviewQuery } from '@/lib/api'
 import { totalOf } from '@/lib/crowdsec'
+import { listFormat } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { type Pin, pins } from '@/lib/map'
-import { listed, many } from '@/lib/text'
 import type { Place, Share } from '@/lib/types'
 import world from '@/lib/world.json'
 import { Country } from './country'
@@ -20,6 +21,7 @@ const shade = (count: number, most: number) =>
 
 /** Where the attacks come from, and where the servers are. Lists beside it say the same. */
 export function WorldMap({ shares, selected }: { shares: Share[]; selected?: string }) {
+  const { t } = useI18n()
   const navigate = useNavigate()
   const [over, setOver] = useState<{ code: string; x: number; y: number }>()
   const [near, setNear] = useState<string>()
@@ -54,6 +56,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
       onPointerLeave: () => setOver(undefined),
     }
   }
+  const overCount = over ? (counts.get(over.code) ?? 0) : 0
   return (
     <div>
       <div className="relative" aria-hidden>
@@ -96,7 +99,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
             style={{ left: over.x, top: over.y }}
           >
             <span className="font-medium"><Country code={over.code} /></span>{' '}
-            {many(counts.get(over.code) ?? 0, 'attack')}
+            {t('map-attack-tooltip', { count: overCount })}
           </p>
         )}
         {pointed && <PinName pin={pointed} />}
@@ -104,7 +107,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
       {places.length > 0 && (
         <div className="flex flex-wrap items-baseline gap-x-6 narrow gap-y-1 pt-3">
           <p id="places" className="text-muted-foreground">
-            Your servers
+            {t('map-your-servers')}
           </p>
           <dl aria-labelledby="places" className="contents">
             {places.map((place) => (
@@ -123,7 +126,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
                     <span key={name} className={cn(silent.has(name) && 'flex items-baseline gap-1 text-foreground')}>
                       {silent.has(name) && <Mark severity="warning" />}
                       {name}
-                      {silent.has(name) && ' does not ask what to block'}
+                      {silent.has(name) && ` ${t('map-server-silent')}`}
                     </span>
                   ))}
                 </dd>
@@ -137,13 +140,15 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
 }
 
 function PinName({ pin: { x, y, places } }: { pin: Pin }) {
+  const { locale, t } = useI18n()
   const count = places.reduce((sum, { servers }) => sum + servers.length, 0)
   return (
     <p
       className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
       style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
     >
-      <span className="font-medium">{listed(places.map(({ name }) => name))}</span>, {many(count, 'server')}
+      <span className="font-medium">{listFormat(locale, places.map(({ name }) => name))}</span>,{' '}
+      {t('map-pin-servers-count', { count })}
     </p>
   )
 }

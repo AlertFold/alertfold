@@ -8,7 +8,9 @@ import { FILL, HEIGHT } from '@/components/severity'
 import { StripTitle } from '@/components/strip'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, incidentQuery, overviewQuery } from '@/lib/api'
-import { NATURES } from '@/lib/filter'
+import { natureLabel, severityLabel } from '@/lib/filter'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { kindOf } from '@/lib/modules'
 import { duration, exact, short } from '@/lib/time'
 import type { Change, IncidentPage } from '@/lib/types'
@@ -18,6 +20,7 @@ import { crowdsecTabs } from './crowdsec'
 const route = getRouteApi('/alerts/$id')
 
 export function AlertPage() {
+  const { t } = useI18n()
   const { id } = route.useParams()
   const filter = route.useSearch()
   const { data, error } = useQuery(incidentQuery(id))
@@ -25,10 +28,10 @@ export function AlertPage() {
   if (error instanceof ApiError && [400, 404].includes(error.status)) {
     return (
       <AlertsArea>
-        <p className="headline">There is no such alert</p>
+        <p className="headline">{t('alert-missing-title')}</p>
         {overview && (
           <p className="mt-2 text-muted-foreground">
-            Alerts that ended more than {overview.retention_days} days ago are deleted.
+            {t('alert-missing-body', { days: overview.retention_days })}
           </p>
         )}
       </AlertsArea>
@@ -40,7 +43,7 @@ export function AlertPage() {
   const kind = kindOf(overview, incident)
   if (kind === 'crowdsec') {
     return (
-      <Area title="CrowdSec" tabs={crowdsecTabs()}>
+      <Area title="CrowdSec" tabs={crowdsecTabs(undefined, t)}>
         <Page {...data} address={incident.labels.ip} />
       </Area>
     )
@@ -59,6 +62,7 @@ const LINK = 'underline underline-offset-4 wrap-anywhere'
 
 /** With `address`, it is an attack from there. */
 function Page({ incident, changes, address }: IncidentPage & { address?: string }) {
+  const { locale, t } = useI18n()
   const listed = { status: incident.status === 'open' ? undefined : incident.status }
   return (
     <article className="min-w-0">
@@ -73,7 +77,7 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
               {address && (
                 <li>
                   <Link to="/crowdsec/attacks" search={{ address, days: 30 }} className={LINK}>
-                    All its attacks
+                    {t('alert-all-attacks')}
                   </Link>
                 </li>
               )}
@@ -86,31 +90,34 @@ function Page({ incident, changes, address }: IncidentPage & { address?: string 
               ))}
             </ul>
           )}
-          <h2 className="mb-4">What happened</h2>
+          <h2 className="mb-4">{t('alert-what-happened')}</h2>
           <Changes changes={changes} />
         </div>
         <section>
-          <h2 className="mb-3">Details</h2>
+          <h2 className="mb-3">{t('alert-details')}</h2>
           <dl className="narrow">
-            <Fact name="Category">
+            <Fact name={t('alert-field-category')}>
               <Link to="/alerts" search={{ nature: incident.nature, ...listed }} className={LINK}>
-                {NATURES[incident.nature]}
+                {natureLabel(incident.nature, t)}
               </Link>
             </Fact>
-            <Fact name="Source">
+            <Fact name={t('alert-field-source')}>
               <Link to="/alerts" search={{ source: incident.source, ...listed }} className={LINK}>
                 {incident.source}
               </Link>
             </Fact>
-            {incident.service && <Fact name="Service">{incident.service}</Fact>}
-            <Fact name="First seen">{exact(incident.first_seen)}</Fact>
-            <Fact name="Last seen">{exact(incident.last_seen)}</Fact>
+            {incident.service && <Fact name={t('alert-field-service')}>{incident.service}</Fact>}
+            <Fact name={t('alert-field-first-seen')}>{exact(incident.first_seen, locale)}</Fact>
+            <Fact name={t('alert-field-last-seen')}>{exact(incident.last_seen, locale)}</Fact>
             {incident.episode > 1 && (
-              <Fact name="Came back">
-                {incident.episode} times in a row since {exact(incident.recurring_since)}
+              <Fact name={t('alert-field-came-back')}>
+                {t('alert-field-came-back-value', {
+                  count: incident.episode,
+                  at: exact(incident.recurring_since, locale),
+                })}
               </Fact>
             )}
-            <Fact name="Reports">{incident.count.toLocaleString()}</Fact>
+            <Fact name={t('alert-field-reports')}>{formatNumber(locale, incident.count)}</Fact>
             {Object.entries(incident.labels).map(([name, value]) => (
               <Fact key={name} name={name}>
                 {value}
@@ -132,50 +139,48 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
   )
 }
 
-function told(change: Change) {
-  const who = change.author ?? 'Somebody'
+function told(change: Change, t: Translate, locale: Locale) {
+  const who = change.author ?? t('common-somebody')
+  const severity = severityLabel(change.severity, t).toLocaleLowerCase(locale)
   switch (change.kind) {
     case 'opened':
-      return `Reported as ${change.severity}`
+      return t('change-opened', { severity })
     case 'repeated':
-      return change.count === 1 ? 'Reported again' : `Reported ${change.count} more times`
+      return t('change-repeated', { count: change.count })
     case 'severity':
-      return `Changed to ${change.severity}`
+      return t('change-severity', { severity })
     case 'acknowledged':
-      return `${who} is on it`
+      return t('change-acknowledged', { who })
     case 'released':
-      return `${who} is no longer on it`
+      return t('change-released', { who })
     case 'silenced':
-      return `${who} silenced it`
+      return t('change-silenced', { who })
     case 'unsilenced':
-      return `${who} ended the silence`
+      return t('change-unsilenced', { who })
     case 'silence_ended':
-      return 'The silence ended'
+      return t('change-silence-ended')
     case 'resolved':
-      return 'Resolved'
+      return t('change-resolved')
     case 'quiet':
-      return 'Closed: its source stopped reporting it'
+      return t('change-quiet')
   }
 }
 
 /** When, how long after it began, and what. */
 function Changes({ changes }: { changes: Change[] }) {
+  const { locale, t } = useI18n()
   const known = changes[0]?.kind === 'opened'
   const start = known ? Date.parse(changes[0].at) : undefined
   return (
     <>
-      {!known && (
-        <p className="mb-3 text-muted-foreground">
-          It began before Alertfold kept a history, so the start is missing.
-        </p>
-      )}
+      {!known && <p className="mb-3 text-muted-foreground">{t('alert-history-truncated')}</p>}
       <ol>
         {changes.map((change, index) => {
           const after = start === undefined ? 0 : Date.parse(change.at) - start
           return (
             <li key={index} className="group grid grid-cols-[7.5rem_0.5rem_minmax(0,1fr)] gap-x-4 sm:grid-cols-[9rem_0.5rem_minmax(0,1fr)]">
-              <time dateTime={change.at} title={exact(change.at)} className="narrow text-right tabular-nums">
-                {short(change.at)}
+              <time dateTime={change.at} title={exact(change.at, locale)} className="narrow text-right tabular-nums">
+                {short(change.at, locale)}
               </time>
               <span className="relative flex justify-center" aria-hidden>
                 <span className="absolute inset-y-0 w-px bg-foreground/25 group-first:top-2 group-last:bottom-auto group-last:h-2" />
@@ -189,11 +194,17 @@ function Changes({ changes }: { changes: Change[] }) {
                 />
               </span>
               <div className="pb-5">
-                <p className={change.kind === 'repeated' ? 'text-muted-foreground' : 'font-medium'}>{told(change)}</p>
+                <p className={change.kind === 'repeated' ? 'text-muted-foreground' : 'font-medium'}>{told(change, t, locale)}</p>
                 {(after > 0 || change.count > 1) && (
                   <p className="narrow text-sm text-muted-foreground">
-                    {after > 0 && `${duration(after)} after it began`}
-                    {change.count > 1 && `${after > 0 ? ', and' : ''} until ${short(change.last_at)}`}
+                    {after > 0 && change.count > 1
+                      ? t('alert-after-began-and-until', {
+                          duration: duration(after, t),
+                          at: short(change.last_at, locale),
+                        })
+                      : after > 0
+                        ? t('alert-after-began', { duration: duration(after, t) })
+                        : t('alert-until', { at: short(change.last_at, locale) })}
                   </p>
                 )}
               </div>
