@@ -1355,6 +1355,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_becomes_critical_while_it_is_held_is_heard_at_once() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "preset = \"quiet\"");
+            let both = vec![other("a", Severity::Warning), other("b", Severity::Warning)];
+            assert_eq!(story.at(0, both).await, [""; 0]);
+            // Without waiting for the minute to end.
+            let worse = vec![other("a", Severity::Critical)];
+            let log = story.at(0, worse).await;
+            assert_eq!(log, ["send 2 open, news critical"]);
+        }
+    }
+
+    #[tokio::test]
     async fn a_quiet_email_does_not_hold_what_is_critical() {
         let with_others = [
             (0, other("a", Severity::Warning)),

@@ -38,7 +38,8 @@ pub struct GroupingConfig {
     pub natures: BTreeMap<Nature, GroupingConfig>,
 }
 
-/// How much noise to make. It gives a value to what is not written, except `by`.
+/// How much noise to make. It gives a value to what is not written, but only to what
+/// changes how often something is heard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Preset {
@@ -164,6 +165,9 @@ impl Rules {
     fn preset(self, preset: Preset, can_edit: bool) -> Self {
         let standard = Self {
             by: self.by,
+            max_alerts: self.max_alerts,
+            alone_from: self.alone_from,
+            list: self.list,
             ..Self::standard(can_edit)
         };
         match preset {
@@ -171,7 +175,8 @@ impl Rules {
             Preset::Loud => Self {
                 tell_from: From(Some(Severity::Warning)),
                 quiet_after: 0,
-                remind_after: vec![30, 60, 240],
+                // Each day at the end, because some warnings are open for weeks.
+                remind_after: vec![30, 60, 240, 1_440],
                 remind_from: From(Some(Severity::Warning)),
                 ..standard
             },
@@ -500,10 +505,22 @@ mod tests {
         assert_eq!((outage.wait_seconds, outage.quiet_after), (5, 2));
         let task = &rules[&Nature::Task];
         assert_eq!((task.window_seconds, task.wait_seconds), (60, 5));
-        // That of a nature begins again, except for what they have in common.
+        // That of a nature begins again, except for what is not about noise.
         let security = &rules[&Nature::Security];
         assert_eq!((security.wait_seconds, security.quiet_after), (0, 0));
         assert_eq!((security.list, &security.by), (3, &outage.by));
+    }
+
+    #[test]
+    fn a_preset_keeps_what_is_not_about_noise() {
+        let config = config(
+            "max_alerts = 100\nlist = 5\nalone_from = \"critical\"\nwait_seconds = 9\n\
+             [natures.task]\npreset = \"loud\"\ngrow_at = [70]",
+        );
+        config.validate().unwrap();
+        let task = &config.rules(true)[&Nature::Task];
+        assert_eq!((task.max_alerts, task.list, task.wait_seconds), (100, 5, 0));
+        assert!(task.alone_from.includes(Severity::Critical));
     }
 
     #[test]
