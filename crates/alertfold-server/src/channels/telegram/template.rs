@@ -77,7 +77,8 @@ impl fmt::Debug for Template {
 
 /// What a template can use.
 #[derive(Serialize)]
-struct Variables<'a> {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Variables<'a> {
     #[serde(flatten)]
     incident: &'a Incident,
     icon: &'static str,

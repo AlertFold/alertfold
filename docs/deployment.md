@@ -19,7 +19,7 @@ If you use forward authentication:
 - Exclude `/api/v1/events`, `/healthz`, `/healthz/deliveries` and `/telegram/`, because
   tools can't sign in. The events API and the Telegram webhook have their own
   authentication.
-- Protect every other path, including `/playground/`.
+- Protect every other path, including `/playground` and what is under it.
 - Make sure Alertfold can only be reached through the proxy. Otherwise, other containers
   on the same network could bypass the login. If you can't guarantee this, set a
   `password` as well.

@@ -73,11 +73,11 @@ export function Shell() {
               to="/config"
               icon={SlidersHorizontal}
               title="Setup"
-              active={inside(pathname, '/config')}
+              active={inside(pathname, '/config') || pathname === '/playground'}
             />
           </nav>
           <div className="flex flex-1 items-center justify-end lg:flex-col lg:pt-4">
-            {/* `theme.js` of the server does it, there and in the playground. */}
+            {/* `theme.js` of the server does it. */}
             <button
               type="button"
               data-switch-theme

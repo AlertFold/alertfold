@@ -9,7 +9,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
-node --test crates/alertfold-server/tests/js/*.test.mjs   # the template editor, without packages
+node --test crates/alertfold-server/tests/js/*.test.mjs   # light and dark, without packages
 
 cd web && bun install
 bun run lint && bun run test && bun run build
