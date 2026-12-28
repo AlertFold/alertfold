@@ -713,7 +713,9 @@ fn act(
                 params![id, until, who],
             )?;
             // They will hear of it when the silence ends, or if it gets worse than what is
-            // silenced, however bad it was before.
+            // silenced, however bad it was before. So the severity they were told is at most
+            // the one that is silenced: any is more than info, and only critical is more
+            // than warning. One that was not told has none.
             t.execute(
                 "UPDATE deliveries SET knows = 0, heard = NULL,
                         severity = CASE
@@ -1336,16 +1338,19 @@ fn told(
     let incident = &pending.incident;
     // If somebody silenced it since, what it had heard before no longer counts, nor that
     // it was worse than when they did.
-    let (silences, silenced): (i64, Option<String>) = t.query_row(
-        "SELECT count(*), (SELECT severity FROM changes
-                           WHERE incident_id = ?1 AND kind = 'silenced' ORDER BY id DESC LIMIT 1)
-         FROM changes WHERE incident_id = ?1 AND kind = 'silenced'",
+    let (silences, silenced) = t.query_row(
+        // With `max`, the severity is the one of that row.
+        "SELECT count(*) AS silences, max(id), severity FROM changes
+         WHERE incident_id = ?1 AND kind = 'silenced'",
         params![incident.id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| {
+            let severity: Option<Severity> = optional(row, "severity", parse)?;
+            Ok((row.get::<_, i64>("silences")?, severity))
+        },
     )?;
     let same = silences == pending.silences;
     let heard = pending.heard.filter(|_| same);
-    let silenced = silenced.as_deref().and_then(parse).filter(|_| !same);
+    let silenced = silenced.filter(|_| !same);
     let severity = silenced.map_or(incident.severity, |at| incident.severity.min(at));
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,

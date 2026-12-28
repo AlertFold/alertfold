@@ -1372,6 +1372,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_heard_since_the_silence_counts_even_if_others_came_and_went_in_it() {
+        let story = Story::new(true, "");
+        for minute in [0, 10, 20] {
+            story.at(minute, a(Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.at(30, a(Severity::Info)).await;
+        story.act(crate::store::Action::Silence(Some(3_600))).await;
+        story.ends(31).await;
+        // It is worse than what is silenced, so they hear it.
+        assert_eq!(sounds(&story.at(35, a(Severity::Warning)).await), 1);
+        story.ends(36).await;
+        // The same silence covers these. Nobody asked for another one.
+        for minute in [40, 45] {
+            assert_eq!(sounds(&story.at(minute, a(Severity::Info)).await), 0);
+            story.ends(minute + 1).await;
+        }
+        let mut heard = Vec::new();
+        for (minute, severity) in [
+            (50, Severity::Info),
+            (51, Severity::Warning),
+            (52, Severity::Critical),
+        ] {
+            heard.push(sounds(&story.at(minute, a(severity)).await));
+        }
+        assert_eq!(heard, [0, 0, 1]);
+    }
+
+    #[tokio::test]
     async fn one_that_is_silenced_before_they_know_that_it_is_better_can_get_worse() {
         use crate::store::{Action, Next};
         for more in ["", "enabled = false"] {
