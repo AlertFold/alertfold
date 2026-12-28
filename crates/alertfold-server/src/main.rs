@@ -119,6 +119,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
             config.listen
         );
     }
+    if config.access.has_short_password() {
+        warn!("the password of the web is shorter than 16 characters: use a long random one");
+    }
     let (stop, stopped) = watch::channel(false);
     let (app, mut tasks) = App::start(config.access, config.settings, store, &stopped).await?;
     info!("listening on {}", listener.local_addr()?);

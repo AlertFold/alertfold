@@ -25,6 +25,15 @@ pub struct Access<S = Secret> {
     pub user_header: Option<HeaderName>,
 }
 
+impl Access {
+    /// Whether the password is shorter than what the token of a source needs.
+    /// Nothing here limits how many can be tried.
+    pub fn has_short_password(&self) -> bool {
+        let password = self.password.as_ref();
+        password.is_some_and(|password| password.expose().chars().count() < 16)
+    }
+}
+
 /// The file as it is written.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +192,20 @@ mod tests {
         let config = Config::parse(include_str!("../../../alertfold.example.toml")).unwrap();
         let settings = config.settings;
         assert!(!settings.sources.is_empty() && !settings.destinations.is_empty());
+    }
+
+    #[test]
+    fn a_short_password_is_noticed() {
+        let access = |password: Option<&str>| Access {
+            username: "admin".to_owned(),
+            password: password.map(Secret::from),
+            user_header: None,
+        };
+        assert!(access(Some("fifteen-letters")).has_short_password());
+        assert!(!access(Some("sixteen-letters!")).has_short_password());
+        // Bytes are not characters.
+        assert!(access(Some("ññññññññ")).has_short_password());
+        assert!(!access(None).has_short_password());
     }
 
     #[test]
