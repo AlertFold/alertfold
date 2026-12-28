@@ -280,10 +280,9 @@ fn state(incident: &Incident) -> String {
         (_, Severity::Warning) => "🟠 Warning".to_owned(),
         (_, Severity::Info) => "🔵 Info".to_owned(),
     };
-    match incident.recurrence() {
-        Some(recurrence) => format!("{state} · 🔁 {recurrence}"),
-        None => state,
-    }
+    let again = incident.recurrence().map(|text| format!(" · 🔁 {text}"));
+    let lasts = incident.still_open().map(|text| format!(" · ⏰ {text}"));
+    state + &again.unwrap_or_default() + &lasts.unwrap_or_default()
 }
 
 fn color(incident: &Incident) -> &'static str {
@@ -335,6 +334,7 @@ mod tests {
             }],
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at(0),
             returned_as: None,
             first_seen: at(0),

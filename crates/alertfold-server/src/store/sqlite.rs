@@ -229,7 +229,13 @@ impl Store for Sqlite {
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
                             d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
-                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
+                            (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences,
+                            (SELECT max(i.first_seen,
+                                 ifnull((SELECT max(at) FROM changes WHERE incident_id = i.id AND kind = 'released'), 0),
+                                 ifnull((SELECT min(at) FROM changes WHERE incident_id = i.id AND id > (
+                                     SELECT max(id) FROM changes WHERE incident_id = i.id
+                                       AND (severity = 'critical') * 2 + (severity = 'warning')
+                                           < (i.severity = 'critical') * 2 + (i.severity = 'warning'))), 0))) AS since, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND (d.revision < i.revision
@@ -278,7 +284,7 @@ impl Store for Sqlite {
                      -- What shares a message goes when the last of it can.
                      GROUP BY ifnull(d.shared_id, -d.incident_id)
                      UNION ALL
-                     SELECT max(d.late_at, s.not_before, ifnull((
+                     SELECT max(d.late_at, d.next_attempt_at, ifnull(s.not_before, 0), ifnull((
                          SELECT max(o.next_attempt_at)
                          FROM known_deliveries o JOIN known_incidents k ON k.id = o.incident_id
                          WHERE o.shared_id = d.shared_id
@@ -286,7 +292,7 @@ impl Store for Sqlite {
                                OR o.next_attempt_at > o.late_at AND k.silenced_by IS NULL)
                            AND (o.status IS NOT NULL OR k.silenced_by IS NULL)), 0))
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                         JOIN shared_messages s ON s.id = d.shared_id
+                         LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)",
                 params![destination],
                 |row| row.get(0),
@@ -1310,6 +1316,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
         silences: row.get("silences")?,
+        since: time(row.get("since")?)?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -1323,7 +1330,13 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
         .prepare(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
-                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
+                    (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences,
+                            (SELECT max(i.first_seen,
+                                 ifnull((SELECT max(at) FROM changes WHERE incident_id = i.id AND kind = 'released'), 0),
+                                 ifnull((SELECT min(at) FROM changes WHERE incident_id = i.id AND id > (
+                                     SELECT max(id) FROM changes WHERE incident_id = i.id
+                                       AND (severity = 'critical') * 2 + (severity = 'warning')
+                                           < (i.severity = 'critical') * 2 + (i.severity = 'warning'))), 0))) AS since
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
              ORDER BY i.status = 'open' DESC, i.status = 'notice' DESC,
@@ -1414,6 +1427,7 @@ fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
         links: json(row, "links")?,
         count: row.get("count")?,
         episode: row.get("episode")?,
+        reminder: None,
         recurring_since: match row.get("recurring_since")? {
             Some(since) => time(since)?,
             None => time(row.get("first_seen")?)?,

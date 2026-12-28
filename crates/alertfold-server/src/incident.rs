@@ -62,6 +62,9 @@ pub struct Incident {
     /// Who said that they are on it.
     pub acknowledged_by: Option<String>,
     pub silenced: Option<Silence>,
+    /// When the message is sent again because it lasts, if that is why.
+    #[serde(skip)]
+    pub reminder: Option<Timestamp>,
 }
 
 /// Several incidents of a nature that share a message, the ones that matter most
@@ -301,6 +304,13 @@ impl Incident {
     pub fn recurrence(&self) -> Option<String> {
         let time = self.first_seen.as_second() - self.recurring_since.as_second();
         (self.episode > 1).then(|| format!("{} time in {}", ordinal(self.episode), duration(time)))
+    }
+
+    /// "Still open after 4h 0m", if the message is sent again because of that.
+    pub fn still_open(&self) -> Option<String> {
+        let now = self.reminder.filter(|_| self.status == Status::Open)?;
+        let time = now.as_second() - self.first_seen.as_second();
+        Some(format!("Still open after {}", duration(time)))
     }
 
     /// How long it lasted, once resolved.

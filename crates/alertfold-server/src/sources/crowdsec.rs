@@ -443,6 +443,7 @@ mod tests {
             links: details.links,
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: Timestamp::UNIX_EPOCH,
             returned_as: None,
             first_seen: Timestamp::UNIX_EPOCH,

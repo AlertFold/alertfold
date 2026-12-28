@@ -172,6 +172,11 @@ impl Rules {
         steps.any(|&step| before < step && step <= now)
     }
 
+    /// Whether to tell again what is this severe, if nobody is on it.
+    pub fn reminds(&self, severity: Severity) -> bool {
+        !self.remind_after.is_empty() && self.remind_from.includes(severity)
+    }
+
     /// When to tell again what is open since then, if it has to be.
     pub fn remind_at(&self, since: Timestamp, now: Timestamp) -> Option<Timestamp> {
         let last = i64::from(*self.remind_after.iter().max()?);
@@ -238,8 +243,9 @@ impl GroupingConfig {
                 return Err(format!("each of `grow_at` goes from 2 to {MAX_ALERTS}"));
             }
             let mut minutes = config.remind_after.iter().flatten();
-            if minutes.any(|minutes| !(5..=43_200).contains(minutes)) {
-                return Err("each of `remind_after` goes from 5 to 43200".to_owned());
+            // Sooner than the least, it would come too soon after the first message.
+            if minutes.any(|minutes| !(30..=43_200).contains(minutes)) {
+                return Err("each of `remind_after` goes from 30 to 43200".to_owned());
             }
             // The default ones may be more than what fits, but not what somebody asks for.
             let most = config.max_alerts.or(self.max_alerts).unwrap_or(standard);
@@ -291,9 +297,9 @@ mod tests {
         for (now, then) in [(0, 60), (59, 60), (60, 240), (240, 1_440), (1_440, 2_880)] {
             assert_eq!(next("", now), Some(at(then)), "{now}");
         }
-        assert_eq!(next("remind_after = [30, 10]", 10), Some(at(30)));
+        assert_eq!(next("remind_after = [90, 30]", 30), Some(at(90)));
         assert_eq!(next("remind_after = []", 0), None);
-        for text in ["remind_after = [4]", "remind_after = [43201]"] {
+        for text in ["remind_after = [29]", "remind_after = [43201]"] {
             assert!(config(text).validate().is_err(), "{text}");
         }
     }

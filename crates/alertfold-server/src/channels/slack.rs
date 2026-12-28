@@ -290,6 +290,9 @@ fn message(incident: &Incident) -> Message {
     if let Some(recurrence) = incident.recurrence() {
         message.text(format!("\n🔁 {recurrence}"));
     }
+    if let Some(still_open) = incident.still_open() {
+        message.text(format!("\n⏰ {still_open}"));
+    }
     if !incident.summary.is_empty() {
         message.text(format!("\n{}", cut(&incident.summary, MAX_SUMMARY)));
     }
@@ -340,6 +343,9 @@ fn group_message(group: &Group) -> Message {
         }
         if let Some(recurrence) = incident.recurrence() {
             line.text(format!(" 🔁 {recurrence}"));
+        }
+        if let Some(still_open) = incident.still_open() {
+            line.text(format!(" ⏰ {still_open}"));
         }
         if incident.status == Status::Open {
             if let Some(who) = &incident.acknowledged_by {
@@ -425,6 +431,7 @@ mod tests {
             ],
             count: 1,
             episode: 1,
+            reminder: None,
             recurring_since: at(0),
             returned_as: None,
             first_seen: at(0),
