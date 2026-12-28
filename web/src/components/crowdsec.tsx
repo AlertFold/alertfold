@@ -390,7 +390,7 @@ export function CrowdsecBand({ days }: { days: number }) {
             <span
               key={chart.slots[index].start}
               className="flex h-full flex-1 flex-col-reverse gap-px"
-              title={`${chart.slots[index].title}: ${totalOf(counts)}`}
+              title={`${chart.slots[index].title}: ${formatNumber(locale, totalOf(counts))}`}
             >
               {series.filter(({ key }) => counts[key] > 0).map(({ key, fill }) => (
                 <span key={key} className={fill} style={{ height: `${(counts[key] / most) * 100}%` }} />

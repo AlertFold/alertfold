@@ -334,7 +334,7 @@ map-attack-tooltip = { $count ->
 }
 map-your-servers = Tus servidores
 map-server-silent = no pide la lista de bloqueos
-map-pin-servers = { $places }, { $count ->
+map-pin-servers-count = { $count ->
     [one] { $formatted } servidor
    *[other] { $formatted } servidores
 }

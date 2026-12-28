@@ -79,7 +79,7 @@ export function TimeBars<K extends string>(props: {
                 {some(index).map(({ key, title, fill }) => (
                   <p key={key} className="flex items-center gap-2">
                     <span className={cn('size-2 rounded-xs', fill)} aria-hidden />
-                    {formatNumber(locale, counts[index][key])} {title.toLowerCase()}
+                    {title}: <span className="tabular-nums">{formatNumber(locale, counts[index][key])}</span>
                   </p>
                 ))}
               </TooltipContent>

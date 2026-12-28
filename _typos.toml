@@ -2,6 +2,8 @@
 extend-exclude = [
     "crates/alertfold-server/tests/fixtures/**",
     "web/src/lib/world.json",
+    "locales/es/**",
+    "web/tests/i18n.test.ts",
 ]
 
 [default.extend-words]

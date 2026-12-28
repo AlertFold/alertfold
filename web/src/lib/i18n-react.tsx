@@ -5,7 +5,6 @@ import {
   createLocaleController,
   createTranslator,
   DEFAULT_LOCALE,
-  isLocale,
   loadLocaleWithFallback,
   type Locale,
   LOCALE_STORAGE_KEY,
@@ -101,10 +100,7 @@ export function I18nProvider({
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== LOCALE_STORAGE_KEY && event.key !== null) return
-      const saved = readSavedLocale()
-      const next = isLocale(saved)
-        ? saved
-        : resolveLocale(undefined, navigator.languages ?? [navigator.language])
+      const next = resolveLocale(readSavedLocale(), navigator.languages ?? [navigator.language])
       controller.select(next, false)
     }
     window.addEventListener('storage', onStorage)

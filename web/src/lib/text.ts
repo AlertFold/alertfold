@@ -51,7 +51,7 @@ export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =
 const WORST: Severity[] = ['critical', 'warning', 'info']
 
 /** How it is, and for how long. */
-export function state(incident: Incident, now = Date.now(), t?: Translate) {
+export function state(incident: Incident, now = Date.now(), t?: Translate, locale?: Locale) {
   const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
   if (incident.status === 'notice') return t ? t('state-notice') : 'Notice'
   if (!incident.resolved_at) {
@@ -61,7 +61,7 @@ export function state(incident: Incident, now = Date.now(), t?: Translate) {
   if (incident.status === 'resolved' && incident.returned_as) {
     const worse = WORST.indexOf(incident.returned_as) < WORST.indexOf(incident.severity)
     if (!t) return `${worse ? 'Escalated' : 'Continued'}: it came back as ${incident.returned_as}`
-    const severity = t(`severity-${incident.returned_as}`).toLowerCase()
+    const severity = t(`severity-${incident.returned_as}`).toLocaleLowerCase(locale)
     return t(worse ? 'state-escalated-as' : 'state-continued-as', { severity })
   }
   const end = Date.parse(incident.resolved_at)

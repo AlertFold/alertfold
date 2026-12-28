@@ -74,7 +74,7 @@ export function Strip({ incident, big }: { incident: Incident; big?: boolean }) 
         title={t('time-since', { at: exact(incident.first_seen, locale) })}
         className={cn('tabular-nums', big && 'text-lg font-semibold')}
       >
-        {state(incident, undefined, t)}
+        {state(incident, undefined, t, locale)}
       </time>
       <Actions incident={incident} small={!big} />
     </Paper>
@@ -83,14 +83,14 @@ export function Strip({ incident, big }: { incident: Incident; big?: boolean }) 
 
 /** The same, on top of its own page. */
 export function StripTitle({ incident }: { incident: Incident }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   return (
     <Paper incident={incident} className="px-5 py-6 sm:px-7 sm:pr-12">
       <h2 className="unfolds-big text-[clamp(1.5rem,1.1rem+1.5vw,2.25rem)] wrap-anywhere">
         {incident.title}
       </h2>
       <p className="mt-3 mb-5 flex flex-wrap gap-x-5 gap-y-1 last:mb-0">
-        <span className="font-semibold">{state(incident, undefined, t)}</span>
+        <span className="font-semibold">{state(incident, undefined, t, locale)}</span>
         <About incident={incident} />
       </p>
       <Actions incident={incident} />

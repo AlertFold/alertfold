@@ -148,11 +148,8 @@ function PinName({ pin: { x, y, places } }: { pin: Pin }) {
       className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
       style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
     >
-      {t('map-pin-servers', {
-        places: listed(places.map(({ name }) => name), locale),
-        count,
-        formatted: formatNumber(locale, count),
-      })}
+      <span className="font-medium">{listed(places.map(({ name }) => name), locale)}</span>,{' '}
+      {t('map-pin-servers-count', { count, formatted: formatNumber(locale, count) })}
     </p>
   )
 }

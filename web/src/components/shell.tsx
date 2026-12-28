@@ -11,6 +11,7 @@ import { failing as notWorking } from '@/lib/health'
 import { isLocale, LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
+import { listed } from '@/lib/text'
 import { ago, exact } from '@/lib/time'
 import type { Overview, Severity } from '@/lib/types'
 import { Logo } from './logo'
@@ -113,7 +114,7 @@ export function Shell() {
         <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
           <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
             {t('shell-failing-destinations', {
-              destinations: failing.map((destination) => destination.name).join(', '),
+              destinations: listed(failing.map((destination) => destination.name), locale),
             })}{' '}
             <Link to="/config" className="font-medium underline underline-offset-4">
               {t('shell-see-why')}
@@ -163,6 +164,7 @@ function LanguageMenu({
               <DropdownMenu.RadioItem
                 key={code}
                 value={code}
+                lang={code}
                 className="flex cursor-pointer items-center justify-between gap-3 rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
               >
                 <span>{LOCALE_NAMES[code]}</span>

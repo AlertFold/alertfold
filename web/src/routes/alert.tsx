@@ -9,7 +9,7 @@ import { StripTitle } from '@/components/strip'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ApiError, incidentQuery, overviewQuery } from '@/lib/api'
 import { natureLabel, severityLabel } from '@/lib/filter'
-import { formatNumber, type Translate } from '@/lib/i18n'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf } from '@/lib/modules'
 import { duration, exact, short } from '@/lib/time'
@@ -139,9 +139,9 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
   )
 }
 
-function told(change: Change, t: Translate) {
+function told(change: Change, t: Translate, locale: Locale) {
   const who = change.author ?? t('common-somebody')
-  const severity = severityLabel(change.severity, t).toLowerCase()
+  const severity = severityLabel(change.severity, t).toLocaleLowerCase(locale)
   switch (change.kind) {
     case 'opened':
       return t('change-opened', { severity })
@@ -194,7 +194,7 @@ function Changes({ changes }: { changes: Change[] }) {
                 />
               </span>
               <div className="pb-5">
-                <p className={change.kind === 'repeated' ? 'text-muted-foreground' : 'font-medium'}>{told(change, t)}</p>
+                <p className={change.kind === 'repeated' ? 'text-muted-foreground' : 'font-medium'}>{told(change, t, locale)}</p>
                 {(after > 0 || change.count > 1) && (
                   <p className="narrow text-sm text-muted-foreground">
                     {after > 0 && change.count > 1

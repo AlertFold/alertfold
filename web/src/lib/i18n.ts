@@ -115,16 +115,30 @@ export function saveLocale(locale: Locale): void {
   }
 }
 
+const LIST_FORMATTERS = new Map<string, Intl.ListFormat>()
+const NUMBER_FORMATTERS = new Map<string, Intl.NumberFormat>()
+
 export function listFormat(
   locale: Locale,
   parts: string[],
   type: 'conjunction' | 'disjunction' = 'conjunction',
 ): string {
-  return new Intl.ListFormat(locale, { style: 'long', type }).format(parts)
+  const key = `${locale}:${type}`
+  let formatter = LIST_FORMATTERS.get(key)
+  if (!formatter) {
+    formatter = new Intl.ListFormat(locale, { style: 'long', type })
+    LIST_FORMATTERS.set(key, formatter)
+  }
+  return formatter.format(parts)
 }
 
 export function formatNumber(locale: Locale, value: number): string {
-  return new Intl.NumberFormat(locale).format(value)
+  let formatter = NUMBER_FORMATTERS.get(locale)
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale)
+    NUMBER_FORMATTERS.set(locale, formatter)
+  }
+  return formatter.format(value)
 }
 
 /** Load a locale before startup, falling back to bundled English if loading fails. */

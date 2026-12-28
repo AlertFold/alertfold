@@ -20,6 +20,7 @@ import {
   statusLabel,
   summary,
 } from '@/lib/filter'
+import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { counted, modulesOf } from '@/lib/modules'
 import type { Status } from '@/lib/types'
@@ -180,7 +181,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
 }
 
 function List({ status, filter }: { status: Status; filter: Filter }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const open = status === 'open'
   const [limit, setLimit] = useState(open ? MOST : FEW)
   const { data: overview } = useQuery(overviewQuery)
@@ -200,7 +201,14 @@ function List({ status, filter }: { status: Status; filter: Filter }) {
         <AlertTable incidents={incidents} label={statusLabel(status, t)} filter={filter} />
       )}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
-        {cut && <span>{t('alerts-latest-of', { shown: incidents.length, total })}</span>}
+        {cut && (
+          <span>
+            {t('alerts-latest-of', {
+              shown: formatNumber(locale, incidents.length),
+              total: formatNumber(locale, total),
+            })}
+          </span>
+        )}
         {cut && limit < MOST && (
           <Button variant="outline" size="sm" onClick={() => setLimit(Math.min(MOST, limit * 3))}>
             {t('alerts-show-more')}
