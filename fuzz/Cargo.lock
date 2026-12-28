@@ -22,6 +22,7 @@ dependencies = [
  "form_urlencoded",
  "getrandom 0.4.4",
  "hmac",
+ "hotpath",
  "jiff",
  "lettre",
  "minijinja",
@@ -509,6 +510,21 @@ dependencies = [
  "libc",
  "windows-link 0.2.1",
 ]
+
+[[package]]
+name = "hotpath"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "507173c0702681c9daff7043fc9f3f3530e22868e7718978b2f28af505e52f9c"
+dependencies = [
+ "hotpath-macros",
+]
+
+[[package]]
+name = "hotpath-macros"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d13f20e1d1444098f8ebe8e21344c88cd782e00f0976581b6cc395b0634e859f"
 
 [[package]]
 name = "http"

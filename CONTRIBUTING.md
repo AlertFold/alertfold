@@ -63,6 +63,22 @@ description has four headings, and none can be empty:
 A check that is needed to merge looks at both, and `scripts/pull-request.py` says
 what it wants.
 
+## What it costs
+
+Each pull request is compared with `main`, in a comment: how many instructions and how
+much memory it takes to read, route, store and tell what is in the fixtures of the tests.
+It fails nothing. For one from a fork, a maintainer adds the label `benchmark`, and takes
+it away and adds it again to measure a later push. A change to the fixtures changes the
+numbers too.
+
+To see it here, with times instead of instructions:
+
+```sh
+cargo run --release -p alertfold --example hotpath_benchmark --features hotpath-alloc
+```
+
+What is judged is in `hotpath/policy.toml`.
+
 ## Releases
 
 A tag such as `v0.0.3` publishes that version, and `scripts/release-notes.py` writes its

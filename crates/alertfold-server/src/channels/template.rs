@@ -743,6 +743,7 @@ impl Templates {
     }
 
     /// Never fails, whatever the incident.
+    #[hotpath::measure]
     pub fn standard(&self, incident: &Incident) -> Drawn {
         self.standard
             .as_ref()
@@ -750,6 +751,7 @@ impl Templates {
             .unwrap_or_else(|| self.dialect.bare(incident))
     }
 
+    #[hotpath::measure]
     pub fn standard_group(&self, group: &Group) -> Drawn {
         self.standard_group
             .as_ref()

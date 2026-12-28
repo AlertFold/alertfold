@@ -62,6 +62,7 @@ impl Known {
     }
 
     /// The same event about things that others can be about too.
+    #[hotpath::measure]
     pub fn read(&self, mut event: Event) -> Event {
         if let Event::Firing(details) | Event::Notice(details) = &mut event {
             details.about = self.settle(std::mem::take(&mut details.about));
@@ -89,6 +90,7 @@ impl Known {
 
     /// Why it is about each server, to look again if they change. It has to be asked
     /// before `read`.
+    #[hotpath::measure]
     pub fn hosts_of(&self, event: &Event) -> Hosts {
         match event {
             Event::Firing(details) | Event::Notice(details) => {

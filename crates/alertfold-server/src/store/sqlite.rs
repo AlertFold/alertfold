@@ -67,14 +67,23 @@ impl Sqlite {
         tokio::task::spawn_blocking(move || {
             // A panic rolls its transaction back, so the connection is still good.
             let mut connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
-            let transaction = connection.transaction()?;
-            let value = work(&transaction)?;
-            transaction.commit()?;
-            Ok(value)
+            transact(&mut connection, work)
         })
         .await
         .map_err(|_| StoreError::Task)?
     }
+}
+
+/// Everything that the store does goes through here, so it is measured as a whole.
+#[hotpath::measure]
+fn transact<T>(
+    connection: &mut Connection,
+    work: impl FnOnce(&Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    let transaction = connection.transaction()?;
+    let value = work(&transaction)?;
+    transaction.commit()?;
+    Ok(value)
 }
 
 #[async_trait]
@@ -477,11 +486,18 @@ impl Store for Sqlite {
                 && members.all(|member| {
                     member.incident.status == Status::Resolved && member.tell_at.is_none()
                 });
+            let critical = group.members.iter().any(|member| {
+                let incident = &member.incident;
+                incident.severity == Severity::Critical && incident.silenced.is_none()
+            });
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, again = again - ?3,
                         key = iif(NOT sent AND ?6, '', key), sent = 1,
                         -- There is no message to change too often.
-                        not_before = iif(NOT sent AND ?6, 0, ?4), tried_early = 0, grown = ?5
+                        not_before = iif(NOT sent AND ?6, 0, ?4), tried_early = 0, grown = ?5,
+                        put_off_until = NULL,
+                        critical_from = iif(?7 IS NOT NULL AND (?8 OR critical_from > 0),
+                                            ?7, critical_from)
                  WHERE id = ?1",
                 params![
                     group.id,
@@ -490,6 +506,8 @@ impl Store for Sqlite {
                     not_before.as_millisecond(),
                     group.grown,
                     left_out,
+                    group.sounded.map(|at| at.as_millisecond() + BETWEEN_CRITICAL.as_millis() as i64),
+                    critical,
                 ],
             )?;
             Ok(())
@@ -973,6 +991,7 @@ struct Place<'a> {
 
 impl Place<'_> {
     /// Opens the incident, or updates the one there is.
+    #[hotpath::measure]
     fn report(
         &self,
         t: &Transaction<'_>,
@@ -1311,6 +1330,7 @@ fn record(
 
 /// Finds a message to share for what a destination has not been told about. The
 /// rest is left alone.
+#[hotpath::measure]
 fn share(
     t: &Transaction<'_>,
     destination: &str,
@@ -1853,23 +1873,30 @@ impl Previous {
     }
 }
 
+/// How long a critical alert waits after the last message of its group, if they told of
+/// another, so that many of them are not a message each.
+const BETWEEN_CRITICAL: SignedDuration = SignedDuration::from_secs(60);
+
 /// A message does not wait when one that it tells is urgent: neither for others to join
 /// it, nor after a failure if that is news.
 fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
     let mut waiting = t.prepare(
-        "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds, i.severity,
+        "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds,
+                s.sent AND s.not_before > ?2 AS paced, i.severity,
                 d.severity AS told, iif(d.knows, d.heard, NULL) AS heard,
                 d.attempts > 0 AS failed, d.failed_as
          FROM shared_messages s JOIN deliveries d ON d.shared_id = s.id
              JOIN known_incidents i ON i.id = d.incident_id
          WHERE s.destination = ?1 AND i.silenced_by IS NULL AND i.status <> 'resolved'
-           AND (NOT s.sent AND s.not_before > ?2
+           AND (s.not_before > ?2
                OR NOT s.tried_early AND s.id IN (
                    SELECT shared_id FROM deliveries
                    WHERE destination = ?1 AND attempts > 0 AND next_attempt_at > ?2))",
     )?;
     let mut waiting = waiting.query(params![destination, now])?;
     let (mut held, mut news) = (BTreeSet::new(), BTreeSet::new());
+    // Messages that have a critical one to tell.
+    let mut urgent = BTreeSet::new();
     while let Some(row) = waiting.next()? {
         let Some(rules) = grouping.get(&required(row, "nature", parse)?) else {
             continue;
@@ -1894,7 +1921,26 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
             || optional(row, "heard", parse)?.is_some_and(known);
         if !failed && !told {
             news.insert(id);
+            if row.get("paced")? && severity == Severity::Critical {
+                urgent.insert(id);
+            }
         }
+    }
+    // It may have ended, or got better, while it waited for its minute.
+    let ids: Vec<i64> = urgent.iter().copied().collect();
+    t.execute(
+        "UPDATE shared_messages SET not_before = put_off_until, put_off_until = NULL
+         WHERE destination = ?1 AND put_off_until IS NOT NULL AND not_before > ?2
+           AND id NOT IN (SELECT value FROM json_each(?3))",
+        params![destination, now, to_json(&ids)?],
+    )?;
+    for id in urgent {
+        t.execute(
+            "UPDATE shared_messages SET not_before = max(critical_from, ?2),
+                    put_off_until = ifnull(put_off_until, not_before)
+             WHERE id = ?1 AND not_before > max(critical_from, ?2)",
+            params![id, now],
+        )?;
     }
     for id in held {
         t.execute(
@@ -1992,6 +2038,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
                 nature: required(row, "nature", parse)?,
                 refs: json(row, "refs")?,
                 again: row.get("again")?,
+                sounded: None,
                 grown: row.get("grown")?,
                 members,
             })
@@ -2002,6 +2049,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
 /// Writes down what a destination knows now. The delivery may be gone, if its incident
 /// was silenced and ended while the message was on its way: it is needed again, to
 /// tell the end.
+#[hotpath::measure]
 fn told(
     t: &Transaction<'_>,
     destination: &str,
@@ -2199,6 +2247,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(updates, 1);
+    }
+
+    #[tokio::test]
+    async fn several_critical_ones_update_a_message_that_was_sent_once() {
+        let store = Sqlite::in_memory().unwrap();
+        send(&store, Event::Firing(details("a", Severity::Warning)), 0).await;
+        share(&store, "", 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(300));
+        told.await.unwrap();
+        let count = "CREATE TEMP TABLE updates (id INTEGER);
+            CREATE TEMP TRIGGER counts AFTER UPDATE OF not_before ON shared_messages
+            BEGIN INSERT INTO updates VALUES (new.id); END;";
+        store.run(|t| Ok(t.execute_batch(count)?)).await.unwrap();
+        for key in ["b", "c", "d"] {
+            send(&store, Event::Firing(details(key, Severity::Critical)), 5).await;
+        }
+        share(&store, "", 5).await;
+        let updates: i64 = store
+            .run(|t| Ok(t.query_row("SELECT count(*) FROM updates", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        // Once for each that joins, and once for all.
+        assert_eq!(updates, 4);
     }
 
     #[tokio::test]

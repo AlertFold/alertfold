@@ -17,6 +17,7 @@ base64 = "0.23"
 form_urlencoded = "1"
 getrandom = "0.4"
 hmac = "0.13"
+hotpath = "0.34"
 jiff = { version = "1", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["aws-lc-rs", "builder", "hostname", "rustls-platform-verifier", "serde", "smtp-transport", "tokio1-rustls"] }
 # The tokens of a template are of `unstable_machinery`, which can change in any version.
