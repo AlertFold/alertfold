@@ -1423,6 +1423,199 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_that_is_silenced_and_gets_worse_makes_a_sound_even_if_it_was_as_bad_before() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            assert_eq!(sounds(&story.at(30, a(Severity::Info)).await), 0);
+            story.wait_until(35 * 60);
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            assert_eq!(sounds(&story.work().await), 0);
+            let log = story.at(40, a(Severity::Critical)).await;
+            assert_eq!(sounds(&log), 1, "{can_edit} {log:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_is_silenced_before_it_is_told_forgets_the_other_times() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.arrive(30, a(Severity::Info)).await;
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            for (minute, severity) in [(31, Severity::Warning), (32, Severity::Critical)] {
+                let log = story.at(minute, a(severity)).await;
+                assert_eq!(sounds(&log), 1, "{can_edit} {severity} {log:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_came_and_went_in_a_silence_makes_them_forget_the_other_times() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.arrive(30, a(Severity::Warning)).await;
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            assert_eq!(sounds(&story.ends(31).await), 0);
+            let log = story.at(35, a(Severity::Critical)).await;
+            assert_eq!(sounds(&log), 1, "{can_edit} {log:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_heard_since_the_silence_counts_even_if_others_came_and_went_in_it() {
+        let story = Story::new(true, "");
+        for minute in [0, 10, 20] {
+            story.at(minute, a(Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.at(30, a(Severity::Info)).await;
+        story.act(crate::store::Action::Silence(Some(3_600))).await;
+        story.ends(31).await;
+        // It is worse than what is silenced, so they hear it.
+        assert_eq!(sounds(&story.at(35, a(Severity::Warning)).await), 1);
+        story.ends(36).await;
+        // The same silence covers these. Nobody asked for another one.
+        for minute in [40, 45] {
+            assert_eq!(sounds(&story.at(minute, a(Severity::Info)).await), 0);
+            story.ends(minute + 1).await;
+        }
+        let mut heard = Vec::new();
+        for (minute, severity) in [
+            (50, Severity::Info),
+            (51, Severity::Warning),
+            (52, Severity::Critical),
+        ] {
+            heard.push(sounds(&story.at(minute, a(severity)).await));
+        }
+        assert_eq!(heard, [0, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn one_that_is_silenced_before_they_know_that_it_is_better_can_get_worse() {
+        use crate::store::{Action, Next};
+        for more in ["", "enabled = false"] {
+            for can_edit in [true, false] {
+                let story = Story::new(can_edit, more);
+                story.at(0, a(Severity::Critical)).await;
+                story.arrive(1, a(Severity::Info)).await;
+                story.act(Action::Silence(Some(3_600))).await;
+                let log = story.at(2, a(Severity::Critical)).await;
+                assert_eq!(sounds(&log), 1, "{more} {can_edit} {log:?}");
+            }
+        }
+        // Or while the message is on its way.
+        let story = Story::new(true, "");
+        story.arrive(0, a(Severity::Critical)).await;
+        let worker = &story.worker;
+        let store = &worker.store;
+        let next = store.next_pending("ops", Arc::clone(&worker.grouping), story.now());
+        let Some(Next::Group(group)) = next.await.unwrap() else {
+            panic!("it has nothing to tell");
+        };
+        story.arrive(1, a(Severity::Info)).await;
+        story.act(Action::Silence(Some(3_600))).await;
+        let settled = settle(group.clone(), &worker.rules(&group), true);
+        let delivered = store.group_delivered("ops", settled, vec!["m1".into()], story.now());
+        delivered.await.unwrap();
+        assert_eq!(sounds(&story.at(2, a(Severity::Critical)).await), 1);
+    }
+
+    #[tokio::test]
+    async fn one_that_is_silenced_makes_a_sound_each_time_that_it_gets_worse() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.at(30, a(Severity::Info)).await;
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            story.work().await;
+            for (minute, severity) in [(40, Severity::Warning), (41, Severity::Critical)] {
+                let log = story.at(minute, a(severity)).await;
+                assert_eq!(sounds(&log), 1, "{can_edit} {severity} {log:?}");
+            }
+            // And now they heard it all.
+            story.at(42, a(Severity::Warning)).await;
+            assert_eq!(sounds(&story.at(43, a(Severity::Critical)).await), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silence_while_the_message_is_on_its_way_is_not_forgotten() {
+        use crate::store::{Action, Next};
+        for what in ["", "gets worse", "silence ends"] {
+            let story = Story::new(true, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            story.at(30, a(Severity::Info)).await;
+            story.act(Action::Acknowledge).await;
+            let worker = &story.worker;
+            let store = &worker.store;
+            let next = store.next_pending("ops", Arc::clone(&worker.grouping), story.now());
+            let Some(Next::Group(group)) = next.await.unwrap() else {
+                panic!("it has nothing to tell");
+            };
+            story.act(Action::Silence(Some(3_600))).await;
+            match what {
+                "gets worse" => story.arrive(30, a(Severity::Critical)).await,
+                "silence ends" => story.act(Action::Unsilence).await,
+                _ => {}
+            }
+            let settled = settle(group.clone(), &worker.rules(&group), true);
+            let refs = group.refs.clone();
+            let delivered = store.group_delivered("ops", settled, refs, story.now());
+            delivered.await.unwrap();
+            if what.is_empty() {
+                let log = story.at(31, a(Severity::Warning)).await;
+                assert_eq!(sounds(&log), 1, "{log:?}");
+            }
+            let log = story.at(32, a(Severity::Critical)).await;
+            assert_eq!(sounds(&log), 1, "{what} {log:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nor_if_it_ended_in_the_silence_before_the_message_arrived() {
+        use crate::store::{Action, Next};
+        let story = Story::new(true, "");
+        for minute in [0, 10, 20] {
+            story.at(minute, a(Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        story.arrive(30, a(Severity::Info)).await;
+        let worker = &story.worker;
+        let store = &worker.store;
+        let next = store.next_pending("ops", Arc::clone(&worker.grouping), story.now());
+        let Some(Next::Group(group)) = next.await.unwrap() else {
+            panic!("it has nothing to tell");
+        };
+        // It was not told yet, so its delivery is deleted.
+        story.act(Action::Silence(Some(3_600))).await;
+        story.arrive(31, vec![Event::resolved("a")]).await;
+        let settled = settle(group.clone(), &worker.rules(&group), true);
+        let refs = group.refs.clone();
+        let delivered = store.group_delivered("ops", settled, refs, story.now());
+        delivered.await.unwrap();
+        story.work().await;
+        let log = story.at(35, a(Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1, "{log:?}");
+    }
+
+    #[tokio::test]
     async fn among_others_that_are_open_only_the_third_time_makes_a_sound() {
         let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
         let both = vec![other("b", Severity::Warning), other("a", Severity::Warning)];
@@ -1517,6 +1710,8 @@ mod tests {
                 (state >> 33) % most
             };
             let (mut minute, mut heard, mut last) = (0, 0, 0);
+            // The worst that they heard of these times in a row, or since a silence.
+            let (mut run, mut worst) = (None, None);
             for step in 0..120 {
                 minute += [1, 2, 4, 9, 31][random(5) as usize];
                 let what = format!("seed {seed}, step {step}, minute {minute}");
@@ -1533,25 +1728,30 @@ mod tests {
                     ))]
                 };
                 let is_open = open.iter().any(|incident| incident.title == key);
-                match random(10) {
-                    0..=4 if is_open => story.arrive(minute, vec![Event::resolved(key)]).await,
-                    0..=4 => {
+                match random(12) {
+                    0..=2 if is_open => story.arrive(minute, vec![Event::resolved(key)]).await,
+                    0..=2 => {
                         let severity = Severity::ALL[random(3) as usize];
                         story.arrive(minute, firing(severity)).await;
                     }
-                    5 if is_open => {
-                        story.arrive(minute, firing(Severity::Critical)).await;
+                    3..=6 if is_open => {
+                        let severity = Severity::ALL[random(3) as usize];
+                        story.arrive(minute, firing(severity)).await;
                     }
-                    6 if is_open => story.act(Action::Silence(Some(1_200))).await,
-                    7 if is_open => story.act(Action::Acknowledge).await,
-                    8 => {
+                    7..=8 if is_open => {
+                        story.act(Action::Silence(Some(1_200))).await;
+                        run = Some(open[0].recurring_since);
+                        worst = Some(open[0].severity);
+                    }
+                    9 if is_open => story.act(Action::Acknowledge).await,
+                    10 => {
                         let broken = ChannelError::Failed("broken".into());
                         // No more than one, or trying again would not be enough.
                         *story.fake.errors.lock().unwrap() = vec![broken];
                     }
                     _ => {}
                 }
-                if random(5) == 0 {
+                if random(2) == 0 {
                     // The worker is late.
                     continue;
                 }
@@ -1583,10 +1783,17 @@ mod tests {
                 if incident.id != last {
                     (last, heard) = (incident.id, 0);
                 }
-                heard += log
-                    .iter()
-                    .filter(|line| line.starts_with("send open"))
-                    .count();
+                if run != Some(incident.recurring_since) {
+                    (run, worst) = (Some(incident.recurring_since), None);
+                }
+                let told = |line: &&String| line.starts_with("send") && line.contains(" open");
+                let sound = log.iter().any(|line| told(&line));
+                let worse = Some(incident.severity) > worst && incident.silenced.is_none();
+                assert!(sound || !worse, "it is worse: {what} {log:?}");
+                if sound {
+                    worst = worst.max(Some(incident.severity));
+                }
+                heard += log.iter().filter(told).count();
                 let lasts = story.now().duration_since(incident.first_seen) > CALM;
                 let wanted = incident.acknowledged_by.is_none() && incident.silenced.is_none();
                 assert!(
