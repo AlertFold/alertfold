@@ -81,6 +81,7 @@ macro_rules! store_suite {
             a_website_named_like_a_server_gets_its_server_on_rename,
             one_that_changes_of_server_while_it_waits_changes_of_message,
             what_a_sent_message_did_not_tell_changes_of_message,
+            a_name_takes_what_was_not_told_out_of_a_sent_message,
             a_name_and_another_server_at_once_do_not_mix,
             one_that_changes_of_server_while_it_is_sent_stays_in_its_message,
             what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was,
@@ -1991,6 +1992,42 @@ pub async fn a_website_does_not_join_a_server_when_the_rules_change<S: Store>(
     let expected = vec![vec!["a is down"], vec!["b is down"]];
     assert!(messages_at(&store, rules, 1).await.is_empty());
     assert_eq!(messages_at(&store, rules, 60).await, expected);
+}
+
+pub async fn a_name_takes_what_was_not_told_out_of_a_sent_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]";
+    let names = known(&[
+        ("db-1", "10.20.0.31", &[]),
+        ("app-1", "10.20.0.21", &["shop.example.com"]),
+    ]);
+    // The name that they share may be another one too.
+    for alias in ["db-1", "10.20.0.31"] {
+        let store = new().await;
+        tell(&store, "a", 0, &[(Machine, alias)]).await;
+        assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+        let shop = [(Machine, alias), (Site, "shop.example.com")];
+        tell(&store, "b", 1, &shop).await;
+        tell(&store, "c", 1, &[(Machine, alias)]).await;
+        share(&store, rules, 1).await;
+        store.rename(names.clone()).await.unwrap();
+        let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+        assert_eq!(messages_at(&store, rules, 2).await, expected, "{alias}");
+    }
+
+    // With nobody else in it, one that comes back is still in its message.
+    let store = new().await;
+    tell(&store, "a", 0, &[(Machine, "10.20.0.31")]).await;
+    assert_eq!(messages_at(&store, rules, 0).await, [["a is down"]]);
+    send(&store, Event::resolved("a"), 1).await;
+    tell(&store, "a", 2, &[(Machine, "10.20.0.31")]).await;
+    share(&store, rules, 2).await;
+    store.rename(names).await.unwrap();
+    share(&store, rules, 3).await;
+    let group = next_group(&store, 3).await.unwrap();
+    assert!(!group.refs.is_empty(), "{group:?}");
 }
 
 pub async fn a_name_and_another_server_at_once_do_not_mix<S: Store>(new: impl AsyncFn() -> S) {

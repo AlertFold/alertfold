@@ -1415,17 +1415,19 @@ fn rekey(
         };
         let members = t
             .prepare(
-                "SELECT i.*, d.moved AND d.status IS NULL AS moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                "SELECT i.*, d.status IS NOT NULL AS told, d.moved AND d.status IS NULL AS moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.shared_id = ?1",
             )?
             .query_map(params![id], |row| {
-                Ok((incident(row)?, row.get::<_, bool>("moved")?))
+                let (told, moved) = (row.get::<_, bool>("told")?, row.get::<_, bool>("moved")?);
+                Ok((incident(row)?, told, moved))
             })?
             .map(|member| {
-                let (member, moved) = member?;
+                let (member, told, moved) = member?;
                 Ok(Member {
                     incident: member.id,
                     key: key_of(t, rules, &member)?,
+                    told,
                     moved,
                 })
             })
@@ -1441,8 +1443,13 @@ fn rekey(
         if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
             continue;
         }
-        // The ones that at most got a name say which one the message has now.
-        let others = || members.iter().filter(|member| !member.moved);
+        // The ones that at most got a name say which one the message has now. If it was
+        // sent, the ones that it told.
+        let any_told = sent && members.iter().any(|member| member.told);
+        let others = || {
+            let others = members.iter();
+            others.filter(move |one| !one.moved && (one.told || !any_told))
+        };
         let like = |member: &&Member| rules.alike(&key, &member.key);
         let name = others().find(like).or_else(|| others().next());
         let name = name.filter(|_| named).map_or(&key, |member| &member.key);
@@ -1455,7 +1462,7 @@ fn rekey(
                     params![id, name],
                 )?;
             }
-            name
+            if same { name } else { &key }
         } else {
             let Some(first) = members.first() else {
                 continue;
@@ -1482,7 +1489,7 @@ fn rekey(
             if goes { next } else { &key }
         };
         for member in &members {
-            if sent && !member.moved {
+            if sent && member.told {
                 continue;
             }
             // Of what it is about now nothing was heard, unless it only got a name.
@@ -1505,6 +1512,7 @@ struct Member {
     incident: i64,
     /// Of the message that it should be in.
     key: String,
+    told: bool,
     moved: bool,
 }
 
