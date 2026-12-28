@@ -18,7 +18,7 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, migrations::migrate,
 };
 use crate::{
-    grouping::{Grouping, Rules},
+    grouping::{By, Grouping, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
     subjects::Known,
 };
@@ -129,6 +129,11 @@ impl Store for Sqlite {
                 }
                 t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
                 is_about(t, id, &new)?;
+                t.execute(
+                    "UPDATE shared_messages SET renamed = 1
+                     WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
+                    params![id],
+                )?;
             }
             Ok(())
         })
@@ -536,8 +541,10 @@ impl Store for Sqlite {
                          JOIN incidents mine ON mine.id = m.incident_id
                          JOIN incidents other ON other.id = o.incident_id
                      WHERE m.incident_id = ?1 AND m.kind = 'server'
-                       AND (mine.status = 'open' OR other.first_seen <= mine.last_seen + ?2)
-                       AND (other.status = 'open' OR other.last_seen >= mine.first_seen - ?2)
+                       AND (mine.status = 'open'
+                            OR other.first_seen <= coalesce(mine.resolved_at, mine.last_seen) + ?2)
+                       AND (other.status = 'open'
+                            OR coalesce(other.resolved_at, other.last_seen) >= mine.first_seen - ?2)
                        AND NOT EXISTS (
                            SELECT 1 FROM subjects WHERE kind = 'address'
                                AND incident_id IN (m.incident_id, o.incident_id))
@@ -1119,6 +1126,7 @@ fn share(
     if grouping.is_empty() {
         return Ok(());
     }
+    rekey(t, destination, grouping)?;
     let new = t
         .prepare(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -1136,6 +1144,15 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
+        let key = match rules.key(&incident) {
+            Some(key) => key,
+            // Only with itself, for when it comes back. The others are a list.
+            None => t.query_row(
+                "SELECT json_object('source', source, 'key', key) FROM incidents WHERE id = ?1",
+                params![incident.id],
+                |row| row.get(0),
+            )?,
+        };
         let before = previous(t, destination, &incident)?;
         if let Some(before) = &before {
             t.execute(
@@ -1144,7 +1161,7 @@ fn share(
             )?;
         }
         if let Some(before) = &before
-            && before.quiet(t, &incident, rules)?
+            && before.quiet(t, &incident, rules, &key)?
         {
             // However old it is: it is about the same.
             t.execute(
@@ -1161,15 +1178,6 @@ fn share(
             before.replace(t, destination, incident.id)?;
             continue;
         }
-        let key = match rules.key(&incident) {
-            Some(key) => key,
-            // Only with itself, for when it comes back. The others are a list.
-            None => t.query_row(
-                "SELECT json_object('source', source, 'key', key) FROM incidents WHERE id = ?1",
-                params![incident.id],
-                |row| row.get(0),
-            )?,
-        };
         // One that has not been sent, as when the network is down, takes
         // whatever comes.
         let there_is: Option<i64> = t
@@ -1276,12 +1284,51 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Updates the grouping key of messages whose members had their subjects renamed.
+fn rekey(t: &Transaction<'_>, destination: &str, grouping: &Grouping) -> Result<()> {
+    let stale = t
+        .prepare("SELECT id, nature FROM shared_messages WHERE destination = ?1 AND renamed = 1")?
+        .query_map(params![destination], |row| {
+            Ok((row.get::<_, i64>(0)?, required(row, "nature", parse)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for (id, nature) in stale {
+        let Some(rules) = grouping.get(&nature) else {
+            continue;
+        };
+        if rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
+            let members = t
+                .prepare(
+                    "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                     WHERE d.shared_id = ?1",
+                )?
+                .query_map(params![id], incident)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut keys = members.iter().map(|member| rules.key(member));
+            if let Some(Some(key)) = keys.next()
+                && keys.all(|other| other.as_deref() == Some(key.as_str()))
+            {
+                t.execute(
+                    "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
+                    params![id, key],
+                )?;
+            }
+        }
+        t.execute(
+            "UPDATE shared_messages SET renamed = 0 WHERE id = ?1",
+            params![id],
+        )?;
+    }
+    Ok(())
+}
+
 /// The last time that a destination was to be told of a problem that came back.
 struct Previous {
     incident: i64,
     shared: Option<i64>,
     /// Of its message, if there is one and it was sent.
     nature: Option<Nature>,
+    key: Option<String>,
     heard: Option<Severity>,
     knows: bool,
     severity: Severity,
@@ -1298,7 +1345,8 @@ fn previous(
         return Ok(None);
     }
     Ok(t.query_row(
-        "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed, s.nature
+        "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed,
+                s.nature, s.key AS group_key
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
              LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
@@ -1314,6 +1362,7 @@ fn previous(
                 failed: row.get("failed")?,
                 heard: optional(row, "heard", parse)?,
                 nature: optional(row, "nature", parse)?,
+                key: row.get("group_key")?,
             })
         },
     )
@@ -1323,10 +1372,17 @@ fn previous(
 impl Previous {
     /// Whether now it does not have to make a sound: the destination knows that it
     /// keeps coming back, and heard of worse.
-    fn quiet(&self, t: &Transaction<'_>, incident: &Incident, rules: &Rules) -> Result<bool> {
+    fn quiet(
+        &self,
+        t: &Transaction<'_>,
+        incident: &Incident,
+        rules: &Rules,
+        key: &str,
+    ) -> Result<bool> {
         if !(self.knows
             && rules.unstable(incident.episode)
             && self.nature == Some(incident.nature)
+            && self.key.as_deref() == Some(key)
             && self.heard >= Some(incident.severity))
         {
             return Ok(false);

@@ -75,6 +75,10 @@ macro_rules! store_suite {
             only_what_waits_after_a_failure_uses_the_early_attempt,
             another_try_by_hand_gives_another_early_attempt,
             a_button_of_a_group_is_for_the_ones_it_shows,
+            a_recurring_alert_does_not_join_another_servers_message,
+            renaming_a_server_keeps_its_group_retry_backoff,
+            a_quietly_closed_alert_stays_related_to_overlapping_ones,
+            a_website_named_like_a_server_gets_its_server_on_rename,
         }
     };
     ($new:path => $($name:ident,)*) => {$(
@@ -1570,4 +1574,131 @@ pub async fn a_button_of_a_group_is_for_the_ones_it_shows<S: Store>(new: impl As
         let kept = changes.iter().any(|c| c.kind == ChangeKind::Acknowledged);
         assert_eq!(kept, expected, "{incident:?}");
     }
+}
+
+pub async fn a_recurring_alert_does_not_join_another_servers_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    let rules = "by = [\"server\"]";
+    let mut second = 0;
+    for _ in 0..3 {
+        tell(&store, "a", second, &[(Server, "db-1")]).await;
+        share(&store, rules, second).await;
+        if let Some(group) = next_group(&store, second).await {
+            let told = store.group_delivered("ops", group, vec!["m1".into()], at(second));
+            told.await.unwrap();
+        }
+        second += 1;
+        send(&store, Event::resolved("a"), second).await;
+        second += 1;
+    }
+    // Keep another alert open in db-1's message.
+    tell(&store, "b", second, &[(Server, "db-1")]).await;
+    share(&store, rules, second).await;
+    let db_group = next_group(&store, second).await.unwrap();
+    assert!(
+        db_group
+            .members
+            .iter()
+            .any(|m| m.incident.title == "b is down")
+    );
+    let db_id = db_group.id;
+    let told = store.group_delivered("ops", db_group, vec!["m1".into()], at(second));
+    told.await.unwrap();
+
+    // Reopen A on app-1: it must get its own message instead of joining db-1's.
+    second += 1;
+    tell(&store, "a", second, &[(Server, "app-1")]).await;
+    share(&store, rules, second).await;
+    let app_group = next_group(&store, second).await.unwrap();
+    assert_ne!(app_group.id, db_id);
+    assert_eq!(
+        app_group
+            .members
+            .iter()
+            .map(|m| m.incident.title.as_str())
+            .collect::<Vec<_>>(),
+        ["a is down"]
+    );
+}
+
+pub async fn renaming_a_server_keeps_its_group_retry_backoff<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::Server as Machine;
+    let store = new().await;
+    let rules = "by = [\"server\"]";
+    tell(&store, "a", 0, &[(Machine, "10.20.0.11")]).await;
+    share(&store, rules, 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let ids = group.members.iter().map(|m| m.incident.id).collect();
+    store
+        .failed("ops", ids, "down".into(), at(900))
+        .await
+        .unwrap();
+
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: Vec::new(),
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known).await.unwrap();
+
+    tell(&store, "b", 5, &[(Machine, "edge-1")]).await;
+    share(&store, rules, 5).await;
+    assert!(next_group(&store, 5).await.is_none());
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    let group = next_group(&store, 900).await.unwrap();
+    let titles: Vec<_> = group
+        .members
+        .iter()
+        .map(|m| m.incident.title.as_str())
+        .collect();
+    assert_eq!(titles, ["a is down", "b is down"]);
+}
+
+pub async fn a_quietly_closed_alert_stays_related_to_overlapping_ones<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let store = new().await;
+    tell(&store, "disk", 0, &[(Server, "db-1")]).await;
+    tell(&store, "backup", 58 * 60, &[(Server, "db-1")]).await;
+    assert_eq!(
+        store.close_quiet("test", at(0), at(60 * 60)).await.unwrap(),
+        1
+    );
+    assert_eq!(related(&store, "disk").await.1, ["backup is down"]);
+    assert_eq!(related(&store, "backup").await.1, ["disk is down"]);
+}
+
+pub async fn a_website_named_like_a_server_gets_its_server_on_rename<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    tell(&store, "site", 0, &[(Site, "edge.example.com")]).await;
+    let server = Server {
+        name: "edge.example.com".into(),
+        aliases: Vec::new(),
+        sites: Vec::new(),
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known.clone()).await.unwrap();
+    let event = known.read(Event::Firing(
+        details("new-site", Severity::Warning).about(Site, "edge.example.com"),
+    ));
+    send(&store, event, 1).await;
+
+    let all = all(&store).await;
+    let existing = all.iter().find(|i| i.title == "site is down").unwrap();
+    let fresh = all.iter().find(|i| i.title == "new-site is down").unwrap();
+    assert_eq!(existing.about, fresh.about);
+    assert!(
+        existing
+            .about
+            .iter()
+            .any(|s| s.kind == Machine && s.value == "edge.example.com")
+    );
 }

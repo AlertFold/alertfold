@@ -65,11 +65,16 @@ impl Known {
         event
     }
 
-    /// Each host that goes by the name of a server that is another.
+    /// Each host that may change what an alert is about: every alias and site, plus
+    /// any server name with a dot (which can also be a website).
     pub fn others(&self) -> Vec<&str> {
-        let all = self.names.iter().chain(&self.sites);
-        let others = all.filter(|(host, name)| host != name);
-        others.map(|(host, _)| &**host).collect()
+        let names = self
+            .names
+            .iter()
+            .filter(|(host, name)| host != name || host.contains('.'))
+            .map(|(host, _)| &**host);
+        let sites = self.sites.keys().map(String::as_str);
+        names.chain(sites).collect()
     }
 
     /// Each one once. What says nothing, such as "localhost", is left out.
