@@ -6,6 +6,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
 use super::{SourceError, about_url};
+use crate::subjects;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -89,7 +90,9 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
     // may be a website if a probe did it.
     if let Some(server) = ["server", "nodename", "hostname", "host", "node", "instance"]
         .into_iter()
-        .find_map(label)
+        .filter_map(label)
+        // Many machines call themselves "localhost", but another label may tell which.
+        .find(|name| subjects::is_server(name))
     {
         details = if server.contains("://") || is_page(server) {
             about_url(details, server)
@@ -193,6 +196,22 @@ mod tests {
             let details = one(serde_json::json!({ "instance": instance }), None);
             let kinds: Vec<_> = details.about.iter().map(|about| about.kind).collect();
             assert_eq!(kinds, expected, "{instance}");
+        }
+    }
+
+    #[test]
+    fn a_label_that_every_machine_has_does_not_hide_the_server() {
+        for (host, expected) in [
+            ("localhost", "db-1:9100"),
+            ("localhost.localdomain", "db-1:9100"),
+            ("127.0.0.1", "db-1:9100"),
+            ("http://localhost:9090", "db-1:9100"),
+            ("app-1", "app-1"),
+        ] {
+            let labels = serde_json::json!({ "host": host, "instance": "db-1:9100" });
+            let about = one(labels, None).about;
+            let values: Vec<_> = about.iter().map(|about| &*about.value).collect();
+            assert_eq!(values, [expected], "{host}");
         }
     }
 

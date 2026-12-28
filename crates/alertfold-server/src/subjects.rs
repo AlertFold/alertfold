@@ -213,6 +213,11 @@ pub fn scheme(text: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// What a machine calls itself if nobody gave it a name, or only inside of it.
+fn is_itself(host: &str) -> bool {
+    matches!(host, "localhost" | "localhost.localdomain") || host.ends_with(".localhost")
+}
+
 /// "edge-1" of "Edge-1:9100". None for what every machine calls itself.
 fn host(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
@@ -245,7 +250,7 @@ fn host(text: &str) -> Option<String> {
         return (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string());
     }
     let host = host.trim_end_matches('.');
-    (!host.is_empty() && host != "localhost").then(|| host.to_owned())
+    (!host.is_empty() && !is_itself(host)).then(|| host.to_owned())
 }
 
 /// The domain of a URL, which may come without its scheme.
@@ -470,6 +475,8 @@ mod tests {
     fn what_says_nothing_is_left_out() {
         for (kind, value) in [
             (Machine, "localhost:9090"),
+            (Machine, "localhost.localdomain"),
+            (Site, "http://shop.localhost:8080"),
             (Machine, "127.0.0.1:9100"),
             (Machine, "0.0.0.0"),
             (Site, "https://"),
