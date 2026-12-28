@@ -72,6 +72,8 @@ macro_rules! store_suite {
             an_urgent_one_gets_one_early_attempt_for_its_group,
             one_that_becomes_urgent_gives_an_early_attempt_to_its_group,
             what_becomes_urgent_on_its_way_gives_an_early_attempt,
+            what_gets_worse_is_news_even_if_it_was_already_urgent,
+            what_failed_before_a_silence_does_not_hide_that_it_got_worse,
             what_is_no_news_gives_no_early_attempt,
             what_happens_to_an_urgent_one_gives_no_other_early_attempt,
             one_that_comes_back_was_still_not_delivered,
@@ -1593,6 +1595,48 @@ pub async fn what_becomes_urgent_on_its_way_gives_an_early_attempt<S: Store>(
     failed.await.unwrap();
     share(&store, "", 2).await;
     assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(2)));
+}
+
+pub async fn what_gets_worse_is_news_even_if_it_was_already_urgent<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let config = "tell_from = \"warning\"";
+    let firing = |severity| Event::Firing(details("a", severity));
+    let store = new().await;
+    send(&store, firing(Severity::Warning), 0).await;
+    share(&store, config, 0).await;
+    fail_group(&store, 0, 900).await;
+    share(&store, config, 1).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    send(&store, firing(Severity::Critical), 5).await;
+    share(&store, config, 5).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(5)));
+}
+
+pub async fn what_failed_before_a_silence_does_not_hide_that_it_got_worse<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    let store = new().await;
+    send(&store, firing("a", critical), 0).await;
+    send(&store, firing("b", warning), 0).await;
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let a = group
+        .members
+        .iter()
+        .find(|m| m.incident.title == "a is down");
+    let a = a.unwrap().incident.id;
+    fail_group(&store, 0, 900).await;
+    // The silence is of a warning, so it does not cover that it is critical again.
+    send(&store, firing("a", warning), 1).await;
+    assert!(act(&store, a, Action::Silence(None), 2).await);
+    share(&store, "", 3).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+    send(&store, firing("a", critical), 5).await;
+    share(&store, "", 5).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(5)));
 }
 
 pub async fn what_is_no_news_gives_no_early_attempt<S: Store>(new: impl AsyncFn() -> S) {

@@ -892,13 +892,17 @@ fn act(
             // They will hear of it when the silence ends, or if it gets worse than what is
             // silenced, however bad it was before. So the severity they were told is at most
             // the one that is silenced: any is more than info, and only critical is more
-            // than warning. One that was not told has none.
+            // than warning. One that was not told has none. The same if it failed.
             t.execute(
                 "UPDATE deliveries SET knows = 0, heard = NULL,
                         severity = CASE
                             WHEN i.severity = 'info' AND deliveries.severity IS NOT NULL
                                 OR deliveries.severity = 'critical' THEN i.severity
-                            ELSE deliveries.severity END
+                            ELSE deliveries.severity END,
+                        failed_as = CASE
+                            WHEN i.severity = 'info' AND deliveries.failed_as IS NOT NULL
+                                OR deliveries.failed_as = 'critical' THEN i.severity
+                            ELSE deliveries.failed_as END
                  FROM incidents i WHERE i.id = ?1 AND deliveries.incident_id = i.id",
                 params![id],
             )?;
@@ -1806,19 +1810,20 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
         let Some(rules) = grouping.get(&required(row, "nature", parse)?) else {
             continue;
         };
-        let urgent = |severity| rules.tell_from.includes(severity);
-        if !urgent(required(row, "severity", parse)?) {
+        let severity: Severity = required(row, "severity", parse)?;
+        if !rules.tell_from.includes(severity) {
             continue;
         }
         let id: i64 = row.get("id")?;
         if row.get("holds")? {
             held.insert(id);
         }
-        // What was already as urgent when it was told, or when it failed, is not news. If
+        // What was already as severe when it was told, or when it failed, is not news. If
         // it is not known how severe it was then, it may have been.
-        let failed = row.get("failed")? && optional(row, "failed_as", parse)?.is_none_or(urgent);
-        let told = optional(row, "told", parse)?.is_some_and(urgent)
-            || optional(row, "heard", parse)?.is_some_and(urgent);
+        let known = |before: Severity| before >= severity;
+        let failed = row.get("failed")? && optional(row, "failed_as", parse)?.is_none_or(known);
+        let told = optional(row, "told", parse)?.is_some_and(known)
+            || optional(row, "heard", parse)?.is_some_and(known);
         if !failed && !told {
             news.insert(id);
         }
