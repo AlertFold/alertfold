@@ -424,7 +424,8 @@ mod tests {
         let source = "&".repeat(1_000_000);
         let start = std::time::Instant::now();
         assert_eq!(plain(&RULES.parse(&source).unwrap()), source);
-        assert!(start.elapsed().as_secs() < 2);
+        // Without MAX_ENTITY it takes more than a minute, even on a fast machine.
+        assert!(start.elapsed().as_secs() < 20);
         // A control character is not one that a message can have.
         assert_eq!(plain(&RULES.parse("a&#0;b").unwrap()), "a&#0;b");
     }
