@@ -414,8 +414,9 @@ CrowdSec's default profiles only notify about alerts that result in a decision. 
 receive the others, add a profile without decisions. Any context you have configured in
 CrowdSec is included in the message.
 
-A server exposed to the internet can generate many bans a day. To see them only in the
-web interface, use a route with `min_severity = "warning"`.
+A server exposed to the internet can generate many bans a day. A destination with `grouping`
+gets [one message a day](grouping.md#attacks) about them, and an alert if there are many more
+than usual. To see them only in the web interface, use a route with `min_severity = "warning"`.
 
 ### CrowdSec dashboard
 
@@ -500,7 +501,9 @@ action = %(action_)s
          alertfold
 ```
 
-Each ban is sent as a notice with severity `info`. You aren't notified when it expires. Bans
+Each ban is sent as a notice with severity `info`, or with the others in
+[one message a day](grouping.md#attacks) if the destination has `grouping`. You aren't notified
+when it expires. Bans
 are listed in the Attacks page of the web interface, next to those
 of CrowdSec, instead of in the main alert list.
 

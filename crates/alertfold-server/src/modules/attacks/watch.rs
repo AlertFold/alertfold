@@ -1,0 +1,754 @@
+//! Tells of attacks without a message for each: what was blocked goes in one a day, and
+//! when there are many more than usual of a type there is an alert, which Alertfold
+//! opens and closes as if it was one more source.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
+
+use alertfold_sdk::{Details, Event, Nature, Severity};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+use super::{EXAMPLE, Found, Outcome, tool};
+use crate::{
+    app::App,
+    grouping::Attacks,
+    incident::{Incident, Status},
+    store::{Filter, StoreError},
+};
+
+/// Who tells of them. The name of a source cannot have a slash, so it is of nobody else.
+pub const SOURCE: &str = "alertfold/attacks";
+const EVERY: Duration = Duration::from_secs(15);
+/// The messages of what goes on change at most this often.
+const CHANGES: SignedDuration = SignedDuration::from_secs(60);
+
+/// In this time there have to be many addresses.
+const WINDOW: SignedDuration = SignedDuration::from_mins(15);
+/// It is over after this long without that many.
+const CALM: SignedDuration = SignedDuration::from_mins(60);
+const HISTORY: SignedDuration = SignedDuration::from_hours(7 * 24);
+const DAY: SignedDuration = SignedDuration::from_hours(24);
+const LEAST: usize = 10;
+/// With less than a day of history nobody knows what is usual.
+const LEAST_AT_FIRST: usize = 20;
+const TIMES_USUAL: f64 = 4.0;
+
+const MAX_TYPES: usize = 10;
+const MAX_NAMES: usize = 3;
+/// The addresses that there were when it was last told with a sound.
+const TOLD: &str = "told_addresses";
+/// And when that was.
+const TOLD_AT: &str = "told_at";
+
+/// Whether somebody attacked, and it was not only a test nor a list that was imported.
+pub fn is_attack(details: &Details) -> bool {
+    details.labels.contains_key("ip")
+        && details.labels.get("scenario").map(String::as_str) != Some(EXAMPLE)
+}
+
+/// Whether something stopped it, or would have.
+pub fn is_blocked(details: &Details) -> bool {
+    details.severity == Severity::Info
+}
+
+struct Hit {
+    at: Timestamp,
+    kind: String,
+    address: String,
+    outcome: Outcome,
+    target: Option<String>,
+    country: Option<String>,
+}
+
+/// The attacks of the last days, so that not all of them are read each time.
+#[derive(Default)]
+pub struct Watch {
+    /// The oldest first.
+    hits: VecDeque<(i64, Hit)>,
+    read_until: Option<Timestamp>,
+}
+
+impl Watch {
+    async fn read(&mut self, app: &App, now: Timestamp) -> Result<(), StoreError> {
+        let sources = app.settings.sources.iter();
+        let tools: HashMap<_, _> = sources
+            .filter_map(|source| Some((source.name.clone(), tool(source.kind)?)))
+            .collect();
+        // Once more those of the last minute: one may have been on its way.
+        let from = match self.read_until {
+            Some(until) => until - SignedDuration::from_mins(1),
+            None => now - HISTORY,
+        };
+        let names = tools.keys().cloned().collect();
+        let mut new = app.store.since(names, from).await?;
+        new.reverse();
+        let known: BTreeSet<_> = self
+            .hits
+            .iter()
+            .rev()
+            .take_while(|(_, hit)| hit.at >= from)
+            .map(|(id, _)| *id)
+            .collect();
+        for incident in new.into_iter().filter(|one| !known.contains(&one.id)) {
+            let (id, Some(tool)) = (incident.id, tools.get(&incident.source)) else {
+                continue;
+            };
+            let Some(kind) = super::kind(&incident.labels) else {
+                continue;
+            };
+            if !incident.labels.contains_key("ip") {
+                continue;
+            }
+            let Found { at, attack, .. } = Found::read(incident, *tool);
+            let Some(address) = attack.address.filter(|_| attack.rule != EXAMPLE) else {
+                continue;
+            };
+            let hit = Hit {
+                at,
+                kind,
+                address,
+                outcome: attack.outcome,
+                target: attack.target,
+                country: attack.country,
+            };
+            self.hits.push_back((id, hit));
+        }
+        self.read_until = Some(now);
+        while self
+            .hits
+            .front()
+            .is_some_and(|(_, hit)| hit.at < now - HISTORY)
+        {
+            self.hits.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Looks at the attacks, and tells what has to be told.
+    pub async fn look(
+        &mut self,
+        app: &App,
+        now: Timestamp,
+        zone: &TimeZone,
+    ) -> Result<(), StoreError> {
+        self.read(app, now).await?;
+        self.surges(app, now).await?;
+        self.days(app, now, zone).await
+    }
+
+    async fn surges(&self, app: &App, now: Timestamp) -> Result<(), StoreError> {
+        let of_attacks = Filter {
+            source: Some(SOURCE.to_owned()),
+            ..Filter::default()
+        };
+        let open = app.store.incidents(true, of_attacks, u32::MAX).await?;
+        let open: HashMap<_, _> = open
+            .into_iter()
+            .filter_map(|surge| Some((surge.labels.get("attack")?.clone(), surge)))
+            .collect();
+        let mut kinds: BTreeMap<&str, Vec<&Hit>> = BTreeMap::new();
+        for kind in open.keys() {
+            kinds.insert(kind, Vec::new());
+        }
+        for (_, hit) in &self.hits {
+            kinds.entry(&hit.kind).or_default().push(hit);
+        }
+        for (kind, hits) in kinds {
+            self.surge(app, kind, &hits, open.get(kind), now).await?;
+        }
+        Ok(())
+    }
+
+    async fn surge(
+        &self,
+        app: &App,
+        kind: &str,
+        hits: &[&Hit],
+        open: Option<&Incident>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        // What goes on is not what is usual, unless it goes on for days.
+        let began = open.map_or(now, |surge| surge.first_seen.max(now - DAY));
+        let first = self.hits.front().map_or(now, |(_, hit)| hit.at);
+        let usual = usual(hits, first, began - WINDOW);
+        let least = if began - DAY < first {
+            LEAST_AT_FIRST
+        } else {
+            LEAST.max((usual * TIMES_USUAL).ceil() as usize)
+        };
+        let there_are = most(hits, now, now);
+        let key = format!("surge/{kind}");
+        let Some(surge) = open else {
+            if there_are >= least {
+                info!(kind, addresses = there_are, usual, "many more attacks");
+                let since = now - WINDOW;
+                let details = surge_of(kind, hits, since, there_are, (there_are, now), usual);
+                app.tell_of_attacks(vec![Event::Firing(details.clamp())], now, |_, attacks| {
+                    attacks != Attacks::Each
+                })
+                .await?;
+            }
+            return Ok(());
+        };
+        if now - surge.first_seen >= CALM && most(hits, now - CALM, now) < least {
+            let end = vec![Event::Resolved { key }];
+            return app.tell_of_attacks(end, now, |_, _| false).await;
+        }
+        let label = |name: &str| surge.labels.get(name)?.parse::<usize>().ok();
+        let told = label(TOLD).unwrap_or(there_are);
+        let told_at = surge.labels.get(TOLD_AT).and_then(|at| at.parse().ok());
+        let told_at: Timestamp = told_at.unwrap_or(surge.first_seen);
+        let peak = label("addresses").unwrap_or(0).max(there_are);
+        // While it grows it would double again and again.
+        let doubled = there_are >= told * 2 && now - told_at >= WINDOW;
+        if !doubled && now - surge.last_seen < CHANGES {
+            return Ok(());
+        }
+        let since = surge.first_seen - WINDOW;
+        let told = if doubled {
+            (there_are, now)
+        } else {
+            (told, told_at)
+        };
+        let details = surge_of(kind, hits, since, peak, told, usual).clamp();
+        if !doubled && (&details.title, &details.summary) == (&surge.title, &surge.summary) {
+            return Ok(());
+        }
+        app.tell_of_attacks(vec![Event::Firing(details)], now, |_, attacks| {
+            attacks != Attacks::Each
+        })
+        .await?;
+        if doubled {
+            info!(kind, addresses = there_are, "twice as many attacks");
+            app.store.tell_again(surge.id, now).await?;
+            app.ring();
+        }
+        Ok(())
+    }
+
+    /// What was blocked today, and yesterday once it is over.
+    async fn days(&self, app: &App, now: Timestamp, zone: &TimeZone) -> Result<(), StoreError> {
+        let today = zone.to_datetime(now).date();
+        let Ok(yesterday) = today.yesterday() else {
+            return Ok(());
+        };
+        let told = app
+            .store
+            .since(
+                vec![SOURCE.to_owned()],
+                now - SignedDuration::from_hours(72),
+            )
+            .await?;
+        for (day, over) in [(yesterday, true), (today, false)] {
+            let of_day = |hit: &&Hit| {
+                hit.outcome != Outcome::Allowed && zone.to_datetime(hit.at).date() == day
+            };
+            let hits: Vec<_> = self
+                .hits
+                .iter()
+                .map(|(_, hit)| hit)
+                .filter(of_day)
+                .collect();
+            if hits.is_empty() {
+                continue;
+            }
+            let details = day_of(day, &hits).clamp();
+            let mut before = told.iter().filter(|one| one.status == Status::Notice);
+            let before = before.find(|one| one.summary_of(day));
+            let same =
+                |one: &&Incident| (&one.title, &one.summary) == (&details.title, &details.summary);
+            let nothing_new = match before {
+                // The others hear of it at the end of the day, even if it is the same.
+                Some(one) if over => one.labels.contains_key("over") && same(&one),
+                Some(one) => same(&one) || now - one.last_seen < CHANGES,
+                None => false,
+            };
+            if nothing_new {
+                continue;
+            }
+            let details = if over {
+                details.label("over", "yes")
+            } else {
+                details
+            };
+            // A message that can change is there since the first attack of the day.
+            let late = before.is_none();
+            app.tell_of_attacks(vec![Event::Notice(details)], now, |can_edit, attacks| {
+                attacks == Attacks::Daily && if can_edit { !over || late } else { over }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+impl Incident {
+    fn summary_of(&self, day: Date) -> bool {
+        self.labels.get("day") == Some(&day.to_string())
+    }
+}
+
+/// How many addresses there are in as long as `WINDOW`, as an average.
+fn usual(hits: &[&Hit], from: Timestamp, to: Timestamp) -> f64 {
+    let windows = (to - from).as_secs_f64() / WINDOW.as_secs_f64();
+    if windows < 1.0 {
+        return 0.0;
+    }
+    let mut seen = BTreeSet::new();
+    for hit in hits.iter().filter(|hit| hit.at >= from && hit.at < to) {
+        let window = (hit.at - from).as_secs() / WINDOW.as_secs();
+        seen.insert((window, &hit.address));
+    }
+    seen.len() as f64 / windows
+}
+
+/// The most addresses that there were in a `WINDOW`, of those that end between these.
+fn most(hits: &[&Hit], from: Timestamp, to: Timestamp) -> usize {
+    let first = hits.partition_point(|hit| hit.at <= from - WINDOW);
+    let mut window: VecDeque<&Hit> = VecDeque::new();
+    let mut addresses: HashMap<&str, usize> = HashMap::new();
+    let (before, after): (Vec<&Hit>, Vec<&Hit>) = hits[first..]
+        .iter()
+        .take_while(|hit| hit.at <= to)
+        .partition(|hit| hit.at <= from);
+    for hit in before {
+        window.push_back(hit);
+        *addresses.entry(&hit.address).or_default() += 1;
+    }
+    let mut most = addresses.len();
+    for hit in after {
+        while let Some(old) = window.pop_front_if(|old| old.at <= hit.at - WINDOW) {
+            if let Some(times) = addresses.get_mut(old.address.as_str()) {
+                *times -= 1;
+                if *times == 0 {
+                    addresses.remove(old.address.as_str());
+                }
+            }
+        }
+        window.push_back(hit);
+        *addresses.entry(&hit.address).or_default() += 1;
+        most = most.max(addresses.len());
+    }
+    most
+}
+
+fn addresses(hits: &[&Hit]) -> usize {
+    let all: BTreeSet<_> = hits.iter().map(|hit| &hit.address).collect();
+    all.len()
+}
+
+/// "1 address", "2 addresses".
+fn count(number: usize, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+fn from_addresses(hits: &[&Hit]) -> String {
+    let from = count(addresses(hits), "address", "addresses");
+    format!("{} from {from}", hits.len())
+}
+
+/// The ones that there are more of, and how many.
+fn top<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
+    let mut counts: BTreeMap<&String, usize> = BTreeMap::new();
+    for name in names {
+        *counts.entry(name).or_default() += 1;
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let some = counts.iter().take(MAX_NAMES);
+    let some: Vec<_> = some
+        .map(|(name, count)| format!("{name} ({count})"))
+        .collect();
+    (!some.is_empty()).then(|| some.join(", "))
+}
+
+fn surge_of(
+    kind: &str,
+    hits: &[&Hit],
+    since: Timestamp,
+    peak: usize,
+    told: (usize, Timestamp),
+    usual: f64,
+) -> Details {
+    let hits: Vec<_> = hits.iter().copied().filter(|hit| hit.at > since).collect();
+    let open = hits.iter().filter(|hit| hit.outcome == Outcome::Allowed);
+    let open = match open.count() {
+        0 => String::new(),
+        open => format!(", {open} not blocked"),
+    };
+    let mut lines = vec![
+        format!("At most in 15 minutes: {peak} addresses, usually {usual:.0}"),
+        format!("Attacks: {}{open}", from_addresses(&hits)),
+    ];
+    for (name, all) in [
+        (
+            "Targets",
+            top(hits.iter().filter_map(|hit| hit.target.as_ref())),
+        ),
+        (
+            "Countries",
+            top(hits.iter().filter_map(|hit| hit.country.as_ref())),
+        ),
+    ] {
+        lines.extend(all.map(|all| format!("{name}: {all}")));
+    }
+    Details::new(
+        format!("surge/{kind}"),
+        Nature::Security,
+        Severity::Warning,
+        format!("Many more attacks than usual: {kind}"),
+    )
+    .summary(lines.join("\n"))
+    .service(kind)
+    .label("attack", kind)
+    .label("addresses", peak.to_string())
+    .label(TOLD, told.0.to_string())
+    .label(TOLD_AT, told.1.to_string())
+}
+
+fn day_of(day: Date, hits: &[&Hit]) -> Details {
+    let mut kinds: BTreeMap<&str, Vec<&Hit>> = BTreeMap::new();
+    for hit in hits {
+        kinds.entry(&hit.kind).or_default().push(hit);
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|(_, hits)| std::cmp::Reverse(hits.len()));
+    let some = kinds.iter().take(MAX_TYPES);
+    let mut lines: Vec<_> = some
+        .map(|(kind, hits)| format!("{kind}: {}", from_addresses(hits)))
+        .collect();
+    if kinds.len() > MAX_TYPES {
+        let more = kinds.len() - MAX_TYPES;
+        lines.push(format!("And {}", count(more, "other type", "other types")));
+    }
+    let simulated = hits.iter().filter(|hit| hit.outcome == Outcome::Simulated);
+    let simulated = simulated.count();
+    if simulated > 0 {
+        lines.push(format!("Only simulated: {simulated}"));
+    }
+    Details::new(
+        format!("day/{day}"),
+        Nature::Security,
+        Severity::Info,
+        format!(
+            "Attacks blocked on {}: {}",
+            day.strftime("%b %-d"),
+            from_addresses(hits)
+        ),
+    )
+    .summary(lines.join("\n"))
+    .label("day", day.to_string())
+}
+
+pub async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
+    let (mut watch, zone) = (Watch::default(), TimeZone::system());
+    loop {
+        if let Err(error) = watch.look(&app, Timestamp::now(), &zone).await {
+            warn!(%error, "cannot look at the attacks");
+        }
+        tokio::select! {
+            () = tokio::time::sleep(EVERY) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::{Config, SecretRef},
+        store::{Next, Sqlite, Store},
+    };
+
+    const START: i64 = 1_800_057_600;
+
+    struct Story {
+        app: Arc<App>,
+        watch: Watch,
+        attacks: usize,
+        _stop: tokio::sync::watch::Sender<bool>,
+    }
+
+    fn at(minute: i64) -> Timestamp {
+        Timestamp::from_second(START + minute * 60).unwrap()
+    }
+
+    impl Story {
+        /// A chat and an email that hear of attacks in this way.
+        async fn new(grouping: &str) -> Self {
+            let config = Config::parse(&format!(
+                "[web]\nno_password = true\n\
+                 [[sources]]\nname = \"crowdsec\"\nkind = \"crowdsec\"\ntoken = {{ env = \"A\" }}\n\
+                 [[sources]]\nname = \"fail2ban\"\nkind = \"fail2ban\"\ntoken = {{ env = \"B\" }}\n\
+                 [[destinations]]\nname = \"chat\"\n\
+                 discord = {{ webhook_url = {{ env = \"C\" }} }}\n{grouping}\n\
+                 [[destinations]]\nname = \"email\"\n\
+                 gotify = {{ url = \"http://127.0.0.1:9\", token = {{ env = \"D\" }} }}\n{grouping}\n"
+            ));
+            let secret = |secret: &SecretRef| {
+                Ok(match format!("{secret:?}") {
+                    a if a.contains("\"A\"") => "a-token-0123456789-0123456789-01234",
+                    b if b.contains("\"B\"") => "b-token-0123456789-0123456789-01234",
+                    c if c.contains("\"C\"") => "https://discord.com/api/webhooks/1/token",
+                    _ => "token",
+                }
+                .into())
+            };
+            let config = config.unwrap().with_secrets(|one| secret(&one)).unwrap();
+            // Its workers and this very job end at once.
+            let (stop, stopped) = tokio::sync::watch::channel(true);
+            let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
+            let app = App::start(config.access, config.settings, store, &stopped).await;
+            Self {
+                app: app.unwrap().0,
+                watch: Watch::default(),
+                attacks: 0,
+                _stop: stop,
+            }
+        }
+
+        async fn attack(&mut self, minute: i64, address: &str, rule: &str, blocked: bool) {
+            self.attacks += 1;
+            let severity = if blocked {
+                Severity::Info
+            } else {
+                Severity::Warning
+            };
+            let outcome = if blocked { "blocked" } else { "allowed" };
+            let title = format!("{address} was attacking: {rule}");
+            let key = format!("attack-{}", self.attacks);
+            let details = Details::new(key, Nature::Security, severity, title)
+                .label("ip", address)
+                .label("scenario", format!("crowdsecurity/{rule}"))
+                .label("outcome", outcome);
+            let source = &self.app.settings.sources[0];
+            let events = vec![Event::Notice(details)];
+            self.app
+                .ingest_at(source, events, at(minute))
+                .await
+                .unwrap();
+        }
+
+        async fn ban(&mut self, minute: i64, address: &str) {
+            self.attacks += 1;
+            let form = format!("jail=sshd&ip={address}&time={}&host=edge-1", self.attacks);
+            let events = crate::sources::fail2ban::parse(form.as_bytes(), None).unwrap();
+            let source = &self.app.settings.sources[1];
+            self.app
+                .ingest_at(source, events, at(minute))
+                .await
+                .unwrap();
+        }
+
+        /// The titles that make a sound, or at least are a new message, in each one.
+        async fn look(&mut self, minute: i64) -> [Vec<String>; 2] {
+            self.watch
+                .look(&self.app, at(minute), &TimeZone::UTC)
+                .await
+                .unwrap();
+            [self.told(0, minute).await, self.told(1, minute).await]
+        }
+
+        async fn told(&self, which: usize, minute: i64) -> Vec<String> {
+            let name = &self.app.settings.destinations[which].name;
+            let grouping = self.app.settings.destinations[which].grouping.as_ref();
+            let grouping = grouping.map(|g| g.rules(which == 0)).unwrap_or_default();
+            let grouping = Arc::new(grouping);
+            let store = &self.app.store;
+            let mut told = Vec::new();
+            loop {
+                let next = store.next_pending(name, Arc::clone(&grouping), at(minute));
+                match next.await.unwrap() {
+                    None => return told,
+                    Some(Next::One(one)) => {
+                        if one.told.is_none() {
+                            told.push(one.incident.title.clone());
+                        }
+                        store.delivered(name, &one, vec!["m".into()]).await.unwrap();
+                    }
+                    Some(Next::Group(group)) => {
+                        if group.refs.is_empty() {
+                            told.push(group.members[0].incident.title.clone());
+                        }
+                        let told = store.group_delivered(name, group, vec!["m".into()], at(minute));
+                        told.await.unwrap();
+                    }
+                }
+            }
+        }
+
+        async fn surge(&self) -> Option<Incident> {
+            let open = self.app.store.incidents(true, Filter::default(), 9).await;
+            open.unwrap().into_iter().next()
+        }
+    }
+
+    const BALANCED: &str = "[destinations.grouping]";
+    const SURGE: &str = "Many more attacks than usual: SSH";
+
+    #[tokio::test]
+    async fn what_was_blocked_is_one_message_a_day() {
+        let mut story = Story::new(BALANCED).await;
+        let day = "Attacks blocked on Jan 16: ";
+        // It is the first message of the chat, and changes without a sound.
+        story.attack(0, "192.0.2.1", "ssh-bf", true).await;
+        let title = format!("{day}1 from 1 address");
+        assert_eq!(story.look(0).await, [vec![title], vec![]]);
+        story.ban(1, "192.0.2.1").await;
+        story.attack(1, "192.0.2.2", "http-probing", true).await;
+        // What nobody stopped is told at once.
+        story.attack(2, "192.0.2.3", "ssh-bf", false).await;
+        let open = "192.0.2.3 was attacking: ssh-bf";
+        assert_eq!(story.look(2).await, [[open], [open]]);
+        assert_eq!(story.look(600).await, [[""; 0]; 2]);
+        // The email arrives when the day is over, and only once.
+        let title = format!("{day}3 from 2 addresses");
+        assert_eq!(story.look(1_440).await, [vec![], vec![title.clone()]]);
+        // Also after Alertfold starts again.
+        story.watch = Watch::default();
+        assert_eq!(story.look(1_442).await, [[""; 0]; 2]);
+        let all = story.app.store.incidents(false, Filter::default(), 9).await;
+        let all = all.unwrap();
+        let day = all.iter().find(|one| one.title == title).unwrap();
+        assert_eq!(day.summary, "SSH: 2 from 1 address\nWeb: 1 from 1 address");
+        assert_eq!(day.source, SOURCE);
+    }
+
+    #[tokio::test]
+    async fn each_one_hears_of_attacks_as_it_wants() {
+        let loud = format!("{BALANCED}\npreset = \"loud\"");
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let each = "192.0.2.1 was attacking: ssh-bf";
+        // Without grouping nothing changes.
+        for (grouping, heard) in [("", vec![each]), (&loud, vec![each]), (&quiet, vec![])] {
+            let mut story = Story::new(grouping).await;
+            story.attack(0, "192.0.2.1", "ssh-bf", true).await;
+            assert_eq!(story.look(0).await, [heard.clone(), heard], "{grouping}");
+            assert_eq!(story.look(1_441).await, [[""; 0]; 2], "{grouping}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_test_is_told_as_always() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(0, "192.0.2.1", "x", true).await;
+        story.look(0).await;
+        let test = Details::new("t", Nature::Security, Severity::Info, "A test")
+            .label("ip", "192.0.2.2")
+            .label("scenario", EXAMPLE);
+        let source = &story.app.settings.sources[0];
+        let events = vec![Event::Notice(test)];
+        story.app.ingest_at(source, events, at(1)).await.unwrap();
+        assert_eq!(story.look(1).await, [["A test"], ["A test"]]);
+    }
+
+    #[tokio::test]
+    async fn who_is_on_it_does_not_hear_that_it_doubles() {
+        let mut story = Story::new(BALANCED).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        let id = story.surge().await.unwrap().id;
+        let (target, on_it) = (
+            crate::store::Target::Incident(id),
+            crate::store::Action::Acknowledge,
+        );
+        let done = story
+            .app
+            .store
+            .act(None, target, on_it, "Mira", at(1))
+            .await;
+        assert!(done.unwrap());
+        for n in 0..40 {
+            story.ban(15, &format!("198.51.100.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [[""; 0]; 2]);
+        let surge = story.surge().await.unwrap();
+        assert!(
+            surge
+                .summary
+                .starts_with("At most in 15 minutes: 40 addresses"),
+            "{}",
+            surge.summary
+        );
+    }
+
+    #[test]
+    fn what_is_usual_does_not_make_an_alert() {
+        let hit = |minute: i64, address: i64| Hit {
+            at: at(minute),
+            kind: "SSH".into(),
+            address: address.to_string(),
+            outcome: Outcome::Blocked,
+            target: None,
+            country: None,
+        };
+        // Four addresses in each window, one of them twice.
+        let hits: Vec<_> = (0..96)
+            .flat_map(|w| {
+                [(0, 0), (1, 1), (2, 2), (3, 3), (4, 3)].map(|(m, a)| hit(w * 15 + m, w * 9 + a))
+            })
+            .collect();
+        let hits: Vec<_> = hits.iter().collect();
+        assert_eq!(usual(&hits, at(0), at(1_440)), 4.0);
+        assert_eq!(most(&hits, at(1_439), at(1_439)), 4);
+        // Those that end in between too, and not only now.
+        assert_eq!(most(&hits, at(1_470), at(1_470)), 0);
+        assert_eq!(most(&hits, at(1_439), at(1_470)), 4);
+    }
+
+    #[test]
+    fn the_same_attack_has_one_type_in_both_tools() {
+        for (label, name, kind) in [
+            ("jail", "sshd", "SSH"),
+            ("scenario", "crowdsecurity/ssh-slow-bf", "SSH"),
+            ("scenario", "crowdsecurity/http-probing", "Web"),
+            ("jail", "nginx-botsearch", "Web"),
+            ("jail", "postfix-sasl", "Mail"),
+            (
+                "scenario",
+                "crowdsecurity/iptables-scan-multi_ports",
+                "iptables-scan-multi_ports",
+            ),
+        ] {
+            let labels = [(label.to_owned(), name.to_owned())].into();
+            assert_eq!(super::super::kind(&labels).as_deref(), Some(kind));
+        }
+        assert_eq!(super::super::kind(&BTreeMap::new()), None);
+    }
+
+    #[tokio::test]
+    async fn many_addresses_at_once_are_one_alert_and_another_if_they_double() {
+        let mut story = Story::new(BALANCED).await;
+        for n in 0..19 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        // The same one again, in the other tool.
+        story.attack(0, "192.0.2.1", "ssh-bf", true).await;
+        assert!(!story.look(0).await[1].contains(&SURGE.to_owned()));
+        story.attack(1, "192.0.2.99", "ssh-slow-bf", true).await;
+        let [chat, email] = story.look(1).await;
+        assert!(chat.contains(&SURGE.to_owned()));
+        assert_eq!(email, [SURGE]);
+        // It is not told again while it grows, but once that a while went by.
+        for n in 0..40 {
+            story.ban(10, &format!("198.51.100.{n}")).await;
+        }
+        assert_eq!(story.look(10).await, [[""; 0]; 2]);
+        assert_eq!(story.look(16).await, [[SURGE], [SURGE]]);
+        // It is over an hour after there were that many.
+        for minute in [30, 60, 80] {
+            story.look(minute).await;
+            assert!(story.surge().await.is_some(), "{minute}");
+        }
+        story.look(86).await;
+        assert!(story.surge().await.is_none());
+    }
+}

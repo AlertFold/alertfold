@@ -20,6 +20,7 @@ use super::{
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
+    modules::attacks::watch,
     subjects::{Hosts, Known},
 };
 
@@ -288,25 +289,30 @@ impl Store for Sqlite {
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
                 )?;
-                t.execute(
-                    "UPDATE shared_messages SET again = again + 1, not_before = 0
-                     WHERE id IN (SELECT shared_id FROM deliveries
-                                  WHERE incident_id = ?1 AND status IS NOT NULL)",
-                    params![id],
-                )?;
-                t.execute(
-                    "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
-                            status = iif(shared_id IS NULL, NULL, status),
-                            severity = iif(shared_id IS NULL, NULL, severity)
-                     WHERE incident_id = ?1",
-                    params![id, now],
-                )?;
+                tell_as_new(t, id, now)?;
             }
             let ended = t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?;
             for id in open {
                 is_back(t, id)?;
             }
             Ok(ended)
+        })
+        .await
+    }
+
+    async fn tell_again(&self, id: i64, now: Timestamp) -> Result<()> {
+        self.run(move |t| {
+            let now = now.as_millisecond();
+            let told = t.execute(
+                "UPDATE incidents SET revision = revision + 1
+                 WHERE id = ?1 AND status = 'open' AND acknowledged_by IS NULL
+                   AND id IN (SELECT id FROM known_incidents WHERE silenced_by IS NULL)",
+                params![id],
+            )?;
+            if told > 0 {
+                tell_as_new(t, id, now)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -1220,6 +1226,24 @@ fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
     Ok(hosts.map(to_json).transpose()?)
 }
 
+/// Makes a sound with it, as if nobody had heard of it.
+fn tell_as_new(t: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
+    t.execute(
+        "UPDATE shared_messages SET again = again + 1, not_before = 0
+         WHERE id IN (SELECT shared_id FROM deliveries
+                      WHERE incident_id = ?1 AND status IS NOT NULL)",
+        params![id],
+    )?;
+    t.execute(
+        "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
+                status = iif(shared_id IS NULL, NULL, status),
+                severity = iif(shared_id IS NULL, NULL, severity)
+         WHERE incident_id = ?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
 /// The message about the last time has to say how this one came back, in each destination
 /// that is about to be told of it: not while it is silenced, nor where it does not go.
 fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
@@ -1355,7 +1379,8 @@ fn share(
         let Some(rules) = grouping.get(&incident.nature) else {
             continue;
         };
-        if rules.alone_from.includes(incident.severity) {
+        // What tells of many attacks is not one of them.
+        if rules.alone_from.includes(incident.severity) || incident.source == watch::SOURCE {
             continue;
         }
         let left = left.get(&incident.id);

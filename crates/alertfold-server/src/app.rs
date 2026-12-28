@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::Event;
+use alertfold_sdk::{Event, Nature};
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -32,8 +32,12 @@ use crate::{
         webhook::Webhook,
     },
     config::{Access, Config, ConfigError, MIN_KEY_LENGTH, MIN_PASSWORD_LENGTH},
+    grouping::{Attacks, Grouping},
     jobs::{self, Jobs},
-    modules::crowdsec::health::Engine,
+    modules::{
+        attacks::{self, watch::SOURCE},
+        crowdsec::health::Engine,
+    },
     routing,
     settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
@@ -55,6 +59,8 @@ pub struct App {
     bells: Vec<Arc<Notify>>,
     /// One per destination, in the same order.
     pub channels: Vec<Arc<dyn Channel>>,
+    /// How each destination shares its messages, in the same order.
+    groupings: Vec<Arc<Grouping>>,
     /// Each CrowdSec that says how it is doing.
     pub engines: Vec<Arc<Engine>>,
     pub jobs: Jobs,
@@ -127,6 +133,10 @@ impl App {
             .filter_map(Listener::open_webhook)
             .collect();
 
+        let groupings = workers
+            .iter()
+            .map(|worker| Arc::clone(&worker.grouping))
+            .collect();
         let channels = workers
             .iter()
             .map(|worker| Arc::clone(&worker.channel))
@@ -176,6 +186,7 @@ impl App {
             password,
             bells,
             channels,
+            groupings,
             engines,
             jobs: Jobs::default(),
             last_test: Mutex::default(),
@@ -184,6 +195,10 @@ impl App {
         let sources = &app.settings.sources;
         if sources.iter().any(|source| source.kind == SourceKind::Jobs) {
             tasks.spawn(jobs::run(Arc::clone(&app), stop.clone()));
+        }
+        // The demo has its own story.
+        if !app.settings.demo {
+            tasks.spawn(attacks::watch::run(Arc::clone(&app), stop.clone()));
         }
         Ok((app, tasks))
     }
@@ -224,6 +239,15 @@ impl App {
     }
 
     pub async fn ingest(&self, source: &Source, events: Vec<Event>) -> Result<(), StoreError> {
+        self.ingest_at(source, events, Timestamp::now()).await
+    }
+
+    pub async fn ingest_at(
+        &self,
+        source: &Source,
+        events: Vec<Event>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
         let events = events
             .into_iter()
             .map(|event| {
@@ -231,7 +255,15 @@ impl App {
                 let event = self.known.read(event);
                 let destinations = match &event {
                     Event::Firing(details) | Event::Notice(details) => {
-                        routing::destinations(&self.settings, source, details)
+                        let mut all = routing::destinations(&self.settings, source, details);
+                        if attacks::tool(source.kind).is_some()
+                            && attacks::watch::is_attack(details)
+                            && attacks::watch::is_blocked(details)
+                        {
+                            // The others hear of it with the rest.
+                            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
+                        }
+                        all
                     }
                     // Told wherever the problem was.
                     Event::Resolved { .. } => Vec::new(),
@@ -243,7 +275,6 @@ impl App {
                 }
             })
             .collect();
-        let now = Timestamp::now();
         self.store.ingest(&source.name, events, now).await?;
         // Only now that it is speaking: when a source is down all its alerts are
         // quiet, and they are not over.
@@ -258,6 +289,54 @@ impl App {
                 );
             }
         }
+        self.ring();
+        Ok(())
+    }
+
+    /// How a destination wants to hear of attacks.
+    fn attacks(&self, destination: &str, nature: Nature) -> Attacks {
+        let mut all = self.settings.destinations.iter().zip(&self.groupings);
+        let grouping = all.find(|(one, _)| one.name == destination);
+        let rules = grouping.and_then(|(_, grouping)| grouping.get(&nature));
+        rules.map_or(Attacks::Each, |rules| rules.attacks)
+    }
+
+    /// Keeps what Alertfold itself says about attacks. It goes where the attacks do,
+    /// if `wants` says so of the destination: whether its messages can change, and how
+    /// it hears of attacks.
+    pub async fn tell_of_attacks(
+        &self,
+        events: Vec<Event>,
+        now: Timestamp,
+        wants: impl Fn(bool, Attacks) -> bool,
+    ) -> Result<(), StoreError> {
+        let sources = self.settings.sources.iter();
+        let sources: Vec<_> = sources
+            .filter(|source| attacks::tool(source.kind).is_some())
+            .collect();
+        let events = events.into_iter().map(|event| {
+            let mut destinations = Vec::new();
+            if let Event::Firing(details) | Event::Notice(details) = &event {
+                for source in &sources {
+                    let mut details = details.clone();
+                    details.nature = source.nature.unwrap_or(details.nature);
+                    for name in routing::destinations(&self.settings, source, &details) {
+                        let mut all = self.settings.destinations.iter().zip(&self.channels);
+                        let can_edit = all.any(|(one, to)| one.name == name && to.can_edit());
+                        let how = self.attacks(&name, details.nature);
+                        if wants(can_edit, how) && !destinations.contains(&name) {
+                            destinations.push(name);
+                        }
+                    }
+                }
+            }
+            Routed {
+                event,
+                hosts: Default::default(),
+                destinations,
+            }
+        });
+        self.store.ingest(SOURCE, events.collect(), now).await?;
         self.ring();
         Ok(())
     }

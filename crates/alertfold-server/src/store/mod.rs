@@ -216,6 +216,10 @@ pub trait Store: Send + Sync {
     /// as if it was new.
     async fn wake(&self, now: Timestamp) -> Result<usize>;
 
+    /// Tells an open incident again, as if it was new, unless somebody is on it or
+    /// silenced it.
+    async fn tell_again(&self, id: i64, now: Timestamp) -> Result<()>;
+
     /// The next thing to tell a destination, the most severe first.
     async fn next_pending(
         &self,

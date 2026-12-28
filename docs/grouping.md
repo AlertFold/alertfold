@@ -138,6 +138,7 @@ one message, and `by` keeps them apart.
 | `"image"` | Alerts about the same container image | Vulnerabilities and updates |
 | `"repository"` | Alerts about the same repository | GitHub |
 | `"address"` | Alerts about the same IP address | CrowdSec and fail2ban |
+| `"attack"` | Attacks of the same type, such as SSH or Web. See [Attacks](#attacks) | CrowdSec and fail2ban |
 | `"source"` | Alerts from the same source | Telling tools apart |
 | `"service"` | Alerts with the same service | Tools that already name your services |
 | `"severity"` | Alerts of the same severity | Keeping warnings out of critical messages |
@@ -273,6 +274,42 @@ every 24 hours. The message says so:
 Use `remind_after` to change when they are sent, and `remind_from` to change for which
 alerts. Alerts that `alone_from` sends in a message of their own have reminders too.
 Destinations without grouping have none.
+
+## Attacks
+
+A server exposed to the internet is attacked all day, and CrowdSec and fail2ban block most of it.
+In a destination with `grouping`, those attacks don't send a message each:
+
+- **What was blocked** goes in one message a day, with how many attacks there were of each type and
+  from how many addresses. Where messages can be edited, it is sent with the first attack of the day
+  and updated silently. By email it is sent when the day is over.
+- **What nobody blocked** notifies you as any other alert, grouped by type of attack.
+- **If there are many more than usual**, you get an alert of severity `warning` for that type. That
+  is at least 10 different addresses in 15 minutes, and 4 times the average of the last 7 days. With
+  less than a day of history, it takes 20 addresses.
+
+That alert notifies you again if the addresses double, but not in the first 15 minutes nor if
+somebody has acknowledged it. It is resolved after an hour without that many.
+
+An SSH attack is the same type in CrowdSec and in fail2ban, and an address that both saw counts once.
+Web and mail attacks are one type each. The others have the name of their scenario or jail.
+
+`attacks` chooses how a destination hears of them, and each preset has its own:
+
+| `attacks` | Default in | What it sends |
+|---|---|---|
+| `"each"` | `"loud"` | A message for every attack, like any other alert |
+| `"daily"` | `"balanced"` | The message of the day, the alerts of many more than usual, and what nobody blocked |
+| `"surges"` | `"quiet"` | The same without the message of the day |
+
+> [!NOTE]
+> Telegram and Discord only make a sound for critical alerts unless you change `sound_from`. To hear
+> when there are many more attacks than usual, set `sound_from = "warning"`.
+
+Days begin at midnight in the time zone of the server, which is UTC in a container unless you set
+`TZ`. Destinations without `grouping`, and webhooks, get every attack and nothing else. The Attacks
+page of the web interface always lists them all, and the message of the day and the alerts about
+many more than usual are in its list of alerts.
 
 ## Examples
 
@@ -418,6 +455,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 - Remove values from `by`, so that more alerts share a message.
 - If a check fails for a few seconds and recovers, `wait_seconds` and `skip_brief` leave it out.
 - Silence what you already know about.
+- If they are attacks, see [how to hear less of them](#attacks).
 
 ## Options
 
@@ -428,7 +466,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 | Option | Default | Values | Description |
 |---|---|---|---|
 | `enabled` | `true` | | Enables grouping. Set it to `false` to turn grouping on only for certain natures |
-| `by` | `[]` | See [the list](#choosing-what-to-group-by) | What alerts must have in common, besides their nature. If there are several, all of them must match |
+| `by` | `[]` | See [the list](#choosing-what-to-group-by) | What alerts must have in common, besides their nature. If there are several, all of them must match. Security alerts default to `["attack"]`, unless `attacks` is `"each"` |
 | `window_seconds` | `120` | `1` to `86400` | Maximum time since the last alert for a new one to join the group |
 | `max_minutes` | `15` | `1` to `10080` | Maximum age of a group. Later alerts start a new one |
 | `max_alerts` | `50` | `2` to `500` | Maximum number of alerts in a group |
@@ -453,6 +491,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 | `quiet_after` | `3` | `0`, or `2` to `1000` | Number of times in a row that an alert can come back before it stops making a sound. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
 | `remind_after` | `[60, 240, 1440]` | Each from `30` to `43200` | Minutes after which an alert that is still open, and that nobody has acknowledged, notifies you again. The highest one repeats. `[]` to never do it. See [Reminders](#reminders) |
 | `remind_from` | `"critical"` | A severity or `"never"` | Send reminders of alerts of this severity or higher |
+| `attacks` | `"daily"` | `"each"`, `"daily"`, `"surges"` | How to hear of what CrowdSec and fail2ban block. See [Attacks](#attacks) |
 
 The severities are `"critical"`, `"warning"` and `"info"`.
 
@@ -470,6 +509,7 @@ The severities are `"critical"`, `"warning"` and `"info"`.
 | `grow_at` | `[5, 15, 40]` | `[5, 15, 40]` | `[10, 40]` |
 | `remind_after` | `[30, 60, 240, 1440]` | `[60, 240, 1440]` | `[240, 1440]` |
 | `remind_from` | `"warning"` | `"critical"` | `"critical"` |
+| `attacks` | `"each"` | `"daily"` | `"surges"` |
 
 The second number of `update_seconds` is for [messages that can't be edited](#messages-that-cant-be-edited).
 Options that you set yourself take precedence over the preset, and the options that aren't in

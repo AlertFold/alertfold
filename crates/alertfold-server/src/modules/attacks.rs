@@ -19,10 +19,12 @@ use crate::{
     incident::Incident,
     settings::SourceKind,
     sources::{
-        crowdsec::{Attack, Length, Outcome, Place, Tool},
+        crowdsec::{self, Attack, Length, Outcome, Place, Tool},
         fail2ban,
     },
 };
+
+pub mod watch;
 
 const MAX_ROWS: usize = 200;
 /// What `cscli notifications test` sends. Nobody attacked.
@@ -232,12 +234,41 @@ pub async fn page(State(app): State<Arc<App>>, Query(mut search): Query<Search>)
     api::answer(found.map(|incidents| Some(sum_up(incidents, &tools, &search, now))))
 }
 
-fn tool(kind: SourceKind) -> Option<Tool> {
+pub fn tool(kind: SourceKind) -> Option<Tool> {
     match kind {
         SourceKind::Crowdsec => Some(Tool::Crowdsec),
         SourceKind::Fail2ban => Some(Tool::Fail2ban),
         _ => None,
     }
+}
+
+/// What type of attack it is, from the labels of CrowdSec or fail2ban. They call each
+/// thing in many ways, and one that is about the same has to count as the same.
+pub fn kind(labels: &BTreeMap<String, String>) -> Option<String> {
+    let name = labels
+        .get("scenario")
+        .map(|scenario| crowdsec::rule(scenario));
+    let name = name.or(labels.get("jail").map(String::as_str))?;
+    let lower = name.to_lowercase();
+    let has = |some: &[&str]| some.iter().any(|one| lower.contains(one));
+    Some(if has(&["ssh"]) {
+        "SSH".to_owned()
+    } else if has(&["postfix", "dovecot", "exim", "sasl", "smtp", "imap"]) {
+        "Mail".to_owned()
+    } else if has(&[
+        "http",
+        "nginx",
+        "apache",
+        "traefik",
+        "caddy",
+        "wordpress",
+        "php",
+        "cve-",
+    ]) {
+        "Web".to_owned()
+    } else {
+        name.to_owned()
+    })
 }
 
 /// An address as everybody writes it: each tool may do it in another way.
