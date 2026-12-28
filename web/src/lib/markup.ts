@@ -311,10 +311,9 @@ export function when(source: string, start: number, end: number, condition: stri
   for (let changed = true; changed; ) {
     changed = false
     for (const piece of pieces) {
-      if (piece.type !== 'tag' && piece.type !== 'block') continue
-      if (piece.end <= start || piece.start >= end) continue
-      const opener = piece.closes ? piece.partner : piece
-      for (const part of [piece, piece.partner, opener?.partner]) {
+      if (piece.type === 'text' || piece.end <= start || piece.start >= end) continue
+      const partner = piece.type === 'tag' || piece.type === 'block' ? piece.partner : undefined
+      for (const part of [piece, partner]) {
         if (part && !inside(part, start, end)) {
           start = Math.min(start, part.start)
           end = Math.max(end, part.end)

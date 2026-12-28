@@ -61,7 +61,6 @@ export function TemplateEditor(props: {
   nature: Nature
   /** The template as it is in the configuration. */
   config: string
-  /** Always the same function. */
   onWrite: (source: string) => void
   onReset: () => void
 }) {
@@ -69,6 +68,7 @@ export function TemplateEditor(props: {
   const box = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const writer = useRef<Editor>(null)
+  const written = useRef(onWrite)
   const [keep, setKeep] = useState(false)
   const [wanted, setWanted] = useState<'visual' | 'code'>('visual')
   const [pressed, setPressed] = useState('')
@@ -76,14 +76,17 @@ export function TemplateEditor(props: {
   const visual = wanted === 'visual' && visible
   const open: Tab = keep ? 'configuration' : visual ? 'visual' : 'code'
 
+  useLayoutEffect(() => {
+    written.current = onWrite
+  }, [onWrite])
   // In this order: there is an editor, it has the template, and it shows it.
   useLayoutEffect(() => {
     const text = area.current!
     text.value = ''
-    const made = editor(box.current!, text, () => onWrite(text.value))
+    const made = editor(box.current!, text, () => written.current(text.value))
     writer.current = made
     return () => made.stop()
-  }, [onWrite])
+  }, [])
   useLayoutEffect(() => {
     // What is written here comes back, and is already there.
     if (area.current!.value !== source) writer.current!.load(source)
@@ -204,6 +207,7 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
   const [asking, setAsking] = useState(false)
   const [url, setUrl] = useState('')
   const field = useRef<HTMLInputElement>(null)
+  const link = useRef<HTMLButtonElement>(null)
   const tool = (name: string) => ({
     type: 'button' as const,
     'aria-pressed': pressed.includes(name),
@@ -231,7 +235,9 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
         ))}
         <button
           {...tool('a')}
+          ref={link}
           aria-expanded={asking}
+          aria-controls="address"
           onClick={() => {
             if (pressed.includes('a')) writer.current!.format('<a>')
             else if (asking) setAsking(false)
@@ -254,26 +260,27 @@ function Tools({ writer, pressed }: { writer: { current: Editor | null }; presse
           ))}
         </select>
       </div>
-      {asking && (
-        <div className="mb-2 flex gap-1">
-          <input
-            ref={field}
-            inputMode="url"
-            placeholder="https://example.com or {{ links[0].url }}"
-            aria-label="Address of the link"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') setAsking(false)
-              if (event.key !== 'Enter') return
-              event.preventDefault()
-              add()
-            }}
-            className={FIELD}
-          />
-          <Button onClick={add}>Add link</Button>
-        </div>
-      )}
+      <div id="address" hidden={!asking} className="mb-2 flex gap-1">
+        <input
+          ref={field}
+          inputMode="url"
+          placeholder="https://example.com or {{ links[0].url }}"
+          aria-label="Address of the link"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setAsking(false)
+              link.current?.focus()
+            }
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            add()
+          }}
+          className={FIELD}
+        />
+        <Button onClick={add}>Add link</Button>
+      </div>
     </>
   )
 }
@@ -282,7 +289,11 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
   const [only, setOnly] = useState(false)
   const [copied, setCopied] = useState('Copy')
   const text = useRef<HTMLPreElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
   const copy = async () => {
+    // Before anything that waits: the last time must not end this one.
+    clearTimeout(timer.current)
     try {
       await navigator.clipboard.writeText(text.current!.textContent)
       setCopied('Copied')
@@ -291,7 +302,7 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
       getSelection()?.selectAllChildren(text.current!)
       setCopied('Selected')
     }
-    setTimeout(() => setCopied('Copy'), 1_500)
+    timer.current = setTimeout(() => setCopied('Copy'), 1_500)
   }
   return (
     <>

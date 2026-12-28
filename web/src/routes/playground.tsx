@@ -41,11 +41,12 @@ function Bench({ destinations }: { destinations: string[] }) {
   // Until somebody writes, the template follows the destination and the kind.
   const [template, setTemplate] = useState<string | null>(null)
   const [written, setWritten] = useState<Written>({})
+  const values = useMemo(() => readValues(written), [written])
   const asked = useMemo<Try>(
-    () => ({ destination, incident, nature, severity, status, template, values: readValues(written) }),
-    [destination, incident, nature, severity, status, template, written],
+    () => ({ destination, incident, nature, severity, status, template, values }),
+    [destination, incident, nature, severity, status, template, values],
   )
-  const { answer, message, refused } = usePreview(asked)
+  const { answer, message, refused, settled } = usePreview(asked)
   const writer = useRef<TemplateHandle>(null)
 
   const choose = (id: string) => {
@@ -130,7 +131,7 @@ function Bench({ destinations }: { destinations: string[] }) {
               Only Telegram has templates: the messages of this destination are always like this.
             </p>
           )}
-          <Send asked={asked} disabled={!answer || Boolean(problem)} />
+          <Send asked={asked} disabled={!settled || Boolean(problem)} />
           {answer && (
             <PlaygroundValues
               values={answer.values}
@@ -150,7 +151,12 @@ function usePreview(asked: Try) {
   const [answer, setAnswer] = useState<Preview>()
   const [message, setMessage] = useState<{ text: string; html: boolean }>()
   const [refused, setRefused] = useState<string>()
+  /** What the answer is about. */
+  const [of, setOf] = useState<Try>()
+  const before = useRef(asked)
   useEffect(() => {
+    const pause = isWriting(before.current, asked) ? PAUSE : 0
+    before.current = asked
     const life = new AbortController()
     const timer = setTimeout(async () => {
       try {
@@ -160,16 +166,23 @@ function usePreview(asked: Try) {
         if (next.text !== null) setMessage({ text: next.text, html: next.template !== null })
         setRefused(undefined)
       } catch (error) {
-        if (!life.signal.aborted) setRefused((error as Error).message)
+        if (life.signal.aborted) return
+        setRefused((error as Error).message)
       }
-    }, PAUSE)
+      setOf(asked)
+    }, pause)
     return () => {
       clearTimeout(timer)
       life.abort()
     }
   }, [asked])
-  return { answer, message, refused }
+  return { answer, message, refused, settled: of === asked }
 }
+
+/** Whether it changed by writing, and there may be more to come. What is chosen or taken back is not. */
+const isWriting = (before: Try, now: Try) =>
+  (now.template !== null && now.template !== before.template) ||
+  (now.values !== before.values && Object.keys(now.values).length > 0)
 
 function Message({ text, html, old }: { text: string; html: boolean; old: boolean }) {
   const className = cn('message min-h-24', old && 'opacity-45')

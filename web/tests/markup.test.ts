@@ -91,6 +91,13 @@ test('shows something only if there is a value', () => {
   }
 })
 
+test('a condition goes around whole pieces, also if only a part is selected', () => {
+  for (const piece of ['{{ title }}', '{# hello #}', '&lt;', '{% if x %}y{% endif %}']) {
+    const { source } = when(`a ${piece} c`, 4, 5, 'service')
+    assert.equal(source, `a {% if service %}${piece}{% endif %} c`, piece)
+  }
+})
+
 test('what is written is text, but for Jinja', () => {
   assert.equal(encode('a < b & &lt; {{ x < 1 }}'), 'a &lt; b & &amp;lt; {{ x < 1 }}')
 })
