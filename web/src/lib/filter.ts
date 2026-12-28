@@ -56,7 +56,12 @@ export function readFilter(search: Record<string, unknown>): Filter {
     status: one(STATUSES, search.status),
     nature: one(NATURES, search.nature),
     severity: one(SEVERITIES, search.severity),
-    source: search.source ? String(search.source) : undefined,
+    source:
+      typeof search.source === 'string' && search.source
+        ? search.source
+        : typeof search.source === 'number'
+          ? String(search.source)
+          : undefined,
     acknowledged: flag(search.acknowledged),
     silenced: flag(search.silenced),
   }
