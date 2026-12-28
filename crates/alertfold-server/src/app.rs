@@ -31,7 +31,7 @@ use crate::{
         },
         webhook::Webhook,
     },
-    config::{Access, Config, ConfigError},
+    config::{Access, Config, ConfigError, MIN_SECRET_LENGTH},
     jobs::{self, Jobs},
     modules::crowdsec::health::Engine,
     routing,
@@ -287,10 +287,10 @@ fn tokens(sources: &[Source]) -> Result<Vec<Hash>, ConfigError> {
     let mut hashes = Vec::new();
     for source in sources {
         let token = &source.token;
-        let problem = if token.expose().len() < 16 {
-            "is shorter than 16 characters"
+        let problem = if token.expose().len() < MIN_SECRET_LENGTH {
+            format!("is shorter than {MIN_SECRET_LENGTH} characters")
         } else if hashes.contains(&hash(token.expose())) {
-            "is also another source's"
+            "is also another source's".to_owned()
         } else {
             hashes.push(hash(token.expose()));
             continue;
