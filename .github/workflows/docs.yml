@@ -1,0 +1,43 @@
+# The website cuts these files into its pages. This makes them as it would, and publishes
+# nothing. When a new section has no page yet, the website has to learn of it first.
+name: Docs
+on:
+  pull_request:
+    paths: [docs/**, llms.txt, .github/workflows/docs.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: alertfold
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: AlertFold/alertfold-site
+          path: site
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: node scripts/docs.mjs HEAD
+        working-directory: site
+        env:
+          ALERTFOLD: ../alertfold
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: site
+      - run: pnpm build
+        working-directory: site
