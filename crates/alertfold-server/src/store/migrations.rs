@@ -75,6 +75,8 @@ const MIGRATIONS: &[&str] = &[
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
          kind TEXT NOT NULL,
          value TEXT NOT NULL,
+         -- Whether it is a server that is only known because of a website.
+         implied INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (incident_id, kind, value)
      ) STRICT, WITHOUT ROWID;
      CREATE INDEX subjects_value ON subjects (kind, value);
@@ -96,8 +98,9 @@ const MIGRATIONS: &[&str] = &[
      UPDATE shared_messages SET wait_until = not_before;
      -- Whether it is about something else since it got its message, which did not tell it.
      ALTER TABLE deliveries ADD COLUMN moved INTEGER NOT NULL DEFAULT 0;
-     -- The last time of the same problem, if the message told it and this took its place.
-     ALTER TABLE deliveries ADD COLUMN instead_of INTEGER;
+     -- The last time of the same problem, if the message told it and this took its place,
+     -- and what it told of it: {incident, status, severity, heard, knows}.
+     ALTER TABLE deliveries ADD COLUMN instead_of TEXT;
      -- How severe it was when it last could not be sent.
      ALTER TABLE deliveries ADD COLUMN failed_as TEXT;
      -- Looked at each time that something may have to be sent.

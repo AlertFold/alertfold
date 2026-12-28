@@ -100,8 +100,9 @@ sites = ["shop.example.com"]
 `sites` are the websites that only run on that server, so that an outage of one of them is
 related to what happens there. Leave out those that run on several servers.
 
-When Alertfold starts, it also applies new names to the alerts it already has. Removing a
-name only affects the alerts that are reported from then on.
+When Alertfold starts, it also applies new names to the alerts it already has, and moves
+the alerts of a website that is now on another server. Removing a name only affects the
+alerts that are reported from then on.
 
 ### Related alerts
 

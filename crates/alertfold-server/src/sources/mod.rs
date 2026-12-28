@@ -15,7 +15,10 @@ mod watchtower;
 
 use alertfold_sdk::{Details, Event, Nature, SubjectKind};
 
-use crate::settings::{Source, SourceKind};
+use crate::{
+    settings::{Source, SourceKind},
+    subjects,
+};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
@@ -82,6 +85,15 @@ fn about_host(details: Details, address: &str) -> Details {
     details
         .about(SubjectKind::Server, address)
         .about(SubjectKind::Site, address)
+}
+
+/// About what is asked in a URL: a website, or else what answers there.
+fn about_url(details: Details, url: &str) -> Details {
+    let scheme = subjects::scheme(url).map(|(scheme, _)| scheme.to_lowercase());
+    match scheme.as_deref() {
+        None | Some("http" | "https" | "ws" | "wss") => details.about(SubjectKind::Site, url),
+        Some(_) => about_host(details, url),
+    }
 }
 
 /// "docker.io/library/nginx:1.30" is "nginx" and "1.30".

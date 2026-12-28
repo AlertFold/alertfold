@@ -517,6 +517,7 @@ impl Onboarding {
             store, destination, ..
         } = &*self.telegram;
         let events = vec![Routed {
+            implied: Vec::new(),
             event,
             destinations: vec![destination.clone()],
         }];

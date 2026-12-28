@@ -80,6 +80,8 @@ macro_rules! store_suite {
             renaming_a_server_keeps_its_group_retry_backoff,
             a_quietly_closed_alert_stays_related_to_overlapping_ones,
             a_website_named_like_a_server_gets_its_server_on_rename,
+            a_website_that_moves_takes_its_alerts_to_the_other_server,
+            a_website_that_moves_goes_with_the_others_of_its_server,
             one_that_changes_of_server_while_it_waits_changes_of_message,
             what_a_sent_message_did_not_tell_changes_of_message,
             a_name_takes_what_was_not_told_out_of_a_sent_message,
@@ -87,6 +89,7 @@ macro_rules! store_suite {
             a_name_and_another_server_at_once_do_not_mix,
             one_that_changes_of_server_while_it_is_sent_stays_in_its_message,
             what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was,
+            what_leaves_a_message_leaves_what_it_told_of_the_last_time,
             only_what_failed_takes_its_early_attempt_along,
             a_website_does_not_join_a_server_when_the_rules_change,
             one_that_leaves_an_urgent_message_waits_as_it_had_to,
@@ -123,6 +126,7 @@ pub fn details(key: &str, severity: Severity) -> Details {
 
 pub async fn send(store: &dyn Store, event: Event, second: i64) {
     let events = vec![Routed {
+        implied: Vec::new(),
         event,
         destinations: vec!["ops".into()],
     }];
@@ -371,6 +375,7 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     }
     let event = Event::Firing(details("old", Severity::Warning));
     let routed = Routed {
+        implied: Vec::new(),
         event,
         destinations: vec!["ops".into(), "keep".into()],
     };
@@ -912,6 +917,7 @@ pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) 
         ("a", "z", 30),
     ] {
         let events = vec![Routed {
+            implied: Vec::new(),
             event: Event::Notice(details(key, Severity::Info)),
             destinations: vec![],
         }];
@@ -1842,6 +1848,86 @@ pub async fn a_quietly_closed_alert_stays_related_to_overlapping_ones<S: Store>(
     assert_eq!(related(&store, "backup").await.1, ["disk is down"]);
 }
 
+/// As it comes in, with the servers that are known.
+async fn tell_as(
+    store: &impl Store,
+    known: &Known,
+    key: &str,
+    about: &[(SubjectKind, &str)],
+    second: i64,
+) {
+    let mut details = details(key, Severity::Warning);
+    for (kind, value) in about {
+        details = details.about(*kind, *value);
+    }
+    let event = Event::Firing(details);
+    let events = vec![Routed {
+        implied: known.implied(&event),
+        event: known.read(event),
+        destinations: vec!["ops".into()],
+    }];
+    store.ingest("test", events, at(second)).await.unwrap();
+}
+
+pub async fn a_website_that_moves_takes_its_alerts_to_the_other_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let on = |name: &str| known(&[(name, "10.20.0.31", &["shop.example.com"])]);
+    let store = new().await;
+    let servers = async || {
+        let mut found = Vec::new();
+        for one in all(&store).await {
+            let names = one.about.iter().filter(|one| one.kind == Machine);
+            let names: Vec<_> = names.map(|one| one.value.clone()).collect();
+            found.push(format!("{} {}", &one.title[..1], names.join("+")));
+        }
+        found.sort();
+        found
+    };
+    let shop = (Site, "shop.example.com");
+    let one = on("edge-1");
+    store.rename(one.clone()).await.unwrap();
+    // Of the second one, somebody says on which server it is, and of the last one later.
+    tell_as(&store, &one, "a", &[shop], 0).await;
+    tell_as(&store, &one, "b", &[shop, (Machine, "edge-1")], 0).await;
+    tell_as(&store, &one, "c", &[shop], 0).await;
+    tell_as(&store, &one, "c", &[shop, (Machine, "edge-1")], 1).await;
+    assert_eq!(servers().await, ["a edge-1", "b edge-1", "c edge-1"]);
+
+    let two = on("edge-2");
+    for _ in 0..2 {
+        store.rename(two.clone()).await.unwrap();
+        let expected = ["a edge-2", "b edge-1+edge-2", "c edge-1+edge-2"];
+        assert_eq!(servers().await, expected);
+    }
+    // One that is on no server anymore stays, with the name that the server has now.
+    let gone = known(&[("web-2", "edge-2", &[])]);
+    store.rename(gone).await.unwrap();
+    let expected = ["a web-2", "b edge-1+web-2", "c edge-1+web-2"];
+    assert_eq!(servers().await, expected);
+    store.rename(on("edge-3")).await.unwrap();
+    assert_eq!(servers().await[0], "a edge-3");
+}
+
+pub async fn a_website_that_moves_goes_with_the_others_of_its_server<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let rules = "by = [\"server\"]\nwait_seconds = 10";
+    let on = |name: &str| known(&[(name, "10.20.0.31", &["shop.example.com"])]);
+    let store = new().await;
+    tell_as(&store, &on("edge-1"), "a", &[(Site, "shop.example.com")], 0).await;
+    share(&store, rules, 0).await;
+    let two = on("edge-2");
+    store.rename(two.clone()).await.unwrap();
+    tell_as(&store, &two, "b", &[(Machine, "edge-1")], 1).await;
+    tell_as(&store, &two, "c", &[(Machine, "edge-2")], 1).await;
+    share(&store, rules, 1).await;
+    let expected = vec![vec!["a is down", "c is down"], vec!["b is down"]];
+    assert_eq!(messages_at(&store, rules, 20).await, expected);
+}
+
 pub async fn a_website_named_like_a_server_gets_its_server_on_rename<S: Store>(
     new: impl AsyncFn() -> S,
 ) {
@@ -2007,6 +2093,43 @@ pub async fn what_leaves_a_message_that_failed_leaves_the_last_time_as_it_was<S:
         told.await.unwrap();
     }
     assert!(found);
+}
+
+pub async fn what_leaves_a_message_leaves_what_it_told_of_the_last_time<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server;
+    let rules = "by = [\"server\"]";
+    let store = new().await;
+    tell(&store, "a", 0, &[(Server, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let mut group = next_group(&store, 0).await.unwrap();
+    group.members[0].heard = Some(Severity::Warning);
+    group.members[0].knows = true;
+    let id = group.id;
+    let told = store.group_delivered("ops", group, vec!["m1".into()], at(0));
+    told.await.unwrap();
+    // It ends and comes back twice, but the message only told that it was open.
+    for second in [1, 3] {
+        send(&store, Event::resolved("a"), second).await;
+        tell(&store, "a", second + 1, &[(Server, "db-1")]).await;
+        share(&store, rules, second + 1).await;
+    }
+    tell(&store, "a", 5, &[(Server, "app-1")]).await;
+    share(&store, rules, 5).await;
+    let mut last = None;
+    while let Some(group) = next_group(&store, 5).await {
+        if group.id == id {
+            last = Some(group.members[0].clone());
+        }
+        let refs = vec!["m2".into()];
+        let told = store.group_delivered("ops", group, refs, at(5));
+        told.await.unwrap();
+    }
+    let last = last.unwrap();
+    assert_eq!(last.incident.status, Status::Resolved);
+    assert_eq!(last.told, Some((Status::Open, Severity::Warning)));
+    assert_eq!((last.heard, last.knows), (Some(Severity::Warning), true));
 }
 
 pub async fn only_what_failed_takes_its_early_attempt_along<S: Store>(new: impl AsyncFn() -> S) {

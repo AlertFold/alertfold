@@ -77,9 +77,26 @@ impl Known {
         names.chain(sites).collect()
     }
 
+    /// The servers that nobody said, and are only known because of a website. They change
+    /// with it. It has to be asked before `read`.
+    pub fn implied(&self, event: &Event) -> Vec<String> {
+        match event {
+            Event::Firing(details) | Event::Notice(details) => {
+                self.settle_with(details.about.clone()).1
+            }
+            Event::Resolved { .. } => Vec::new(),
+        }
+    }
+
     /// Each one once. What says nothing, such as "localhost", is left out.
     pub fn settle(&self, about: Vec<Subject>) -> Vec<Subject> {
+        self.settle_with(about).0
+    }
+
+    /// The same, with the servers that are only known because of a website.
+    pub fn settle_with(&self, about: Vec<Subject>) -> (Vec<Subject>, Vec<String>) {
         let mut settled = Vec::new();
+        let mut implied = Vec::new();
         for Subject { kind, value } in about {
             let mut add = |kind, value: Option<String>| {
                 settled.extend(value.map(|value| Subject { kind, value }));
@@ -91,12 +108,12 @@ impl Known {
                         continue;
                     };
                     // An address, or a name that is only known inside.
-                    if host.parse::<IpAddr>().is_ok() || !host.contains('.') {
+                    if is_address(&host) || !host.contains('.') {
                         add(SubjectKind::Server, Some(self.server(host)));
                         continue;
                     }
                     let server = self.sites.get(&host).or_else(|| self.names.get(&host));
-                    add(SubjectKind::Server, server.cloned());
+                    implied.extend(server.cloned());
                     add(kind, Some(host));
                 }
                 SubjectKind::Image => add(kind, image(&value)),
@@ -108,6 +125,18 @@ impl Known {
                 SubjectKind::Advisory => add(kind, advisory(&value)),
             }
         }
+        implied.sort();
+        implied.dedup();
+        let kind = SubjectKind::Server;
+        implied.retain(|name| {
+            !settled
+                .iter()
+                .any(|one| one.kind == kind && one.value == *name)
+        });
+        settled.extend(implied.iter().map(|name| Subject {
+            kind,
+            value: name.clone(),
+        }));
         settled.sort();
         settled.dedup();
         // A website may have added its server.
@@ -117,7 +146,7 @@ impl Known {
             settled.truncate(Details::MAX_ABOUT);
             settled.sort();
         }
-        settled
+        (settled, implied)
     }
 
     fn server(&self, host: String) -> String {
@@ -131,8 +160,14 @@ pub fn is_server(text: &str) -> bool {
     host(text).is_some()
 }
 
+/// It may say in which network it is: "fe80::1%eth0.10".
+fn is_address(host: &str) -> bool {
+    let address = host.split('%').next().unwrap_or_default();
+    address.parse::<IpAddr>().is_ok()
+}
+
 /// The scheme of a URL, and the rest. Another URL may be in what comes after a path.
-fn scheme(text: &str) -> Option<(&str, &str)> {
+pub fn scheme(text: &str) -> Option<(&str, &str)> {
     text.split_once("://").filter(|(scheme, _)| {
         scheme.starts_with(|first: char| first.is_ascii_alphabetic())
             && scheme
@@ -151,12 +186,13 @@ fn host(text: &str) -> Option<String> {
         }
         None => &*text,
     };
-    let address = |text: &str| text.parse::<IpAddr>().ok();
+    // The dot at the end of a whole name.
+    let address = |text: &str| text.trim_end_matches('.').parse::<IpAddr>().ok();
     // "[prod] db" is a name, and not an address with its port. One may have a zone.
     let inside = text.strip_prefix('[').and_then(|rest| rest.split_once(']'));
     let inside = inside
         .map(|(inside, _)| inside)
-        .filter(|inside| address(inside.split('%').next().unwrap_or_default()).is_some());
+        .filter(|inside| is_address(inside));
     let host = if let Some(inside) = inside {
         inside
     } else if address(text).is_some() {
@@ -311,7 +347,14 @@ mod tests {
             (Machine, "shop.example.com", "server edge-1"),
             (Machine, "[2001:db8::1]:9100", "server 2001:db8::1"),
             (Machine, "[fe80::1%eth0]:9100", "server fe80::1%eth0"),
+            (
+                Site,
+                "http://[fe80::1%eth0.10]:8080",
+                "server fe80::1%eth0.10",
+            ),
             (Machine, "[prod] db", "server [prod] db"),
+            (Machine, "https://127.0.0.1.:8080", ""),
+            (Machine, "10.20.0.9.", "server 10.20.0.9"),
             (Machine, "[prod] web:9100", "server [prod] web"),
             (Machine, "2001:db8::1", "server 2001:db8::1"),
             (Machine, "My NAS", "server my nas"),

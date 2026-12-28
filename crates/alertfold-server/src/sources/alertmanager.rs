@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, about_url};
 
 #[derive(Deserialize)]
 struct Payload {
@@ -91,12 +91,11 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
         .into_iter()
         .find_map(label)
     {
-        let kind = if server.contains("://") {
-            SubjectKind::Site
+        details = if server.contains("://") {
+            about_url(details, server)
         } else {
-            SubjectKind::Server
+            details.about(SubjectKind::Server, server)
         };
-        details = details.about(kind, server);
     }
     if let Some(image) = label("image") {
         details = details.about(SubjectKind::Image, image);
@@ -156,6 +155,25 @@ mod tests {
         assert_eq!(details.summary, "db-1 is down");
         assert_eq!(details.service.as_deref(), Some("db-1"));
         assert_eq!(details.links.len(), 2);
+    }
+
+    #[test]
+    fn what_a_probe_asked_is_a_website_or_a_server() {
+        use SubjectKind::{Server, Site};
+        for (instance, expected) in [
+            ("db-1.example.com:9100", vec![Server]),
+            ("https://shop.example.com/login", vec![Site]),
+            (
+                "shop.example.com/login?next=https://a.example.com",
+                vec![Site],
+            ),
+            ("tcp://db-1.example.com:5432", vec![Server, Site]),
+            ("ICMP://db-1.example.com", vec![Server, Site]),
+        ] {
+            let details = one(serde_json::json!({ "instance": instance }), None);
+            let kinds: Vec<_> = details.about.iter().map(|about| about.kind).collect();
+            assert_eq!(kinds, expected, "{instance}");
+        }
     }
 
     #[test]

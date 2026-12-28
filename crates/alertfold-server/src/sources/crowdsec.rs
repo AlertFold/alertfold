@@ -140,6 +140,8 @@ impl Alert {
         });
         // Without the address of who did it, nothing says that it is an attack, and it would
         // be related to what fails on the same server or website.
+        // It is not of only one if others were banned with it.
+        let several = targets.len() > 1;
         let address = source
             .scope
             .is_some_and(|scope| scope.eq_ignore_ascii_case("ip"))
@@ -158,14 +160,16 @@ impl Alert {
         if let Some(service) = service {
             details = details.service(service);
         }
-        if let Some(site) = site.filter(|_| address) {
+        if let Some(site) = site.filter(|_| address && !several) {
             details = details.about(SubjectKind::Site, site);
         }
         if address {
             details = details
                 .link("CrowdSec", format!("https://app.crowdsec.net/cti/{value}"))
-                .about(SubjectKind::Address, &value)
-                .label("ip", value);
+                .label("ip", &value);
+        }
+        if address && !several {
+            details = details.about(SubjectKind::Address, value);
             for server in servers {
                 details = details.about(SubjectKind::Server, server);
             }
@@ -458,6 +462,20 @@ mod tests {
             assert_eq!(details.about.len(), expected, "{scope}");
             assert_eq!(details.labels["server"], "app-1");
             assert_eq!(details.service.as_deref(), Some("shop.example.com"));
+        }
+    }
+
+    #[test]
+    fn a_list_of_addresses_is_not_about_one() {
+        let events = json!([{"meta": [{"key": "target_fqdn", "value": "shop.example.com"}]}]);
+        let ban = |value: &str| json!({"type": "ban", "value": value, "scope": "Ip"});
+        for (others, expected) in [
+            (vec![ban("198.51.100.23"), ban("198.51.100.40")], 0),
+            (vec![ban("198.51.100.23"), ban("198.51.100.23")], 4),
+        ] {
+            let details = with(json!({"events": events, "decisions": others}));
+            assert_eq!(details.about.len(), expected);
+            assert_eq!(details.labels["ip"], "198.51.100.23");
         }
     }
 

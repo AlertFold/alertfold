@@ -512,6 +512,7 @@ mod tests {
 
     async fn report(worker: &Worker, event: Event) {
         let events = vec![Routed {
+            implied: Vec::new(),
             event,
             destinations: vec!["ops".into()],
         }];
@@ -624,6 +625,7 @@ mod tests {
         let worker = worker(&fake);
         let store = &worker.store;
         let event = Routed {
+            implied: Vec::new(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -650,6 +652,7 @@ mod tests {
                 .unwrap()
         );
         let end = Routed {
+            implied: Vec::new(),
             event: Event::resolved("backup"),
             destinations: Vec::new(),
         };
@@ -689,6 +692,7 @@ mod tests {
         let now = Timestamp::now();
         let yesterday = now - SignedDuration::from_hours(24);
         let event = Routed {
+            implied: Vec::new(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -922,6 +926,7 @@ mod tests {
         // Ask what is due one second before the retry, regardless of how long the test takes.
         let before = retry - SignedDuration::from_secs(1);
         let event = Routed {
+            implied: Vec::new(),
             event: other("cleanup", Severity::Warning),
             destinations: vec!["ops".into()],
         };
@@ -1018,6 +1023,7 @@ mod tests {
         report(&worker, other("a", Severity::Warning)).await;
         let events = [Event::resolved("a"), other("b", Severity::Warning)];
         let events = events.map(|event| Routed {
+            implied: Vec::new(),
             event,
             destinations: vec!["ops".into()],
         });
@@ -1070,6 +1076,7 @@ mod tests {
         async fn arrive(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                implied: Vec::new(),
                 event,
                 destinations: vec!["ops".into()],
             });
@@ -1082,6 +1089,7 @@ mod tests {
         async fn elsewhere(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                implied: Vec::new(),
                 event,
                 destinations: Vec::new(),
             });
@@ -2093,6 +2101,7 @@ mod tests {
             ] {
                 story.wait_until(minute * 60);
                 let events = vec![Routed {
+                    implied: Vec::new(),
                     event: other("a", severity),
                     destinations: destinations.into_iter().map(String::from).collect(),
                 }];
@@ -2245,6 +2254,7 @@ mod tests {
         story.ends(35).await;
         story.wait_until(40 * 60);
         let events = vec![Routed {
+            implied: Vec::new(),
             event: other("a", Severity::Info),
             destinations: Vec::new(),
         }];

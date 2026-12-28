@@ -3,9 +3,9 @@
 //! reads `name=value` lines instead, and `errors`, which goes last, may have
 //! any number of them.
 
-use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
+use alertfold_sdk::{Details, Event, Nature, Severity};
 
-use super::{SourceError, about_host};
+use super::{SourceError, about_url};
 
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let body = String::from_utf8_lossy(body);
@@ -46,15 +46,8 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             .service(name)
             .link("Endpoint", field("url").unwrap_or_default());
             // That of a DNS endpoint is only who it asks, and has no scheme.
-            if let Some(url) = field("url")
-                && let Some((scheme, _)) = url.split_once("://")
-            {
-                let is = |page: &&str| scheme.eq_ignore_ascii_case(page);
-                details = if ["http", "https", "ws", "wss"].iter().any(is) {
-                    details.about(SubjectKind::Site, url)
-                } else {
-                    about_host(details, url)
-                };
+            if let Some(url) = field("url").filter(|url| url.contains("://")) {
+                details = about_url(details, url);
             }
             for label in ["group", "probe"] {
                 if let Some(value) = field(label) {
@@ -69,6 +62,8 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
 
 #[cfg(test)]
 mod tests {
+    use alertfold_sdk::SubjectKind;
+
     use super::*;
 
     #[test]

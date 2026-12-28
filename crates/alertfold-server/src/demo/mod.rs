@@ -199,6 +199,7 @@ async fn before(
         What::Tells(event) => {
             let destinations = Vec::new();
             let told = Routed {
+                implied: known.implied(&event),
                 event: known.read(event),
                 destinations,
             };

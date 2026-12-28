@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use alertfold_sdk::{Details, Event, Nature, Severity, Subject};
+use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
@@ -105,11 +105,12 @@ impl Store for Sqlite {
         }
         let others = to_json(&others)?;
         self.run(move |t| {
-            let mut all = BTreeMap::<i64, Vec<Subject>>::new();
+            // And apart, the servers that are only known because of a website.
+            let mut all = BTreeMap::<i64, (Vec<Subject>, Vec<String>)>::new();
             // Only what may change, with all the rest that it is about, which counts for
             // how many it may be.
             let mut rows = t.prepare(
-                "SELECT incident_id, kind, value FROM subjects WHERE incident_id IN (
+                "SELECT incident_id, kind, value, implied FROM subjects WHERE incident_id IN (
                      SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
                          AND value IN (SELECT value FROM json_each(?1)))",
             )?;
@@ -118,18 +119,41 @@ impl Store for Sqlite {
                 let kind = required(row, "kind", parse)?;
                 let value = row.get("value")?;
                 let about = all.entry(row.get("incident_id")?).or_default();
-                about.push(Subject { kind, value });
+                if row.get("implied")? {
+                    about.1.push(value);
+                } else {
+                    about.0.push(Subject { kind, value });
+                }
             }
             let mut messages = BTreeMap::<i64, String>::new();
-            for (id, mut old) in all {
+            let server = |value: &String| Subject {
+                kind: SubjectKind::Server,
+                value: value.clone(),
+            };
+            for (id, (said, mut before)) in all {
+                before.sort();
+                let mut old = said.clone();
+                old.extend(before.iter().map(server));
                 old.sort();
-                let new = known.settle(old.clone());
+                let (mut new, mut implied) = known.settle_with(said.clone());
+                // A website that is on no server now does not change what it was on: only
+                // what comes from now on.
+                if implied.is_empty() && !before.is_empty() {
+                    let was = known.settle(before.iter().map(server).collect());
+                    implied = was.into_iter().map(|one| one.value).collect();
+                    implied.retain(|name| !new.contains(&server(name)));
+                    new.extend(implied.iter().map(server));
+                    new.sort();
+                }
                 // Nearly always, because it is done each time that it starts.
-                if new == old {
+                if new == old && implied == before {
                     continue;
                 }
                 t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
-                is_about(t, id, &new)?;
+                is_about(t, id, &new, &implied)?;
+                if new == old {
+                    continue;
+                }
                 let mut its = t.prepare_cached(
                     // One without a key is only there until its end is told.
                     "UPDATE shared_messages SET renamed = renamed | 1
@@ -165,6 +189,7 @@ impl Store for Sqlite {
             )?;
             for Routed {
                 event,
+                implied,
                 destinations,
             } in &events
             {
@@ -173,9 +198,11 @@ impl Store for Sqlite {
                     now: now.as_millisecond(),
                 };
                 match event {
-                    Event::Firing(details) => at.report(t, Status::Open, details, destinations)?,
+                    Event::Firing(details) => {
+                        at.report(t, Status::Open, details, implied, destinations)?
+                    }
                     Event::Notice(details) => {
-                        at.report(t, Status::Notice, details, destinations)?
+                        at.report(t, Status::Notice, details, implied, destinations)?
                     }
                     Event::Resolved { key } => at.resolve(t, key)?,
                 }
@@ -898,6 +925,7 @@ impl Place<'_> {
         t: &Transaction<'_>,
         status: Status,
         details: &Details,
+        implied: &[String],
         destinations: &[String],
     ) -> Result<()> {
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
@@ -967,7 +995,7 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
-        self.is_now_about(t, id, &details.about)?;
+        self.is_now_about(t, id, &details.about, implied)?;
         let mut added = 0;
         for destination in destinations {
             added += t.execute(
@@ -983,7 +1011,13 @@ impl Place<'_> {
     }
 
     /// Nobody needs to know if this changes, but it may not go in the same message.
-    fn is_now_about(&self, t: &Transaction<'_>, id: i64, about: &[Subject]) -> Result<()> {
+    fn is_now_about(
+        &self,
+        t: &Transaction<'_>,
+        id: i64,
+        about: &[Subject],
+        implied: &[String],
+    ) -> Result<()> {
         let mut old = t
             .prepare_cached("SELECT kind, value FROM subjects WHERE incident_id = ?1")?
             .query_map(params![id], |row| {
@@ -996,10 +1030,17 @@ impl Place<'_> {
         new.sort();
         new.dedup();
         if new == old {
+            // It may be said now by who knows it.
+            t.execute(
+                "UPDATE subjects SET implied = NOT implied
+                 WHERE incident_id = ?1 AND kind = 'server'
+                   AND implied <> (value IN (SELECT value FROM json_each(?2)))",
+                params![id, to_json(&implied)?],
+            )?;
             return Ok(());
         }
         t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
-        is_about(t, id, &new)?;
+        is_about(t, id, &new, implied)?;
         // What a message told stays in it.
         t.execute(
             "UPDATE deliveries SET moved = 1
@@ -1081,12 +1122,13 @@ impl Place<'_> {
     }
 }
 
-fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject]) -> Result<()> {
+fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject], implied: &[String]) -> Result<()> {
     let mut insert = t.prepare_cached(
-        "INSERT OR IGNORE INTO subjects (incident_id, kind, value) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO subjects (incident_id, kind, value, implied) VALUES (?1, ?2, ?3, ?4)",
     )?;
     for Subject { kind, value } in about {
-        insert.execute(params![id, kind.as_str(), value])?;
+        let implied = *kind == SubjectKind::Server && implied.contains(value);
+        insert.execute(params![id, kind.as_str(), value, implied])?;
     }
     Ok(())
 }
@@ -1613,11 +1655,13 @@ fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> 
     )?;
     // The message told the last time, and may still have to say that it ended.
     t.execute(
-        "INSERT INTO deliveries (incident_id, destination, revision, status, severity, back_as,
+        "INSERT INTO deliveries (incident_id, destination, revision, status, severity, heard,
+                                 knows, back_as,
                                  attempts, last_error, failed_as, next_attempt_at, shared_id)
-         SELECT p.id, d.destination, p.revision - 1, p.status, p.severity, p.returned_as,
-                d.attempts, d.last_error, d.failed_as, d.next_attempt_at, d.shared_id
-         FROM deliveries d JOIN incidents p ON p.id = d.instead_of
+         SELECT p.id, d.destination, p.revision - 1, d.instead_of ->> 'status',
+                d.instead_of ->> 'severity', d.instead_of ->> 'heard',
+                d.instead_of ->> 'knows', p.returned_as, d.attempts, d.last_error, d.failed_as, d.next_attempt_at, d.shared_id
+         FROM deliveries d JOIN incidents p ON p.id = d.instead_of ->> 'incident'
          WHERE d.incident_id = ?1 AND d.destination = ?2
          ON CONFLICT DO NOTHING",
         params![incident, destination],
@@ -1710,7 +1754,9 @@ impl Previous {
         t.execute(
             "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error, failed_as = p.failed_as,
                     next_attempt_at = max(d.next_attempt_at, p.next_attempt_at),
-                    instead_of = iif(p.status IS NULL, p.instead_of, p.incident_id)
+                    instead_of = iif(p.status IS NULL, p.instead_of, json_object(
+                        'incident', p.incident_id, 'status', p.status,
+                        'severity', p.severity, 'heard', p.heard, 'knows', p.knows))
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
                AND p.incident_id = ?1 AND p.destination = ?2",
@@ -2056,8 +2102,7 @@ mod tests {
     async fn a_resurrected_group_gets_no_key_when_its_server_gets_a_name() {
         let store = Sqlite::in_memory().unwrap();
         let rules = "by = [\"server\"]";
-        let down = details("db-1", Severity::Warning)
-            .about(alertfold_sdk::SubjectKind::Server, "10.20.0.31");
+        let down = details("db-1", Severity::Warning).about(SubjectKind::Server, "10.20.0.31");
         send(&store, Event::Firing(down), 0).await;
         share(&store, rules, 0).await;
         let group = crate::store::suite::next_group(&store, 0).await.unwrap();
@@ -2090,7 +2135,7 @@ mod tests {
             let rules = "by = [\"server\"]";
             let down = || {
                 let details = details("a", Severity::Warning);
-                Event::Firing(details.about(alertfold_sdk::SubjectKind::Server, "db-1"))
+                Event::Firing(details.about(SubjectKind::Server, "db-1"))
             };
             send(&store, down(), 0).await;
             share(&store, rules, 0).await;

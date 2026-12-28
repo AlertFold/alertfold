@@ -292,7 +292,7 @@ impl Subject {
         let text = self.value.trim();
         let (scheme, rest) = match text.find("://") {
             // Another one may be in what comes after a path.
-            Some(at) if !text[..at].contains(['/', '?', '#']) => text.split_at(at + 3),
+            Some(at) if !text[..at].contains(['/', '?', '#', ':']) => text.split_at(at + 3),
             _ => ("", text),
         };
         let ends: &[char] = match self.kind {
@@ -301,9 +301,17 @@ impl Subject {
             _ => return,
         };
         let mut name = rest.split(ends).next().unwrap_or_default();
-        if self.kind != SubjectKind::Repository {
-            // Nor who signs in.
-            name = name.rsplit('@').next().unwrap_or_default();
+        // Nor who signs in, which goes before the site.
+        let site = name.split('/').next().unwrap_or_default();
+        if self.kind != SubjectKind::Repository || !scheme.is_empty() {
+            name = &name[site.rfind('@').map_or(0, |at| at + 1)..];
+        }
+        // Here it is known which part is the name, and what comes after is one of its files.
+        if self.kind == SubjectKind::Repository
+            && name.starts_with("github.com/")
+            && let Some((end, _)) = name.match_indices('/').nth(2)
+        {
+            name = &name[..end];
         }
         self.value = format!("{scheme}{name}");
     }
@@ -420,6 +428,21 @@ mod tests {
                 SubjectKind::Repository,
                 format!("https://github.com/acme/shop?q={long}"),
                 Some("https://github.com/acme/shop"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://user:{long}@git.example.com/acme/shop.git"),
+                Some("https://git.example.com/acme/shop.git"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://github.com/acme/shop/blob/main/{long}"),
+                Some("https://github.com/acme/shop"),
+            ),
+            (
+                SubjectKind::Repository,
+                format!("https://git.example.com/acme/{long}"),
+                None,
             ),
             // Half a name would be another one.
             (
