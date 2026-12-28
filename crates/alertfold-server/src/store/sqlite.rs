@@ -679,9 +679,10 @@ fn act(
                  SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
                 params![id, until, who],
             )?;
-            // If nobody heard that it is back, they will when the silence ends.
+            // They will hear of it when the silence ends, or if it gets worse than what is
+            // silenced, however bad it was the other times.
             t.execute(
-                "UPDATE deliveries SET knows = 0 WHERE incident_id = ?1 AND status IS NULL",
+                "UPDATE deliveries SET knows = 0 WHERE incident_id = ?1",
                 params![id],
             )?;
         }

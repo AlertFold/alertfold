@@ -1303,6 +1303,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_that_is_silenced_and_gets_worse_makes_a_sound_even_if_it_was_as_bad_before() {
+        for can_edit in [true, false] {
+            let story = Story::new(can_edit, "");
+            for minute in [0, 10, 20] {
+                story.at(minute, a(Severity::Critical)).await;
+                story.ends(minute + 5).await;
+            }
+            assert_eq!(sounds(&story.at(30, a(Severity::Info)).await), 0);
+            story.wait_until(35 * 60);
+            story.act(crate::store::Action::Silence(Some(3_600))).await;
+            assert_eq!(sounds(&story.work().await), 0);
+            let log = story.at(40, a(Severity::Critical)).await;
+            assert_eq!(sounds(&log), 1, "{can_edit} {log:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn among_others_that_are_open_only_the_third_time_makes_a_sound() {
         let story = Story::new(true, "window_seconds = 7200\nmax_minutes = 600");
         let both = vec![other("b", Severity::Warning), other("a", Severity::Warning)];
