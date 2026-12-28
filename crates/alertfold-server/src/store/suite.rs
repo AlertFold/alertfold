@@ -47,6 +47,7 @@ macro_rules! store_suite {
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
             a_silence_does_not_hide_what_gets_worse,
             what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
+            what_is_told_again_on_its_way_is_a_new_message,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -769,6 +770,47 @@ pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: 
         .await
         .unwrap();
     assert!(pending(&store, 1).await.is_none());
+}
+
+pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let event = |title: &str| {
+        let mut details = details("db-1", Severity::Warning);
+        details.title = title.into();
+        Event::Firing(details)
+    };
+    let again = |title: &str| Routed {
+        event: event(title),
+        hosts: Default::default(),
+        destinations: vec!["ops".into()],
+    };
+    send(&store, event("one"), 0).await;
+    told(&store, 0).await.unwrap();
+    // An edit is on its way when it has to be told again.
+    send(&store, event("two"), 1).await;
+    let edit = pending(&store, 1).await.unwrap();
+    assert!(edit.told.is_some());
+    store
+        .ingest_again("test", again("three"), at(2))
+        .await
+        .unwrap();
+    store
+        .delivered("ops", &edit, vec!["m1".into()])
+        .await
+        .unwrap();
+    let new = told(&store, 2).await.unwrap();
+    assert_eq!((new.told, new.incident.title.as_str()), (None, "three"));
+    // It counts once.
+    send(&store, event("four"), 3).await;
+    assert!(told(&store, 3).await.unwrap().told.is_some());
+    // Who is on it hears nothing new.
+    assert!(act(&store, new.incident.id, Action::Acknowledge, 4).await);
+    told(&store, 4).await;
+    store
+        .ingest_again("test", again("five"), at(5))
+        .await
+        .unwrap();
+    assert!(told(&store, 5).await.unwrap().told.is_some());
 }
 
 pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl AsyncFn() -> S) {

@@ -187,33 +187,28 @@ impl Store for Sqlite {
 
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()> {
         let source = source.to_owned();
+        self.run(move |t| take_in(t, &source, &events, now)).await
+    }
+
+    async fn ingest_again(&self, source: &str, event: Routed, now: Timestamp) -> Result<()> {
+        let source = source.to_owned();
         self.run(move |t| {
-            t.execute(
-                "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
-                 ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
-                params![source, now.as_millisecond()],
-            )?;
-            for Routed {
-                event,
-                hosts,
-                destinations,
-            } in &events
-            {
-                let at = Place {
-                    source: &source,
-                    now: now.as_millisecond(),
-                };
-                match event {
-                    Event::Firing(details) => {
-                        at.report(t, Status::Open, details, hosts, destinations)?
-                    }
-                    Event::Notice(details) => {
-                        at.report(t, Status::Notice, details, hosts, destinations)?
-                    }
-                    Event::Resolved { key } => at.resolve(t, key)?,
-                }
+            take_in(t, &source, std::slice::from_ref(&event), now)?;
+            let id: Option<i64> = t
+                .query_row(
+                    "UPDATE incidents SET revision = revision + 1
+                     WHERE source = ?1 AND key = ?2 AND status = 'open'
+                       AND acknowledged_by IS NULL
+                       AND id IN (SELECT id FROM known_incidents WHERE silenced_by IS NULL)
+                     RETURNING id",
+                    params![source, event.event.key()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match id {
+                Some(id) => tell_as_new(t, id, now.as_millisecond()),
+                None => Ok(()),
             }
-            Ok(())
         })
         .await
     }
@@ -300,23 +295,6 @@ impl Store for Sqlite {
         .await
     }
 
-    async fn tell_again(&self, id: i64, now: Timestamp) -> Result<()> {
-        self.run(move |t| {
-            let now = now.as_millisecond();
-            let told = t.execute(
-                "UPDATE incidents SET revision = revision + 1
-                 WHERE id = ?1 AND status = 'open' AND acknowledged_by IS NULL
-                   AND id IN (SELECT id FROM known_incidents WHERE silenced_by IS NULL)",
-                params![id],
-            )?;
-            if told > 0 {
-                tell_as_new(t, id, now)?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
     async fn next_pending(
         &self,
         destination: &str,
@@ -329,7 +307,7 @@ impl Store for Sqlite {
             share(t, &destination, &grouping, now)?;
             let next = t
                 .query_row(
-                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity,
+                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again,
                             d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                             (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -1226,6 +1204,32 @@ fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
     Ok(hosts.map(to_json).transpose()?)
 }
 
+/// Keeps what a source sent.
+fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp) -> Result<()> {
+    t.execute(
+        "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
+         ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
+        params![source, now.as_millisecond()],
+    )?;
+    for Routed {
+        event,
+        hosts,
+        destinations,
+    } in events
+    {
+        let at = Place {
+            source,
+            now: now.as_millisecond(),
+        };
+        match event {
+            Event::Firing(details) => at.report(t, Status::Open, details, hosts, destinations)?,
+            Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
+            Event::Resolved { key } => at.resolve(t, key)?,
+        }
+    }
+    Ok(())
+}
+
 /// Makes a sound with it, as if nobody had heard of it.
 fn tell_as_new(t: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
     t.execute(
@@ -1236,6 +1240,7 @@ fn tell_as_new(t: &Transaction<'_>, id: i64, now: i64) -> Result<()> {
     )?;
     t.execute(
         "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
+                again = again + (shared_id IS NULL),
                 status = iif(shared_id IS NULL, NULL, status),
                 severity = iif(shared_id IS NULL, NULL, severity)
          WHERE incident_id = ?1",
@@ -2000,6 +2005,7 @@ fn pending(row: &Row<'_>) -> rusqlite::Result<Pending> {
         heard: optional(row, "heard", parse)?,
         knows: row.get("knows")?,
         silences: row.get("silences")?,
+        again: row.get("told_again")?,
         tell_at: row
             .get::<_, Option<i64>>("tell_at")?
             .map(time)
@@ -2044,7 +2050,7 @@ fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
         .prepare(
-            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.refs,
+            "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                     (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
              FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -2104,8 +2110,11 @@ fn told(
                                  next_attempt_at, shared_id, heard, knows, tell_at)
          SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents WHERE id = ?1
          ON CONFLICT DO UPDATE SET
-             revision = excluded.revision, status = excluded.status,
-             severity = excluded.severity, refs = excluded.refs,
+             revision = excluded.revision, refs = excluded.refs,
+             -- If it had to be told again since, this message does not count.
+             status = iif(again > ?11, NULL, excluded.status),
+             severity = iif(again > ?11, NULL, excluded.severity),
+             again = max(again - ?11, 0),
              heard = excluded.heard, knows = excluded.knows,
              tell_at = excluded.tell_at, next_attempt_at = 0,
              attempts = 0, last_error = NULL, failed_as = NULL,
@@ -2122,6 +2131,7 @@ fn told(
             heard.map(Severity::as_str),
             pending.knows && same,
             pending.tell_at.map(Timestamp::as_millisecond),
+            pending.again,
         ],
     )?;
     Ok(())

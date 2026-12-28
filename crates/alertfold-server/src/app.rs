@@ -1,12 +1,12 @@
 //! Puts the pieces together from the configuration.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use alertfold_sdk::{Event, Nature};
+use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::{SignedDuration, Timestamp};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -35,7 +35,10 @@ use crate::{
     grouping::{Attacks, Grouping},
     jobs::{self, Jobs},
     modules::{
-        attacks::{self, watch::SOURCE},
+        attacks::{
+            self,
+            watch::{Audience, Listens},
+        },
         crowdsec::health::Engine,
     },
     routing,
@@ -301,44 +304,46 @@ impl App {
         rules.map_or(Attacks::Each, |rules| rules.attacks)
     }
 
-    /// Keeps what Alertfold itself says about attacks. It goes where the attacks do,
-    /// if `wants` says so of the destination: whether its messages can change, and how
-    /// it hears of attacks.
-    pub async fn tell_of_attacks(
-        &self,
-        events: Vec<Event>,
-        now: Timestamp,
-        wants: impl Fn(bool, Attacks) -> bool,
-    ) -> Result<(), StoreError> {
+    /// Who hears of attacks this severe, but not of each. Those that hear of the same
+    /// sources go together: what one of them told is not for the rest.
+    pub fn audiences(&self, severity: Severity) -> Vec<Audience> {
         let sources = self.settings.sources.iter();
         let sources: Vec<_> = sources
             .filter(|source| attacks::tool(source.kind).is_some())
+            .map(|source| {
+                let nature = source.nature.unwrap_or(Nature::Security);
+                let details = Details::new("", nature, severity, "");
+                let to = routing::destinations(&self.settings, source, &details);
+                (source, nature, to)
+            })
             .collect();
-        let events = events.into_iter().map(|event| {
-            let mut destinations = Vec::new();
-            if let Event::Firing(details) | Event::Notice(details) = &event {
-                for source in &sources {
-                    let mut details = details.clone();
-                    details.nature = source.nature.unwrap_or(details.nature);
-                    for name in routing::destinations(&self.settings, source, &details) {
-                        let mut all = self.settings.destinations.iter().zip(&self.channels);
-                        let can_edit = all.any(|(one, to)| one.name == name && to.can_edit());
-                        let how = self.attacks(&name, details.nature);
-                        if wants(can_edit, how) && !destinations.contains(&name) {
-                            destinations.push(name);
-                        }
-                    }
+        let mut audiences: Vec<Audience> = Vec::new();
+        for (destination, channel) in self.settings.destinations.iter().zip(&self.channels) {
+            for &nature in Nature::ALL {
+                let how = self.attacks(&destination.name, nature);
+                let of = sources
+                    .iter()
+                    .filter(|(_, its, to)| *its == nature && to.contains(&destination.name));
+                let of: BTreeSet<_> = of.map(|(source, ..)| source.name.clone()).collect();
+                if of.is_empty() || how == Attacks::Each {
+                    continue;
+                }
+                let listener = Listens {
+                    name: destination.name.clone(),
+                    can_edit: channel.can_edit(),
+                    how,
+                };
+                match audiences.iter_mut().find(|one| one.sources == of) {
+                    Some(audience) => audience.destinations.push(listener),
+                    None => audiences.push(Audience {
+                        sources: of,
+                        nature,
+                        destinations: vec![listener],
+                    }),
                 }
             }
-            Routed {
-                event,
-                hosts: Default::default(),
-                destinations,
-            }
-        });
-        self.store.ingest(SOURCE, events.collect(), now).await?;
-        self.ring();
-        Ok(())
+        }
+        audiences
     }
 
     /// There may be something to tell.

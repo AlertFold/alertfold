@@ -82,6 +82,8 @@ pub struct Pending {
     /// How many times somebody silenced it. If there is one more once it is told, what
     /// it says of `heard` and `knows` is old.
     pub silences: i64,
+    /// How many times it had to be told as if it was new, on its own.
+    pub again: i64,
     /// Since when it is this severe, or worse, and nobody was on it and left it. Only of
     /// one that may have a reminder: of the rest, since it opened.
     pub since: Timestamp,
@@ -216,9 +218,9 @@ pub trait Store: Send + Sync {
     /// as if it was new.
     async fn wake(&self, now: Timestamp) -> Result<usize>;
 
-    /// Tells an open incident again, as if it was new, unless somebody is on it or
-    /// silenced it.
-    async fn tell_again(&self, id: i64, now: Timestamp) -> Result<()>;
+    /// The same with one that is open, and tells it as if it was new, unless somebody is
+    /// on it or silenced it.
+    async fn ingest_again(&self, source: &str, event: Routed, now: Timestamp) -> Result<()>;
 
     /// The next thing to tell a destination, the most severe first.
     async fn next_pending(

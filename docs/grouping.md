@@ -306,6 +306,10 @@ Web and mail attacks are one type each. The others have the name of their scenar
 > Telegram and Discord only make a sound for critical alerts unless you change `sound_from`. To hear
 > when there are many more attacks than usual, set `sound_from = "warning"`.
 
+Each destination only hears of the sources that it gets alerts from. If those are not the same for
+all of them, there is one message of the day, and one alert, for each group of sources. If Alertfold
+was off when a day ended, it sends that message later, for up to 7 days.
+
 Days begin at midnight in the time zone of the server, which is UTC in a container unless you set
 `TZ`. Destinations without `grouping`, and webhooks, get every attack and nothing else. The Attacks
 page of the web interface always lists them all, and the message of the day and the alerts about

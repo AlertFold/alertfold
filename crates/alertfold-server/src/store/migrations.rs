@@ -110,6 +110,9 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE shared_messages ADD COLUMN critical_from INTEGER NOT NULL DEFAULT 0;
      -- What `not_before` was, if a critical alert brought it forward.
      ALTER TABLE shared_messages ADD COLUMN put_off_until INTEGER;",
+    // 12: what is told again while its message is on its way.
+    "-- How many times it has to be told as if it was new, if it shares no message.
+     ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
