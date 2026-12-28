@@ -37,7 +37,10 @@ const LINK = 'underline underline-offset-4'
 const HEAD = 'font-normal text-muted-foreground first:pl-0 last:pr-0'
 const CELL = 'align-top first:pl-0 last:pr-0'
 
-function ConfigArea(props: { page: 'destinations' | 'sources'; children: (data: Overview) => ReactNode }) {
+export function ConfigArea(props: {
+  page: 'destinations' | 'sources' | 'playground'
+  children: (data: Overview) => ReactNode
+}) {
   const { t } = useI18n()
   const { data, isError } = useQuery(overviewQuery)
   return (
@@ -51,9 +54,9 @@ function ConfigArea(props: { page: 'destinations' | 'sources'; children: (data: 
           <Link to="/config/sources" {...tab(props.page === 'sources')}>
             {t('config-tab-sources')}
           </Link>
-          <a href="/playground" className={tab(false).className}>
+          <Link to="/playground" {...tab(props.page === 'playground')}>
             {t('config-tab-playground')}
-          </a>
+          </Link>
         </>
       }
     >

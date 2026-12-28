@@ -67,17 +67,11 @@ fn file(path: &str, asked: &HeaderMap, cache: &'static str) -> Response {
     }
 }
 
-/// Of the playground, with the font of the other pages if they are in this build.
-pub async fn style() -> impl IntoResponse {
-    let mut css = include_str!("../templates/style.css").to_owned();
-    let font = Files::iter().find(|name| name.contains("-latin-wdth-") && name.ends_with(".woff2"));
-    if let Some(name) = font {
-        css.push_str(&format!(
-            "@font-face {{ font-family: \"Special Gothic Variable\"; font-weight: 400 700; \
-             font-stretch: 75% 125%; font-display: swap; src: url(/{name}) format(\"woff2\"); }}\n"
-        ));
-    }
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css)
+/// Light or dark. It is not one of the scripts of the pages because it has to run
+/// before anything is drawn.
+pub async fn theme() -> impl IntoResponse {
+    let headers = [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")];
+    (headers, include_str!("../templates/theme.js"))
 }
 
 /// Another website open in the same browser cannot use this one. The JSON already

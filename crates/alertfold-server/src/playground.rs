@@ -1,5 +1,5 @@
-//! The page to try messages. It keeps nothing: what is written there goes to
-//! the configuration by hand.
+//! What the page to try messages asks for. It keeps nothing: what is written there
+//! goes to the configuration by hand.
 
 use std::{
     collections::BTreeMap,
@@ -8,12 +8,11 @@ use std::{
 };
 
 use alertfold_sdk::{Details, Event, Link, Nature, Severity};
-use askama::Template;
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, Response},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -23,102 +22,18 @@ use crate::{
     app::App,
     channels::{Channel, telegram::template},
     incident::{Incident, Silence, Status},
-    modules,
-    store::{Filter, StoreError},
     web,
 };
 
-/// Real alerts to choose from, open and closed.
-const MAX_REAL: u32 = 20;
 /// Whoever sees the page can press the button.
 const BETWEEN_TESTS: Duration = Duration::from_secs(2);
 
-/// Its scripts are Alertfold's own, and only talk to it.
-const POLICY: &str = "default-src 'none'; style-src 'self'; script-src 'self'; \
-                      font-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; \
-                      frame-ancestors 'none'";
-
-#[derive(Template)]
-#[template(path = "playground.html")]
-struct Page<'a> {
-    destinations: Vec<&'a str>,
-    natures: Vec<(&'static str, &'static str)>,
-    real: Vec<Incident>,
-    crowdsec: bool,
-    demo: bool,
-}
-
-pub async fn index(State(app): State<Arc<App>>) -> Response {
-    let html = match page(&app).await {
-        Ok(page) => page.render().map_err(|e| e.to_string()),
-        Err(error) => Err(error.to_string()),
-    };
-    match html {
-        Ok(html) => {
-            let headers = [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::CONTENT_SECURITY_POLICY, POLICY),
-            ];
-            (headers, Html(html)).into_response()
-        }
-        Err(error) => {
-            error!(error, "cannot show the playground");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
-}
-
-pub async fn script() -> impl IntoResponse {
-    javascript(include_str!("../templates/playground.js"))
-}
-
-/// Of all the pages, and not only of this one.
-pub async fn theme() -> impl IntoResponse {
-    javascript(include_str!("../templates/theme.js"))
-}
-
-pub async fn editor() -> impl IntoResponse {
-    javascript(include_str!("../templates/editor.js"))
-}
-
-pub async fn markup() -> impl IntoResponse {
-    javascript(include_str!("../templates/markup.js"))
-}
-
-fn javascript(code: &'static str) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        code,
-    )
-}
-
-async fn page(app: &App) -> Result<Page<'_>, StoreError> {
-    let mut real = Vec::new();
-    for open in [true, false] {
-        let filter = Filter::default();
-        real.extend(app.store.incidents(open, filter, MAX_REAL).await?);
-    }
-    Ok(Page {
-        destinations: app
-            .settings
-            .destinations
-            .iter()
-            .map(|destination| destination.name.as_str())
-            .collect(),
-        natures: Nature::ALL
-            .iter()
-            .map(|&nature| (nature.as_str(), web::title(nature)))
-            .collect(),
-        real,
-        crowdsec: !modules::sources(&app.settings).is_empty(),
-        demo: app.settings.demo,
-    })
-}
-
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Try {
     destination: String,
     /// A real alert, instead of an example of this nature and severity.
+    #[cfg_attr(test, ts(type = "number | null"))]
     incident: Option<i64>,
     nature: Nature,
     severity: Severity,
@@ -133,6 +48,7 @@ pub struct Try {
 /// Empty is as if the alert did not have it.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 struct Values {
     title: Option<String>,
     summary: Option<String>,
@@ -140,7 +56,9 @@ struct Values {
     source: Option<String>,
     labels: Option<BTreeMap<String, String>>,
     links: Option<Vec<Link>>,
+    #[cfg_attr(test, ts(optional, type = "number"))]
     count: Option<i64>,
+    #[cfg_attr(test, ts(optional, type = "number"))]
     episode: Option<i64>,
     // Text, to be able to say which one is wrong.
     recurring_since: Option<String>,
@@ -233,6 +151,7 @@ fn time(name: &str, text: &str) -> Result<Timestamp, String> {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 struct Preview {
     /// The one used, if this channel has templates.
     template: Option<String>,
@@ -243,6 +162,7 @@ struct Preview {
     config: Option<String>,
     nature: Nature,
     /// What each variable is worth.
+    #[cfg_attr(test, ts(as = "template::Variables<'static>"))]
     values: serde_json::Value,
 }
 
@@ -408,15 +328,35 @@ fn quote(template: &str) -> String {
     }
 }
 
+/// For the pages.
+#[cfg(test)]
+pub fn types(config: &ts_rs::Config) -> [String; 4] {
+    use ts_rs::TS;
+    [
+        template::Variables::decl(config),
+        Values::decl(config),
+        Try::decl(config),
+        Preview::decl(config),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_variable_can_be_seen_and_added() {
-        let page = include_str!("../templates/playground.html");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/components/playground-values.tsx"
+        );
+        let page = std::fs::read_to_string(path).unwrap();
         for name in template::VARIABLES {
-            assert!(page.contains(&format!("\"{name}\"")), "{name}");
+            // In a row of its own, or in the list of those that are worked out.
+            let shown = page.contains(&format!("{{ name: '{name}',"))
+                || page.contains(&format!("\n    name: '{name}',"))
+                || page.contains(&format!("\n  '{name}',\n"));
+            assert!(shown, "{name}");
         }
     }
 

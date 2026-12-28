@@ -1,7 +1,17 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import type { Filter } from './filter'
 import type { AttackFilter } from './crowdsec'
-import type { Act, Crowdsec, EngineHealth, History, Incident, IncidentPage, Overview } from './types'
+import type {
+  Act,
+  Crowdsec,
+  EngineHealth,
+  History,
+  Incident,
+  IncidentPage,
+  Overview,
+  Preview,
+  Try,
+} from './types'
 
 /** How often everything is read again. */
 const REFRESH = 15_000
@@ -65,6 +75,34 @@ export const historyQuery = (days: number, filter: Filter) =>
     refetchInterval: REFRESH * (days > 7 ? 4 : 1),
     placeholderData: keepPreviousData,
   })
+
+/** Some to try messages with, of any source. They stay while the page is open. */
+export const samplesQuery = queryOptions({
+  queryKey: ['samples'],
+  queryFn: async ({ signal }) => {
+    const some = (open: boolean) => read<Incident[]>('incidents', { open, limit: 20 }, signal)
+    return (await Promise.all([some(true), some(false)])).flat()
+  },
+  staleTime: Infinity,
+  gcTime: 0,
+})
+
+/** What is wrong is said by the server, to be shown as it is. */
+async function tryOut(what: 'preview' | 'send', body: Try, signal?: AbortSignal) {
+  const response = await fetch(`/playground/${what}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!response.ok) throw new Error((await response.text()) || `Error ${response.status}`)
+  return response
+}
+
+export const preview = async (body: Try, signal: AbortSignal) =>
+  (await (await tryOut('preview', body, signal)).json()) as Preview
+
+export const sendTest = (body: Try) => tryOut('send', body)
 
 /** `blocked` is only those that are blocked now, whatever the days. */
 export const crowdsecQuery = (days: number, filter: AttackFilter, blocked?: boolean) =>

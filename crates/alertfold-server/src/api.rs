@@ -255,6 +255,7 @@ mod tests {
     use super::*;
     use crate::actions::Act;
     use crate::incident::{ChangeKind, Silence};
+    use crate::playground;
 
     /// The pages are checked against these types, so they cannot be old.
     #[test]
@@ -283,7 +284,8 @@ mod tests {
         ]
         .into_iter()
         .chain(modules::crowdsec::types(&config))
-        .chain(modules::crowdsec::health::types(&config));
+        .chain(modules::crowdsec::health::types(&config))
+        .chain(playground::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\
                         // UPDATE_TYPES=1 cargo test -p alertfold types_of_the_pages\n"
             .to_owned();
