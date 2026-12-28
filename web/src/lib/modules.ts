@@ -14,6 +14,15 @@ const MODULES: Module[] = [
   { kind: 'crowdsec', title: 'CrowdSec', icon: Shield, to: '/crowdsec' },
 ]
 
+/**
+ * Those that the page of the software joins. What they say is in the general lists too:
+ * it is not so much, and somebody has to do something about it.
+ */
+const SOFTWARE: SourceKind[] = ['trivy', 'github', 'diun', 'watchtower']
+
+export const hasSoftware = (overview?: Pick<Overview, 'sources'>) =>
+  overview?.sources.some(({ kind }) => kind && SOFTWARE.includes(kind)) ?? false
+
 /** Those that are in the configuration. */
 export const modulesOf = (overview?: Pick<Overview, 'sources'>) =>
   MODULES.filter(({ kind }) => overview?.sources.some((source) => source.kind === kind))

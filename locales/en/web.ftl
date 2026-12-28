@@ -298,6 +298,30 @@ playground-nobody = Nobody
 playground-by-nobody = By nobody
 playground-until-it-ends = Until it ends
 
+## Software
+software-title = Software
+software-empty-config = Here is what your images and repositories need. Add a source of one of these kinds:
+software-headline =
+    { $count ->
+        [0] No software needs anything
+        [one] { $count } image or repository needs something
+       *[other] { $count } images and repositories need something
+    }
+software-note = What is open, and the updates of the last { $days } days that nobody has said were made.
+software-to-do = To do
+software-unfixed = Without a fix yet
+software-updated = Latest updates made
+software-runs-on = Runs on { $servers }
+software-made-from = Repository:
+software-makes = Images:
+software-more = { $count } more
+software-less = Show less
+software-silenced = Silenced
+software-flaws = Vulnerabilities in several places
+software-flaws-note = Open in more than one image or repository.
+software-flaw-fix = There is a fix
+software-flaw-no-fix = Without a fix yet
+
 ## CrowdSec
 crowdsec-tab-overview = Overview
 crowdsec-tab-attacks = Attacks

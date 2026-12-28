@@ -10,6 +10,7 @@ import type {
   IncidentPage,
   Overview,
   Preview,
+  Software,
   Try,
 } from './types'
 
@@ -103,6 +104,12 @@ export const preview = async (body: Try, signal: AbortSignal) =>
   (await (await tryOut('preview', body, signal)).json()) as Preview
 
 export const sendTest = (body: Try) => tryOut('send', body)
+
+export const softwareQuery = queryOptions({
+  queryKey: ['software'],
+  queryFn: ({ signal }) => read<Software>('software', {}, signal),
+  refetchInterval: REFRESH * 4,
+})
 
 /** `blocked` is only those that are blocked now, whatever the days. */
 export const crowdsecQuery = (days: number, filter: AttackFilter, blocked?: boolean) =>

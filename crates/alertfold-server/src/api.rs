@@ -294,6 +294,7 @@ mod tests {
             Act::decl(&config),
         ]
         .into_iter()
+        .chain(modules::software::types(&config))
         .chain(modules::crowdsec::types(&config))
         .chain(modules::crowdsec::health::types(&config))
         .chain(playground::types(&config));

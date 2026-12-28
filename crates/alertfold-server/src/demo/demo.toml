@@ -57,6 +57,11 @@ kind = "diun"
 token = { env = "TOKEN" }
 
 [[sources]]
+name = "watchtower"
+kind = "watchtower"
+token = { env = "TOKEN" }
+
+[[sources]]
 name = "github"
 kind = "github"
 token = { env = "TOKEN" }

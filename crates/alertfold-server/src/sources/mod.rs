@@ -3,15 +3,15 @@
 mod alertmanager;
 mod beszel;
 pub mod crowdsec;
-mod diun;
+pub mod diun;
 mod fail2ban;
 mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
-mod trivy;
+pub mod trivy;
 mod uptimekuma;
-mod watchtower;
+pub mod watchtower;
 
 use alertfold_sdk::{Details, Event, Nature, SubjectKind};
 

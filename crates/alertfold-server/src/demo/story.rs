@@ -367,6 +367,7 @@ pub fn all() -> Vec<Step> {
     story.news();
     story.attacks();
     story.open();
+    story.software();
     story.while_they_look();
     let mut steps = story.steps;
     steps.sort_by_key(|step| step.at);
@@ -592,6 +593,39 @@ impl Story {
         self.repeats("gatus", &certificate, -2 * DAY, 3 * HOUR);
     }
 
+    /// Several tools say something of the same images.
+    fn software(&mut self) {
+        let shop = "acme/shop 4.17.2: 4.18.0 fixes 2 high vulnerabilities";
+        let shop = Details::new("shop-flaws", Nature::Vulnerability, Warning, shop)
+            .summary("CVE-2099-31337 in openssl\nCVE-2099-1041 in libwebp")
+            .service("acme/shop:4.17.2");
+        self.fires(-31 * HOUR, "trivy", &shop);
+        let nginx = "nginx 1.31: 1 medium vulnerability without a fix yet";
+        let nginx = Details::new("nginx-flaws", Nature::Vulnerability, Info, nginx)
+            .summary("CVE-2099-0420 in nginx")
+            .service("nginx:1.31");
+        self.fires(-4 * DAY, "trivy", &nginx);
+        let package = "acme/shop: high vulnerability in openssl";
+        let package = Details::new("shop-package", Nature::Vulnerability, Warning, package)
+            .summary("CVE-2099-31337 can stop it from answering\nFixed in 3.0.99")
+            .service("acme/shop");
+        self.fires(-30 * HOUR, "github", &package);
+
+        for (at, container, host, what) in [
+            (-3 * DAY, "api", "app-1", "was updated to 2.9.1"),
+            (-3 * DAY + MINUTE, "api", "app-2", "was updated to 2.9.1"),
+            (-28 * HOUR, "shop", "app-1", "can be updated to 4.18.0"),
+            (-27 * HOUR, "mailer", "app-3", "was updated to 1.8.0"),
+        ] {
+            let key = format!("{host}/{container}/{at}");
+            let title = format!("{container} {what}");
+            let details = Details::new(key, Nature::Update, Info, title)
+                .service(container)
+                .label("host", host);
+            self.add(at, "watchtower", What::Tells(Event::Notice(details)));
+        }
+    }
+
     /// It is told every so often, also while somebody looks.
     fn repeats(&mut self, source: &'static str, details: &Details, from: i64, every: i64) {
         let mut at = from;
@@ -642,7 +676,8 @@ fn about(source: &str, details: &Details) -> Vec<Subject> {
     let server = details
         .labels
         .get("server")
-        .or(details.labels.get("instance"));
+        .or(details.labels.get("instance"))
+        .or(details.labels.get("host"));
     let server = server.map_or(service, |server| server);
     let mut about = Vec::new();
     let mut add = |kind, value: &str| {
@@ -652,7 +687,8 @@ fn about(source: &str, details: &Details) -> Vec<Subject> {
     if let Some(ip) = details.labels.get("ip") {
         add(SubjectKind::Address, ip);
     }
-    if site.ends_with(".example.com") {
+    // Watchtower only knows the container.
+    if site.ends_with(".example.com") && source != "watchtower" {
         add(SubjectKind::Site, &site);
     }
     let named = |prefix| server.starts_with(prefix);
@@ -662,22 +698,26 @@ fn about(source: &str, details: &Details) -> Vec<Subject> {
     match source {
         "github" => add(SubjectKind::Repository, service),
         "trivy" => {
-            add(SubjectKind::Image, service);
-            if service.contains('/') {
-                add(SubjectKind::Repository, service);
-            }
-            let words = [&*details.title, &*details.summary].join(" ");
-            for word in words.split(|c: char| !c.is_alphanumeric() && c != '-') {
-                if word.starts_with("CVE-") {
-                    add(SubjectKind::Advisory, word);
-                }
+            let image = service.split(':').next().unwrap_or_default();
+            add(SubjectKind::Image, image);
+            if image.contains('/') {
+                add(SubjectKind::Repository, image);
             }
         }
+        "watchtower" => add(SubjectKind::Image, &format!("acme/{service}")),
         "diun" => add(
             SubjectKind::Image,
             details.title.split(' ').next().unwrap_or_default(),
         ),
         _ => {}
+    }
+    if ["github", "trivy"].contains(&source) {
+        let words = [&*details.title, &*details.summary].join(" ");
+        for word in words.split(|c: char| !c.is_alphanumeric() && c != '-') {
+            if word.starts_with("CVE-") {
+                add(SubjectKind::Advisory, word);
+            }
+        }
     }
     about
 }

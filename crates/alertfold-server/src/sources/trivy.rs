@@ -7,9 +7,11 @@ use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use serde::Deserialize;
 
 use super::{SourceError, name_and_tag};
+use crate::incident::Incident;
 
 /// How many vulnerabilities a message names.
 const NAMED: usize = 10;
+const WITHOUT_FIX: &str = " without a fix yet";
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -213,7 +215,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     let severity = fixed
         .first()
         .map_or(Severity::Info, |worst| worst.severity.severity());
-    let without = format!("{what}: {} without a fix yet", count(&known));
+    let without = format!("{what}: {}{WITHOUT_FIX}", count(&known));
     let about = current.about();
     Ok(vec![
         event(
@@ -235,6 +237,11 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             &known,
         ),
     ])
+}
+
+/// Whether an update takes away what an alert says.
+pub fn has_fix(incident: &Incident) -> bool {
+    !incident.title.ends_with(WITHOUT_FIX)
 }
 
 fn event(
