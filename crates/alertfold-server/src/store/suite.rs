@@ -53,6 +53,7 @@ macro_rules! store_suite {
             what_takes_the_place_of_one_on_its_way_has_its_message,
             a_destination_that_comes_back_starts_again,
             one_on_its_way_has_its_message_after_two_changes,
+            what_is_told_again_while_another_takes_its_place_is_told_once,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -909,6 +910,38 @@ pub async fn one_on_its_way_has_its_message_after_two_changes<S: Store>(new: imp
     done.await.unwrap();
     let next = pending(&store, 3).await.unwrap();
     assert_eq!((next.incident.id, next.refs), (last, vec!["m1".to_owned()]));
+}
+
+pub async fn what_is_told_again_while_another_takes_its_place_is_told_once<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let event = |key: &str| Routed {
+        event: Event::Firing(details(key, Severity::Warning)),
+        hosts: Default::default(),
+        destinations: vec!["ops".into()],
+    };
+    send(&store, Event::Firing(details("old", Severity::Warning)), 0).await;
+    let old = told(&store, 0).await.unwrap().incident.id;
+    let tells = Tells {
+        many: 2,
+        again: vec!["ops".into()],
+    };
+    let done = store.ingest_instead("test", event("old"), vec![], tells, at(1));
+    done.await.unwrap();
+    // It is on its way when the other one takes its place.
+    let again = pending(&store, 1).await.unwrap();
+    assert!(again.told.is_none() && !again.refs.is_empty());
+    let done = store.ingest_instead("test", event("new"), vec![old], Tells::default(), at(2));
+    done.await.unwrap();
+    let done = store.delivered("ops", &again, vec!["m2".into()]);
+    done.await.unwrap();
+    let next = pending(&store, 3).await.unwrap();
+    assert_eq!(
+        (next.incident.id != old, next.refs),
+        (true, vec!["m2".to_owned()])
+    );
+    assert!(next.told.is_some());
 }
 
 pub async fn a_destination_that_comes_back_starts_again<S: Store>(new: impl AsyncFn() -> S) {

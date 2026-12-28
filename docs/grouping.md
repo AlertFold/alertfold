@@ -282,14 +282,17 @@ In a destination with `grouping`, those attacks don't send a message each:
 
 - **What was blocked** goes in one message a day, with how many attacks there were of each type and
   from how many addresses. Where messages can be edited, it is sent with the first attack of the day
-  and updated silently. By email it is sent when the day is over.
+  and updated silently. By email, by Gotify and wherever else they cannot, it is sent when the day
+  is over.
 - **What nobody blocked** notifies you as any other alert, grouped by type of attack.
 - **If there are many more than usual**, you get an alert of severity `warning` for that type. That
   is at least 10 different addresses in 15 minutes, and 4 times the average of the last 7 days. With
   no attacks from more than a day ago to compare with, it takes 20 addresses.
 
 That alert notifies you again if the addresses double, but not in the first 15 minutes nor if
-somebody has acknowledged it. It is resolved after an hour without that many.
+somebody has acknowledged it. It is resolved after an hour without that many, and that sends no
+message: where messages can be edited, the one that there is says it. If you set `remind_from` to
+`"warning"`, it also has reminders while it is open, as any other alert.
 
 An SSH attack is the same type in CrowdSec and in fail2ban, and an address that both saw counts once.
 Web and mail attacks are one type each. The others have the name of their scenario or jail.
@@ -298,7 +301,7 @@ Web and mail attacks are one type each. The others have the name of their scenar
 
 | `attacks` | Default in | What it sends |
 |---|---|---|
-| `"each"` | `"loud"` | A message for every attack, like any other alert |
+| `"each"` | `"loud"` | Each attack, as any other alert: they are grouped like the rest |
 | `"daily"` | `"balanced"` | The message of the day, the alerts of many more than usual, and what nobody blocked |
 | `"surges"` | `"quiet"` | The same without the message of the day |
 
@@ -308,12 +311,13 @@ Web and mail attacks are one type each. The others have the name of their scenar
 
 Each destination only hears of the sources that it gets alerts from. If those are not the same for
 all of them, there is one message of the day, and one alert, for each group of sources. If Alertfold
-was off when a day ended, it sends that message later, for up to 7 days.
+was off when a day ended, it sends that message later, for up to 7 days, or for as long as
+`retention_days` keeps the attacks if that is less.
 
 Days begin at midnight in the time zone of the server, which is UTC in a container unless you set
 `TZ`. Destinations without `grouping`, and webhooks, get every attack and nothing else. The Attacks
-page of the web interface always lists them all, and the message of the day and the alerts about
-many more than usual are in its list of alerts.
+page of the web interface always lists them all. The messages of the day and the alerts about many
+more than usual that some destination hears of are also in its list of alerts.
 
 ## Examples
 

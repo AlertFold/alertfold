@@ -251,14 +251,20 @@ impl Store for Sqlite {
                     may_be_again = false;
                 }
             }
-            let again = to_json(&tells.again)?;
+            let again = if may_be_again {
+                tells.again
+            } else {
+                Vec::new()
+            };
+            let nobody = again.is_empty();
+            let again = to_json(&again)?;
             t.execute(
                 "UPDATE deliveries SET told_many = ?2, told_many_at = ?3
                  WHERE incident_id = ?1
                    AND (told_many IS NULL OR destination IN (SELECT value FROM json_each(?4)))",
                 params![id, tells.many, now.as_millisecond(), again],
             )?;
-            if !tells.again.is_empty() && may_be_again {
+            if !nobody {
                 t.execute(
                     "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
                     params![id],
@@ -273,7 +279,8 @@ impl Store for Sqlite {
     async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>> {
         self.run(move |t| {
             let mut told = t.prepare_cached(
-                "SELECT incident_id, destination, told_many, told_many_at FROM deliveries
+                "SELECT incident_id, destination, told_many, told_many_at, status IS NULL
+                 FROM deliveries
                  WHERE incident_id IN (SELECT value FROM json_each(?1))
                    AND destination IN (SELECT value FROM json_each(?2))
                    AND told_many IS NOT NULL",
@@ -284,9 +291,24 @@ impl Store for Sqlite {
                     destination: row.get(1)?,
                     many: row.get(2)?,
                     at: time(row.get(3)?)?,
+                    waits: row.get(4)?,
                 })
             })?;
             Ok(told.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn count_again(&self, of: Vec<ToldMany>, many: i64, now: Timestamp) -> Result<()> {
+        self.run(move |t| {
+            for one in of {
+                t.execute(
+                    "UPDATE deliveries SET told_many = ?3, told_many_at = ?4
+                     WHERE incident_id = ?1 AND destination = ?2 AND status IS NULL",
+                    params![one.incident, one.destination, many, now.as_millisecond()],
+                )?;
+            }
+            Ok(())
         })
         .await
     }
@@ -1353,9 +1375,9 @@ fn take_over(t: &Transaction<'_>, old: i64, new: i64, destination: &str) -> Resu
     )?;
     t.execute(
         "UPDATE deliveries
-         SET (status, severity, refs, heard, knows, told_many, told_many_at) = (
+         SET (status, severity, refs, heard, knows, told_many, told_many_at, again) = (
              SELECT o.status, o.severity, o.refs, o.heard, o.knows, o.told_many,
-                    o.told_many_at
+                    o.told_many_at, o.again
              FROM deliveries o
              WHERE o.incident_id = ?1 AND o.destination = ?3)
          WHERE incident_id = ?2 AND destination = ?3 AND status IS NULL AND refs = '[]'",
@@ -2321,12 +2343,12 @@ fn told(
         pending.again,
     ])?;
     if written == 0 {
-        // Another one took its place while the first message was on its way.
+        // Another one took its place while a new message was on its way.
         t.execute(
             "UPDATE deliveries
-             SET refs = ?3, status = iif(again > 0, NULL, ?4),
-                 severity = iif(again > 0, NULL, ?5)
-             WHERE destination = ?2 AND status IS NULL AND refs = '[]'
+             SET refs = ?3, status = iif(again > ?6, NULL, ?4),
+                 severity = iif(again > ?6, NULL, ?5), again = max(again - ?6, 0)
+             WHERE destination = ?2 AND status IS NULL
                AND incident_id = (SELECT taken_by FROM withdrawn
                                   WHERE incident_id = ?1 AND destination = ?2)",
             params![
@@ -2335,6 +2357,7 @@ fn told(
                 to_json(&refs)?,
                 incident.status.as_str(),
                 severity.as_str(),
+                pending.again,
             ],
         )?;
     }

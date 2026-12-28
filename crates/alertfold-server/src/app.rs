@@ -306,6 +306,12 @@ impl App {
         rules.map_or(Attacks::Each, |rules| rules.attacks)
     }
 
+    /// Whether a destination can change what it was told.
+    pub fn can_edit(&self, destination: &str) -> bool {
+        let mut all = self.settings.destinations.iter().zip(&self.channels);
+        all.any(|(one, channel)| one.name == destination && channel.can_edit())
+    }
+
     /// Who hears of attacks this severe, but not of each. Those that hear of the same
     /// sources go together: what one of them told is not for the rest.
     pub fn audiences(&self, severity: Severity) -> Vec<Audience> {

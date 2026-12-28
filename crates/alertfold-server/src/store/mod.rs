@@ -201,6 +201,8 @@ pub struct ToldMany {
     pub destination: String,
     pub many: i64,
     pub at: Timestamp,
+    /// It still has to be sent.
+    pub waits: bool,
 }
 
 /// Where incidents and their deliveries are kept. Each method is done as a whole or
@@ -251,6 +253,10 @@ pub trait Store: Send + Sync {
     /// What these destinations were last told of how many there are, in each of these
     /// incidents. Nothing of those that do not hear of it.
     async fn told_many(&self, ids: Vec<i64>, destinations: Vec<String>) -> Result<Vec<ToldMany>>;
+
+    /// For those of `told_many` that still wait for the message: it will say how many there
+    /// are now, so they count from now.
+    async fn count_again(&self, of: Vec<ToldMany>, many: i64, now: Timestamp) -> Result<()>;
 
     /// Only these destinations hear any more of each incident. The others keep the messages
     /// that they have, as they are.

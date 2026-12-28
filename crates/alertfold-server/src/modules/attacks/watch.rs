@@ -9,7 +9,7 @@ use std::{
 };
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
-use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -25,6 +25,8 @@ use crate::{
 /// Who tells of them. The name of a source cannot have a slash, so it is of nobody else.
 pub const SOURCE: &str = "alertfold/attacks";
 const EVERY: Duration = Duration::from_secs(15);
+/// What it looks at each time is a bit more, so that nothing is left in between.
+const LATELY: SignedDuration = SignedDuration::from_secs(20);
 /// The messages of what goes on change at most this often.
 const CHANGES: SignedDuration = SignedDuration::from_secs(60);
 
@@ -35,6 +37,7 @@ const WINDOW: SignedDuration = SignedDuration::from_mins(15);
 /// It is over after this long without that many.
 const CALM: SignedDuration = SignedDuration::from_mins(60);
 const HISTORY: SignedDuration = SignedDuration::from_hours(7 * 24);
+const DAYS: i64 = 7;
 const DAY: SignedDuration = SignedDuration::from_hours(24);
 const LEAST: usize = 10;
 /// With less than a day of history nobody knows what is usual.
@@ -161,6 +164,27 @@ fn for_whom(app: &App, one: &Incident) -> Option<(i64, Vec<String>)> {
     Some((one.id, names))
 }
 
+/// It is over, and that makes no sound: who cannot edit does not hear of it. One that
+/// still waits for the message has to know what happened.
+async fn end(app: &App, surge: &Incident, now: Timestamp) -> Result<(), StoreError> {
+    if let Some((id, names)) = for_whom(app, surge) {
+        let told = app.store.told_many(vec![id], names.clone()).await?;
+        let waits = |name: &str| told.iter().any(|one| one.waits && one.destination == name);
+        let names = names.into_iter();
+        let names = names.filter(|name| app.can_edit(name) || waits(name));
+        app.store.only_for(vec![(id, names.collect())]).await?;
+    }
+    let (Some(sources), Some(kind)) = (surge.labels.get(SOURCES), surge.labels.get("attack"))
+    else {
+        return Ok(());
+    };
+    let key = key_of(sources, kind);
+    let end = vec![routed(Event::Resolved { key }, Vec::new())];
+    app.store.ingest(SOURCE, end, now).await?;
+    app.ring();
+    Ok(())
+}
+
 /// Before anything is sent: the configuration may be another one since the last time.
 /// All that is kept, as it may have been waiting for as long.
 pub async fn withdraw_all(app: &App) -> Result<(), StoreError> {
@@ -204,7 +228,8 @@ pub struct Watch {
 impl Watch {
     async fn read(&mut self, app: &App, now: Timestamp, zone: &TimeZone) -> Result<(), StoreError> {
         // The first day is whole, so that nothing is missing in what it says.
-        let first = zone.to_datetime(now - HISTORY).date();
+        // By the calendar: a week is an hour longer if the clocks change.
+        let first = zone.to_datetime(now).date().saturating_sub(DAYS.days());
         let first = zone.to_timestamp(first.at(0, 0, 0, 0));
         let first = first.unwrap_or(now - HISTORY - DAY);
         let sources = app.settings.sources.iter();
@@ -325,17 +350,7 @@ impl Watch {
         }
         // The configuration changed, and nobody hears of the attacks of those sources.
         for surge in &open {
-            withdraw(app, surge).await?;
-        }
-        let gone = open.iter().filter_map(|surge| {
-            let (sources, kind) = (surge.labels.get(SOURCES)?, surge.labels.get("attack")?);
-            let key = format!("surge/{sources}/{kind}");
-            Some(routed(Event::Resolved { key }, Vec::new()))
-        });
-        let gone: Vec<_> = gone.collect();
-        if !gone.is_empty() {
-            app.store.ingest(SOURCE, gone, now).await?;
-            app.ring();
+            end(app, surge, now).await?;
         }
         Ok(())
     }
@@ -372,6 +387,14 @@ impl Watch {
         };
         let began = goes_on.iter().map(|surge| began_of(surge)).min();
         let began = began.unwrap_or(now);
+        // Until when somebody was looking at it.
+        let heard = goes_on.iter().map(|surge| surge.last_seen).max();
+        let since = began.max(heard.unwrap_or(now) - CALM);
+        let there_are = most(hits, now - LATELY, now);
+        // Almost always, so what is usual does not have to be known.
+        if goes_on.is_empty() && there_are < LEAST {
+            return Ok(());
+        }
         // That is not what is usual, unless it goes on for days.
         let recent = began.max(now - DAY);
         let usual = usual(hits, first, recent - WINDOW);
@@ -380,22 +403,27 @@ impl Watch {
             None => LEAST_AT_FIRST,
             Some(usual) => LEAST.max((usual * TIMES_USUAL).ceil() as usize),
         };
-        let there_are = most(hits, now, now);
-        let key = format!("surge/{}/{kind}", audience.id());
         if goes_on.is_empty() {
             if there_are < least {
                 return Ok(());
             }
             info!(kind, addresses = there_are, ?usual, "many more attacks");
-        } else if now - began >= CALM && most(hits, now - CALM, now) < least {
+        } else if now - began >= CALM
+            && (most(hits, now - CALM, now) < least || was_calm(hits, since, now, least))
+        {
             // Those of before the configuration changed end with the ones that nobody hears.
+            // If there are many again, they are others: the next time that it looks.
             if let Some(surge) = open {
-                withdraw(app, surge).await?;
-                let end = vec![routed(Event::Resolved { key }, Vec::new())];
-                app.store.ingest(SOURCE, end, now).await?;
-                app.ring();
+                end(app, surge, now).await?;
             }
             return Ok(());
+        }
+        let peak = goes_on.iter().map(|surge| peak_of(surge)).max();
+        let peak = peak.unwrap_or(0).max(there_are);
+        let (wait, told): (Vec<_>, Vec<_>) = told.into_iter().partition(|one| one.waits);
+        if !wait.is_empty() {
+            let many = peak.max(least) as i64;
+            app.store.count_again(wait, many, now).await?;
         }
         // Each one since it was told itself, whatever the others were told.
         let mut last: BTreeMap<&str, &ToldMany> = BTreeMap::new();
@@ -405,16 +433,17 @@ impl Watch {
                 *known = one;
             }
         }
-        let again = last
-            .into_values()
-            .filter(|one| has_doubled(there_are, one, now));
+        // Who is on it hears nothing new, and goes on counting for when they leave it.
+        let on_it = |surge: &&Incident| surge.acknowledged_by.is_some() || surge.silenced.is_some();
+        let on_it = goes_on.iter().any(on_it);
+        let again = last.into_values();
+        let again = again.filter(|one| !on_it && has_doubled(there_are, one, now));
         let again: Vec<_> = again.map(|one| one.destination.clone()).collect();
         let waits = self.looked && again.is_empty();
         if waits && open.is_some_and(|surge| now - surge.last_seen < CHANGES) {
             return Ok(());
         }
-        let peak = goes_on.iter().map(|surge| peak_of(surge)).max();
-        let peak = peak.unwrap_or(0).max(there_are);
+        let key = key_of(&audience.id(), kind);
         let details = surge_of(kind, hits, began, peak, usual);
         let details = audience.says(Details { key, ..details });
         if let Some(surge) = open {
@@ -424,8 +453,7 @@ impl Watch {
             }
             withdraw(app, surge).await?;
         }
-        let on_it = |surge: &&Incident| surge.acknowledged_by.is_some() || surge.silenced.is_some();
-        if !again.is_empty() && !goes_on.iter().any(on_it) {
+        if !again.is_empty() {
             info!(kind, addresses = there_are, "twice as many attacks");
         }
         let tells = Tells {
@@ -573,6 +601,28 @@ fn usual(hits: &[&Hit], from: Timestamp, to: Timestamp) -> f64 {
 
 /// The most addresses that there were in a `WINDOW`, of those that end between these.
 fn most(hits: &[&Hit], from: Timestamp, to: Timestamp) -> usize {
+    let mut most = 0;
+    windows(hits, from, to, |_, addresses| most = most.max(addresses));
+    most
+}
+
+/// Whether there was an hour without so many before the last ones, while nobody looked: it
+/// was off, or the whole computer was asleep.
+fn was_calm(hits: &[&Hit], since: Timestamp, now: Timestamp, least: usize) -> bool {
+    let (mut last, mut calm) = (since, false);
+    windows(hits, since, now, |at, addresses| {
+        if addresses >= least {
+            // The first ones stay for as long as a window.
+            calm |= at - last >= CALM + WINDOW;
+            last = at;
+        }
+    });
+    calm
+}
+
+/// How many addresses there are in each `WINDOW` that ends between these: at the first
+/// moment, and with each attack.
+fn windows(hits: &[&Hit], from: Timestamp, to: Timestamp, mut each: impl FnMut(Timestamp, usize)) {
     let first = hits.partition_point(|hit| hit.at <= from - WINDOW);
     let mut window: VecDeque<&Hit> = VecDeque::new();
     let mut addresses: HashMap<&str, usize> = HashMap::new();
@@ -584,7 +634,7 @@ fn most(hits: &[&Hit], from: Timestamp, to: Timestamp) -> usize {
         window.push_back(hit);
         *addresses.entry(&hit.address).or_default() += 1;
     }
-    let mut most = addresses.len();
+    each(from, addresses.len());
     for hit in after {
         while let Some(old) = window.pop_front_if(|old| old.at <= hit.at - WINDOW) {
             if let Some(times) = addresses.get_mut(old.address.as_str()) {
@@ -596,9 +646,8 @@ fn most(hits: &[&Hit], from: Timestamp, to: Timestamp) -> usize {
         }
         window.push_back(hit);
         *addresses.entry(&hit.address).or_default() += 1;
-        most = most.max(addresses.len());
+        each(hit.at, addresses.len());
     }
-    most
 }
 
 fn addresses(hits: &[&Hit]) -> usize {
@@ -629,6 +678,11 @@ fn top<'a>(names: impl Iterator<Item = &'a String>) -> Option<String> {
         .map(|(name, count)| format!("{name} ({count})"))
         .collect();
     (!some.is_empty()).then(|| some.join(", "))
+}
+
+/// A type may have a slash, as the sources do: its length says where it ends.
+fn key_of(sources: &str, kind: &str) -> String {
+    format!("surge/{}/{kind}/{sources}", kind.len())
 }
 
 fn began_of(surge: &Incident) -> Timestamp {
@@ -841,14 +895,15 @@ mod tests {
         }
 
         async fn ban(&mut self, minute: i64, address: &str) {
+            self.ban_at(at(minute), address).await;
+        }
+
+        async fn ban_at(&mut self, at: Timestamp, address: &str) {
             self.attacks += 1;
             let form = format!("jail=sshd&ip={address}&time={}&host=edge-1", self.attacks);
             let events = crate::sources::fail2ban::parse(form.as_bytes(), None).unwrap();
             let source = &self.app.settings.sources[1];
-            self.app
-                .ingest_at(source, events, at(minute))
-                .await
-                .unwrap();
+            self.app.ingest_at(source, events, at).await.unwrap();
         }
 
         /// The only one that has it, once its own jobs have ended.
@@ -1363,6 +1418,165 @@ mod tests {
             "{}",
             surge.summary
         );
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_surge_is_no_message() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        story
+            .watch
+            .look(&story.app, at(76), &TimeZone::UTC)
+            .await
+            .unwrap();
+        assert!(story.surge().await.is_none());
+        // The chat changes the one that it has, and the email cannot.
+        assert!(story.chat(76).await.is_some());
+        let next = story
+            .app
+            .store
+            .next_pending("email", Arc::default(), at(76));
+        assert!(next.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn who_leaves_it_hears_that_it_doubled() {
+        use crate::store::{Action, Target};
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        let id = story.surge().await.unwrap().id;
+        let store = Arc::clone(&story.app.store);
+        let act = async |action| {
+            let done = store.act(None, Target::Incident(id), action, "Mira", at(1));
+            assert!(done.await.unwrap());
+        };
+        act(Action::Acknowledge).await;
+        for n in 0..40 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [[""; 0]; 2]);
+        act(Action::Release).await;
+        assert_eq!(story.look(17).await, [[SURGE], [SURGE]]);
+        assert_eq!(story.look(18).await, [[""; 0]; 2]);
+    }
+
+    #[tokio::test]
+    async fn one_that_was_late_counts_since_it_was_sent() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        // Nothing can be sent until minute 12.
+        for minute in 0..12 {
+            story
+                .watch
+                .look(&story.app, at(minute), &TimeZone::UTC)
+                .await
+                .unwrap();
+        }
+        assert_eq!(story.look(12).await, [[SURGE], [SURGE]]);
+        for n in 0..40 {
+            story.ban(16, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(16).await, [[""; 0]; 2]);
+        assert_eq!(story.look(27).await, [[SURGE], [SURGE]]);
+    }
+
+    #[tokio::test]
+    async fn after_an_hour_of_calm_while_it_was_off_it_is_another() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        let mut story = again_with(story, ["", ""], &quiet).await;
+        for n in 0..20 {
+            story.ban(100, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(100).await, [[""; 0]; 2]);
+        assert_eq!(story.look(101).await, [[SURGE], [SURGE]]);
+    }
+
+    #[tokio::test]
+    async fn after_a_calm_that_nobody_saw_a_restart_changes_nothing() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        // The computer was asleep, and Alertfold did not start again.
+        for n in 0..40 {
+            story.ban(300, &format!("203.0.113.{n}")).await;
+        }
+        assert_eq!(story.look(300).await, [[""; 0]; 2]);
+        assert_eq!(story.look(301).await, [[SURGE], [SURGE]]);
+        let mut story = again_with(story, ["", ""], &quiet).await;
+        for minute in [305, 306, 310] {
+            assert_eq!(story.look(minute).await, [[""; 0]; 2], "{minute}");
+        }
+    }
+
+    #[tokio::test]
+    async fn many_between_two_looks_are_seen() {
+        let quiet = format!("{BALANCED}\npreset = \"quiet\"");
+        let mut story = Story::new(&quiet).await;
+        let second = |second: i64| Timestamp::from_second(START + second).unwrap();
+        for n in 0..19 {
+            story.ban_at(second(2), &format!("192.0.2.{n}")).await;
+        }
+        story
+            .watch
+            .look(&story.app, second(900), &TimeZone::UTC)
+            .await
+            .unwrap();
+        assert!(story.surge().await.is_none());
+        story.ban_at(second(901), "192.0.2.19").await;
+        story
+            .watch
+            .look(&story.app, second(915), &TimeZone::UTC)
+            .await
+            .unwrap();
+        assert!(story.surge().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_week_with_an_hour_more_has_all_its_days() {
+        let madrid = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let time = |day: i8, hour: i8, minute: i8| {
+            let time = jiff::civil::date(2027, 10, day).at(hour, minute, 0, 0);
+            madrid.to_timestamp(time).unwrap()
+        };
+        let mut story = Story::new(BALANCED).await;
+        story
+            .watch
+            .look(&story.app, time(24, 12, 0), &madrid)
+            .await
+            .unwrap();
+        story.ban_at(time(24, 23, 50), "192.0.2.1").await;
+        // The clocks change that night, and it was off until then.
+        let mut story = again_with(story, ["", ""], BALANCED).await;
+        let now = time(31, 23, 30);
+        story.watch.look(&story.app, now, &madrid).await.unwrap();
+        let minute = (now.as_second() - START) / 60;
+        let day = "Attacks blocked on Oct 24: 1 from 1 address";
+        assert_eq!(story.told(1, minute).await, [day]);
+    }
+
+    #[test]
+    fn a_type_with_a_slash_is_not_another_source() {
+        assert_ne!(key_of("a", "b/ftp"), key_of("a/b", "ftp"));
+        assert_ne!(key_of("b", "ftp/a"), key_of("a/b", "ftp"));
     }
 
     #[tokio::test]
