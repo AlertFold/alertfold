@@ -79,7 +79,9 @@ const MIGRATIONS: &[&str] = &[
          ON s.source = i.source AND s.key = i.key AND i.status = 'open'
          AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity);",
     // 9: shared messages whose members had their subjects renamed.
-    "ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE shared_messages ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0;
+     -- Looked at each time that something may have to be sent.
+     CREATE INDEX shared_messages_renamed ON shared_messages (destination) WHERE renamed = 1;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

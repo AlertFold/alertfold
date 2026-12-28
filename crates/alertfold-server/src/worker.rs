@@ -391,7 +391,7 @@ mod tests {
         atomic::{AtomicI64, Ordering},
     };
 
-    use alertfold_sdk::{Details, Event, Nature, Severity};
+    use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
     use async_trait::async_trait;
 
     use super::*;
@@ -1165,6 +1165,34 @@ mod tests {
         assert_eq!(sounds(&story.at(36, worse()).await), 0);
         story.ends(37).await;
         assert_eq!(sounds(&story.at(40, worse()).await), 0);
+    }
+
+    #[tokio::test]
+    async fn on_another_server_it_is_heard_again() {
+        let story = Story::new(true, "by = [\"server\"]");
+        let on = |server: &str, severity| {
+            let details = Details::new("a", Nature::Task, severity, "t");
+            vec![Event::Firing(details.about(SubjectKind::Server, server))]
+        };
+        for minute in [0, 10, 20] {
+            story.at(minute, on("db-1", Severity::Critical)).await;
+            story.ends(minute + 5).await;
+        }
+        let log = story.at(30, on("app-1", Severity::Warning)).await;
+        assert_eq!(sounds(&log), 1);
+        // The other one was, but this one was not.
+        let log = story.at(31, on("app-1", Severity::Critical)).await;
+        assert_eq!(sounds(&log), 1);
+    }
+
+    #[tokio::test]
+    async fn as_severe_as_before_or_less_is_quiet_if_each_severity_has_its_message() {
+        let story = Story::new(true, "by = [\"severity\"]");
+        for minute in [0, 10, 20] {
+            story.at(minute, vec![other("a", Severity::Critical)]).await;
+            story.ends(minute + 5).await;
+        }
+        assert_eq!(sounds(&story.opens(30).await), 0);
     }
 
     #[tokio::test]

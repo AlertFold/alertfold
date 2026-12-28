@@ -156,6 +156,22 @@ impl Rules {
         self.quiet_after > 0 && episode >= i64::from(self.quiet_after)
     }
 
+    /// Whether two keys are of the same, apart from how severe it is: a problem may come
+    /// back more or less severe, but in another server it is another one.
+    pub fn alike(&self, one: &str, other: &str) -> bool {
+        let read = |key| serde_json::from_str::<Vec<serde_json::Value>>(key).ok();
+        let (Some(a), Some(b)) = (read(one), read(other)) else {
+            return one == other;
+        };
+        a.len() == b.len()
+            && a.len() == self.by.len()
+            && self
+                .by
+                .iter()
+                .zip(a.iter().zip(&b))
+                .all(|(by, (a, b))| matches!(by, By::Severity) || a == b)
+    }
+
     /// What an alert has of what they need in common. None if it is not known what it
     /// is about: it has nothing in common with any other.
     pub fn key(&self, incident: &Incident) -> Option<String> {

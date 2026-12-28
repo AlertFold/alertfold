@@ -291,9 +291,13 @@ pub fn rule(scenario: &str) -> &str {
     }
 }
 
-/// Each value is a list of texts, written as JSON inside a text.
+/// Each value is a list of texts, written as JSON inside a text. An empty one may be
+/// "null".
 fn texts(value: &str) -> Vec<String> {
-    serde_json::from_str(value).unwrap_or_else(|_| vec![value.to_owned()])
+    match serde_json::from_str::<Option<Vec<String>>>(value) {
+        Ok(texts) => texts.unwrap_or_default(),
+        Err(_) => vec![value.to_owned()],
+    }
 }
 
 fn context(meta: Vec<Meta>) -> BTreeMap<String, String> {
@@ -432,6 +436,11 @@ mod tests {
         assert_eq!(details.labels["server"], "app-1, app-2");
         assert_eq!(details.labels["ip"], "198.51.100.23");
         assert!(details.links[0].url.ends_with("/198.51.100.23"));
+
+        let details = with(json!({"meta": [{"key": "server", "value": "null"}]}));
+        assert_eq!(details.about.len(), 1);
+        assert!(!details.labels.contains_key("server"));
+        assert!(!details.summary.contains("null"));
     }
 
     #[test]

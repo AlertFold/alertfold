@@ -156,7 +156,9 @@ fn site(text: &str) -> Option<String> {
     if text.contains("://") {
         host(text)
     } else {
-        host(text.split(['/', '?', '#']).next()?)
+        let site = text.split(['/', '?', '#']).next()?;
+        // Without who signs in.
+        host(site.rsplit('@').next()?)
     }
 }
 
@@ -347,8 +349,21 @@ mod tests {
             (Image, "sha256:abc"),
             (Address, "198.51.100.0/24"),
             (Address, "somebody"),
+            (Site, "user:pass@localhost/health"),
         ] {
             assert_eq!(settled(kind, value), "", "{value}");
+        }
+    }
+
+    #[test]
+    fn a_website_is_told_without_who_signs_in() {
+        for text in [
+            "user:pass@shop.example.com/health",
+            "https://user:pass@shop.example.com/health",
+            "shop.example.com/@mira",
+        ] {
+            let expected = "server edge-1, site shop.example.com";
+            assert_eq!(settled(Site, text), expected, "{text}");
         }
     }
 

@@ -33,6 +33,8 @@ function List({ title, note, relatives }: { title: string; note?: string; relati
             <Link
               to="/alerts/$id"
               params={{ id: String(one.id) }}
+              // The list next to it stays as it is.
+              search={true}
               className="-mx-3 flex gap-2.5 rounded-sm px-3 py-2 hover:bg-muted focus-visible:-outline-offset-2"
             >
               <span className="pt-0.5">

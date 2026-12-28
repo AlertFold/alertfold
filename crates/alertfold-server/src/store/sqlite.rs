@@ -130,8 +130,10 @@ impl Store for Sqlite {
                 t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
                 is_about(t, id, &new)?;
                 t.execute(
+                    // One without a key is only there until its end is told.
                     "UPDATE shared_messages SET renamed = 1
-                     WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
+                     WHERE id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)
+                       AND key <> ''",
                     params![id],
                 )?;
             }
@@ -1154,7 +1156,10 @@ fn share(
             )?,
         };
         let before = previous(t, destination, &incident)?;
-        if let Some(before) = &before {
+        // What was heard of it in another server says nothing of this one.
+        if let Some(before) = &before
+            && before.key.as_ref().is_none_or(|old| rules.alike(old, &key))
+        {
             t.execute(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
                 params![incident.id, destination, before.heard.map(Severity::as_str)],
@@ -1346,7 +1351,7 @@ fn previous(
     }
     Ok(t.query_row(
         "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed,
-                s.nature, s.key AS group_key
+                s.nature, nullif(s.key, '') AS group_key
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
              LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
@@ -1382,7 +1387,7 @@ impl Previous {
         if !(self.knows
             && rules.unstable(incident.episode)
             && self.nature == Some(incident.nature)
-            && self.key.as_deref() == Some(key)
+            && self.key.as_ref().is_some_and(|old| rules.alike(old, key))
             && self.heard >= Some(incident.severity))
         {
             return Ok(false);
@@ -1721,6 +1726,37 @@ mod tests {
         assert_eq!(next.refs, ["m1"]);
         assert_eq!(next.members.len(), 1);
         assert_eq!(next.members[0].incident.title, "app-1 is down");
+    }
+
+    #[tokio::test]
+    async fn a_resurrected_group_gets_no_key_when_its_server_gets_a_name() {
+        let store = Sqlite::in_memory().unwrap();
+        let rules = "by = [\"server\"]";
+        let down = details("db-1", Severity::Warning)
+            .about(alertfold_sdk::SubjectKind::Server, "10.20.0.31");
+        send(&store, Event::Firing(down), 0).await;
+        share(&store, rules, 0).await;
+        let group = crate::store::suite::next_group(&store, 0).await.unwrap();
+        let id = group.members[0].incident.id;
+        assert!(crate::store::suite::act(&store, id, Action::Silence(None), 1).await);
+        send(&store, Event::resolved("db-1"), 2).await;
+        assert_eq!(store.prune(at(1)).await.unwrap(), 0);
+        let told = store.group_delivered("ops", group, vec!["m1".into()], at(3));
+        told.await.unwrap();
+
+        let server = crate::settings::Server {
+            name: "db-1".into(),
+            aliases: vec!["10.20.0.31".into()],
+            sites: Vec::new(),
+        };
+        let known = Known::new(&[server]).unwrap();
+        store.rename(known).await.unwrap();
+        share(&store, rules, 4).await;
+        let key: String = store
+            .run(|t| Ok(t.query_row("SELECT key FROM shared_messages", [], |row| row.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(key, "");
     }
 
     #[tokio::test]
