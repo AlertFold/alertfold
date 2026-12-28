@@ -367,6 +367,10 @@ impl Store for Sqlite {
                  WHERE destination = ?1",
                 params![destination],
             )?;
+            t.execute(
+                "UPDATE shared_messages SET tried_early = 0 WHERE destination = ?1",
+                params![destination],
+            )?;
             Ok(())
         })
         .await
@@ -1049,7 +1053,7 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
-        if urgent {
+        if urgent && there_is.is_some() {
             try_early(t, id, now)?;
         }
         if let Some(before) = before
@@ -1065,18 +1069,31 @@ fn share(
 /// does not wait, but only once until something is delivered: the destination may
 /// still be down, and many at once would not let it rest.
 fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
+    // Not a silenced one, which holds nothing back, nor one that never failed and
+    // arrived after the worker looked at the time.
+    let waiting = t
+        .prepare(
+            "SELECT d.incident_id FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+             WHERE d.shared_id = ?1 AND d.attempts > 0 AND d.next_attempt_at > ?2
+               AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
+        )?
+        .query_map(params![shared, now], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<i64>, _>>()?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
     let first = t.execute(
-        "UPDATE shared_messages SET tried_early = 1
-         WHERE id = ?1 AND NOT tried_early AND EXISTS (
-             SELECT 1 FROM deliveries WHERE shared_id = ?1 AND next_attempt_at > ?2)",
-        params![shared, now],
+        "UPDATE shared_messages SET tried_early = 1 WHERE id = ?1 AND NOT tried_early",
+        params![shared],
     )?;
     if first > 0 {
-        t.execute(
-            "UPDATE deliveries SET next_attempt_at = ?2
-             WHERE shared_id = ?1 AND next_attempt_at > ?2",
-            params![shared, now],
-        )?;
+        for incident in waiting {
+            t.execute(
+                "UPDATE deliveries SET next_attempt_at = ?3
+                 WHERE incident_id = ?1 AND shared_id = ?2",
+                params![incident, shared, now],
+            )?;
+        }
     }
     Ok(())
 }
