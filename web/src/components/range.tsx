@@ -1,12 +1,14 @@
 import { cn } from 'cn'
+import { useI18n } from '@/lib/i18n-react'
 
 export function Range(props: {
   options: readonly { days: number; label: string }[]
   value: number
   onChange: (days: number) => void
 }) {
+  const { t } = useI18n()
   return (
-    <div role="group" aria-label="Time range" className="flex">
+    <div role="group" aria-label={t('range-label')} className="flex">
       {props.options.map(({ days, label }) => {
         const active = days === props.value
         return (

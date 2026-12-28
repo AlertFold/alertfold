@@ -1,12 +1,25 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { Activity, Bell, ChartColumn, type LucideIcon, Moon, SlidersHorizontal, Sun } from 'lucide-react'
+import {
+  Activity,
+  Bell,
+  ChartColumn,
+  Check,
+  Languages,
+  type LucideIcon,
+  Moon,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
-import { failing as notWorking } from '@/lib/health'
+import { isFailing } from '@/lib/health'
+import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
@@ -15,6 +28,7 @@ import { Mark } from './severity'
 
 /** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
+  const { locale, t, setLocale, loadError, clearLoadError } = useI18n()
   const { data, isError, dataUpdatedAt } = useQuery(overviewQuery)
   const { pathname } = useLocation()
   const { open, worst } = summary(data?.tallies ?? [], {})
@@ -43,18 +57,18 @@ export function Shell() {
             <LogoMark className="h-7 w-auto max-lg:hidden" />
           </Link>
           <nav
-            aria-label="Areas"
+            aria-label={t('nav-areas')}
             className="order-last -mx-2 flex w-[calc(100%+1rem)] overflow-x-auto lg:order-none lg:mx-0 lg:w-full lg:flex-col lg:overflow-visible"
           >
-            <Item to="/" icon={Activity} title="Now" active={pathname === '/'} />
+            <Item to="/" icon={Activity} title={t('nav-now')} active={pathname === '/'} />
             <Item
               to="/alerts"
               icon={Bell}
-              title="Alerts"
+              title={t('nav-alerts')}
               active={inside(area, '/alerts')}
-              notice={worst && { severity: worst, count: open, text: `${open} open` }}
+              notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
             />
-            <Item to="/trends" icon={ChartColumn} title="Trends" active={pathname === '/trends'} />
+            <Item to="/trends" icon={ChartColumn} title={t('nav-trends')} active={pathname === '/trends'} />
             {modules.map(({ kind, title, icon, to }) => (
               <Item
                 key={kind}
@@ -63,8 +77,8 @@ export function Shell() {
                 title={title}
                 active={inside(area, to)}
                 notice={
-                  notWorking(engines).length > 0
-                    ? { severity: 'warning', text: 'It does not work well' }
+                  isFailing(engines)
+                    ? { severity: 'warning', text: t('nav-module-unhealthy') }
                     : undefined
                 }
               />
@@ -72,17 +86,18 @@ export function Shell() {
             <Item
               to="/config"
               icon={SlidersHorizontal}
-              title="Setup"
+              title={t('nav-setup')}
               active={inside(pathname, '/config') || inside(pathname, '/playground')}
             />
           </nav>
-          <div className="flex flex-1 items-center justify-end lg:flex-col lg:pt-4">
+          <div className="flex flex-1 items-center justify-end gap-1 lg:flex-col lg:pt-4">
+            <LanguageMenu locale={locale} label={t('shell-language')} onChange={setLocale} />
             {/* `theme.js` of the server does it. */}
             <button
               type="button"
               data-switch-theme
-              aria-label="Switch between light and dark"
-              title="Switch between light and dark"
+              aria-label={t('shell-theme-toggle')}
+              title={t('shell-theme-toggle')}
               className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted lg:mr-0 hover:text-bar-foreground focus-visible:outline-current"
             >
               <Moon className="size-4.5 dark:hidden" aria-hidden />
@@ -95,20 +110,29 @@ export function Shell() {
         {data?.demo && (
           <p className="border-b bg-card">
             <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-              This is a demo: the alerts are invented, nothing is sent, and it
-               starts over every 30 minutes.
+              {t('shell-demo-banner')}
             </span>
           </p>
+        )}
+        {loadError && (
+          <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
+            <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+              <p className="flex-1">{t('shell-language-error')}</p>
+              <Button size="sm" variant="outline" onClick={clearLoadError}>
+                {t('shell-dismiss')}
+              </Button>
+            </div>
+          </div>
         )}
         {isError && (
           <div role="alert" className="bg-critical text-white">
             <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
               <p className="flex-1">
-                Alertfold does not answer, or your session is over.
-                {data && ` This is how things were on ${exact(dataUpdatedAt)}.`}
+                {t('shell-offline-banner')}
+                {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
               </p>
               <Button size="sm" onClick={() => location.reload()}>
-                Reload
+                {t('shell-reload')}
               </Button>
             </div>
           </div>
@@ -116,9 +140,11 @@ export function Shell() {
         {failing.length > 0 && (
           <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
             <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-              Alerts may not be reaching {failing.map((destination) => destination.name).join(', ')}.{' '}
+              {t('shell-failing-destinations', {
+                destinations: listFormat(locale, failing.map((destination) => destination.name)),
+              })}{' '}
               <Link to="/config" className="font-medium underline underline-offset-4">
-                See why
+                {t('shell-see-why')}
               </Link>
             </span>
           </p>
@@ -126,6 +152,61 @@ export function Shell() {
         <Outlet />
       </div>
     </div>
+  )
+}
+
+function LanguageMenu({
+  locale,
+  label,
+  onChange,
+}: {
+  locale: Locale
+  label: string
+  onChange: (next: Locale) => void
+}) {
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+        >
+          <Languages className="size-4.5" aria-hidden />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={6}
+          collisionPadding={6}
+          // The bar can be behind it, with the same color.
+          className="z-50 min-w-36 rounded-sm border border-background/40 bg-foreground p-1 text-background"
+        >
+          <DropdownMenu.RadioGroup
+            value={locale}
+            onValueChange={(next) => {
+              if (isLocale(next)) onChange(next)
+            }}
+          >
+            {LOCALES.map((code) => (
+              <DropdownMenu.RadioItem
+                key={code}
+                value={code}
+                lang={code}
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
+              >
+                <span>{LOCALE_NAMES[code]}</span>
+                <DropdownMenu.ItemIndicator>
+                  <Check className="size-3.5" aria-hidden />
+                </DropdownMenu.ItemIndicator>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 }
 

@@ -22,9 +22,9 @@ jobs:
       - name: typos
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 scripts/image.sh scripts/licenses.sh
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 scripts/image.sh scripts/licenses.sh .clusterfuzzlite/build.sh
       - name: hadolint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/hadolint/hadolint:v2.18.0@sha256:e4093683fae651e75680fc691340cc9c1b800f207c9f7a87e60d25658bd8ae57 hadolint Dockerfile
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/hadolint/hadolint:v2.18.0@sha256:e4093683fae651e75680fc691340cc9c1b800f207c9f7a87e60d25658bd8ae57 hadolint Dockerfile .clusterfuzzlite/Dockerfile
       - name: ruff
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo ghcr.io/astral-sh/ruff:0.17.8@sha256:49a800f3cfca89f992186078528dc5b8d331c25256b215b598dabcaa982f98fb check --no-cache scripts try
       - name: taplo

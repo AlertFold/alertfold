@@ -12,6 +12,7 @@
     "build": "tsc -b && vite build"
   },
   "dependencies": {
+    "@fluent/bundle": "^0.19.1",
     "@fontsource-variable/special-gothic": "^6.0.0",
     "@fontsource/special-gothic-expanded-one": "^6.0.0",
     "@tanstack/react-query": "^5.108.11",
@@ -36,7 +37,7 @@
     "country-flag-icons": "1.6.20",
     "d3-geo": "3.1.2",
     "i18n-iso-countries": "7.14.0",
-    "oxlint": "1.99.0",
+    "oxlint": "1.100.0",
     "tailwindcss": "4.3.5",
     "topojson-client": "3.1.0",
     "tsrs": "7.1.0",

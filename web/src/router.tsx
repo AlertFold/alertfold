@@ -3,6 +3,7 @@ import { Area } from '@/components/area'
 import { Shell } from '@/components/shell'
 import { type AttackFilter, readAttackFilter } from '@/lib/crowdsec'
 import { type Filter, readFilter } from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import { AlertPage } from './routes/alert'
 import { Alerts } from './routes/alerts'
 import { Destinations, Sources } from './routes/config'
@@ -17,10 +18,11 @@ type Search = Record<string, unknown>
 const root = createRootRoute({ component: Shell, notFoundComponent: Nothing })
 
 function Nothing() {
+  const { t } = useI18n()
   return (
-    <Area title="There is no such page">
+    <Area title={t('not-found-title')}>
       <Link to="/" className="underline underline-offset-4">
-        See what is open now
+        {t('not-found-link')}
       </Link>
     </Area>
   )
