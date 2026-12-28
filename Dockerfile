@@ -9,7 +9,11 @@ RUN bun run build
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
 FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+# tonistiigi/xx is designed to overlay its helper binaries onto /.
+# hadolint ignore=DL3067
 COPY --from=xx / /
+# Debian removes older package versions from security repos, so apt versions stay unpinned.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends clang cmake lld make && rm -rf /var/lib/apt/lists/*
 ARG TARGETPLATFORM
 RUN xx-apt-get update && xx-apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*

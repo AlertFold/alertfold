@@ -1,0 +1,15 @@
+[files]
+extend-exclude = [
+    "crates/alertfold-server/tests/fixtures/**",
+    "web/src/lib/world.json",
+]
+
+[default.extend-words]
+# SQLite conditional function, variable font axis, name, and ordinal suffix
+iif = "iif"
+wdth = "wdth"
+Ines = "Ines"
+nd = "nd"
+# Intentional typo inputs in unit/integration tests
+titel = "titel"
+lits = "lits"
