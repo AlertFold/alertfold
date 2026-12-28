@@ -1227,7 +1227,12 @@ fn share(
         if rules.alone_from.includes(incident.severity) {
             continue;
         }
-        let key = key_of(t, rules, &incident)?;
+        let left = left.get(&incident.id);
+        let mut key = key_of(t, rules, &incident)?;
+        // As in the message that it left with the others, even if it got worse since.
+        if let Some(with) = left.and_then(|left| left.with.as_ref()) {
+            key = rules.as_severe_as(with, &key);
+        }
         let before = previous(t, destination, &incident)?;
         let silenced = match &before {
             Some(before) => silenced_since(t, before.incident, incident.id)?,
@@ -1280,7 +1285,6 @@ fn share(
             None,
         )?;
         let urgent = rules.tell_from.includes(incident.severity);
-        let left = left.get(&incident.id);
         let until = left.and_then(|left| left.wait_until);
         let id = match there_is {
             Some(id) => {
@@ -1397,6 +1401,8 @@ struct Left {
     tried_early: bool,
     /// How severe the alert was when it could not be sent in it, if that happened.
     failed_as: Option<Severity>,
+    /// The key of the message, if it is still about the same.
+    with: Option<String>,
 }
 
 /// Where an alert may go.
@@ -1567,7 +1573,10 @@ fn rekey(
                 )?;
             }
             if leaves {
-                left.insert(member.incident, leave(t, destination, member.incident)?);
+                let mut was = leave(t, destination, member.incident)?;
+                // They all go to another message of the same.
+                was.with = rules.alike(next, &member.key).then(|| new_key.clone());
+                left.insert(member.incident, was);
             }
         }
     }
@@ -1597,6 +1606,7 @@ fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> 
                 wait_until: row.get("wait_until")?,
                 tried_early: row.get("tried_early")?,
                 failed_as: optional(row, "failed_as", parse)?,
+                with: None,
             })
         },
     )?;

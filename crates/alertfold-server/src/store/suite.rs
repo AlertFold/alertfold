@@ -100,6 +100,7 @@ macro_rules! store_suite {
             one_that_goes_alone_finds_its_message_after_a_name,
             what_was_heard_does_not_go_with_a_name_to_another_server,
             what_waits_joins_the_sent_message_of_where_it_goes,
+            what_got_worse_goes_with_the_others_of_its_message,
             whatever_happens_a_message_is_of_one_server_and_in_time,
         }
     };
@@ -2503,6 +2504,25 @@ pub async fn what_waits_joins_the_sent_message_of_where_it_goes<S: Store>(
         let expected = vec![vec!["a is down", "b is down"]];
         assert_eq!(messages_at(&store, rules, 30).await, expected, "{named}");
     }
+}
+
+pub async fn what_got_worse_goes_with_the_others_of_its_message<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::Server as Machine;
+    let rules = "by = [\"server\", \"severity\"]\nwait_seconds = 10";
+    let store = new().await;
+    for key in ["a", "b"] {
+        tell(&store, key, 0, &[(Machine, "10.20.0.31")]).await;
+    }
+    tell(&store, "c", 0, &[(Machine, "db-1")]).await;
+    share(&store, rules, 0).await;
+    let worse = details("a", Severity::Critical).about(Machine, "10.20.0.31");
+    send(&store, Event::Firing(worse), 1).await;
+    let known = known(&[("db-1", "10.20.0.31", &[])]);
+    store.rename(known).await.unwrap();
+    let expected = vec![vec!["a is down", "b is down", "c is down"]];
+    assert_eq!(messages_at(&store, rules, 10).await, expected);
 }
 
 /// Many times, what happens at random: alerts that come, change of server, get worse or
