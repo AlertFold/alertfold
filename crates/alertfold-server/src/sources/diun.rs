@@ -5,6 +5,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use serde::Deserialize;
 
 use super::{SourceError, name_and_tag};
+use crate::incident::Incident;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -63,6 +64,12 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         }
     }
     Ok(vec![Event::Notice(details.clamp())])
+}
+
+/// Whether it is about a tag that was not there before, and not one that has another
+/// image now.
+pub fn is_new(incident: &Incident) -> bool {
+    incident.title.ends_with(" is available")
 }
 
 /// Whether a tag is always the same version, such as v1.2.3 or 1.2.3-alpine, and

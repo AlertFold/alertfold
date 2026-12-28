@@ -11,6 +11,7 @@ import { CROWDSEC_RANGES, CrowdsecAddresses, CrowdsecAttacks, CrowdsecOverview }
 import { CrowdsecHealth } from './routes/crowdsec-health'
 import { Dashboard, DASHBOARD_RANGES } from './routes/dashboard'
 import { Playground } from './routes/playground'
+import { Software } from './routes/software'
 import { Trends, TRENDS_RANGES } from './routes/trends'
 
 type Search = Record<string, unknown>
@@ -83,6 +84,7 @@ const crowdsecPages = [
   createRoute({ getParentRoute: () => crowdsec, path: '/health', component: CrowdsecHealth }),
 ] as const
 
+const software = createRoute({ getParentRoute: () => root, path: '/software', component: Software })
 const destinations = createRoute({ getParentRoute: () => root, path: '/config', component: Destinations })
 const sources = createRoute({ getParentRoute: () => root, path: '/config/sources', component: Sources })
 const playground = createRoute({ getParentRoute: () => root, path: '/playground', component: Playground })
@@ -100,6 +102,7 @@ export const router = createRouter({
     trends,
     alerts,
     alert,
+    software,
     crowdsec.addChildren(crowdsecPages),
     destinations,
     sources,

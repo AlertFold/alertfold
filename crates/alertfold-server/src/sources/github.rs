@@ -10,6 +10,9 @@ use serde::{Deserialize, de::DeserializeOwned};
 use sha2::Sha256;
 
 use super::SourceError;
+use crate::incident::Incident;
+
+const WITHOUT_FIX: &str = "There is no fix yet";
 
 #[derive(Deserialize)]
 struct Repository {
@@ -185,6 +188,11 @@ pub fn parse(
         .collect())
 }
 
+/// Whether somebody can do something about it.
+pub fn has_fix(incident: &Incident) -> bool {
+    !incident.summary.lines().any(|line| line == WITHOUT_FIX)
+}
+
 fn read<T: DeserializeOwned>(body: &[u8]) -> Result<T, SourceError> {
     Ok(serde_json::from_slice(body)?)
 }
@@ -222,7 +230,7 @@ fn dependabot(told: Dependabot) -> Option<Event> {
     let fix = alert
         .security_vulnerability
         .and_then(|found| found.first_patched_version)
-        .map_or("There is no fix yet".to_owned(), |fixed| {
+        .map_or(WITHOUT_FIX.to_owned(), |fixed| {
             format!("Fixed in {}", fixed.identifier)
         });
     let summary = [

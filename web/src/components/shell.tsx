@@ -9,6 +9,7 @@ import {
   Languages,
   type LucideIcon,
   Moon,
+  Package,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react'
@@ -20,7 +21,7 @@ import { summary } from '@/lib/filter'
 import { isFailing } from '@/lib/health'
 import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { kindOf, modulesOf } from '@/lib/modules'
+import { hasSoftware, kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
 import { Logo, LogoMark } from './logo'
@@ -69,6 +70,9 @@ export function Shell() {
               notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
             />
             <Item to="/trends" icon={ChartColumn} title={t('nav-trends')} active={pathname === '/trends'} />
+            {hasSoftware(data) && (
+              <Item to="/software" icon={Package} title={t('software-title')} active={pathname === '/software'} />
+            )}
             {modules.map(({ kind, title, icon, to }) => (
               <Item
                 key={kind}
@@ -214,7 +218,7 @@ const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
 function Item(props: {
-  to: '/' | '/alerts' | '/trends' | '/crowdsec' | '/config'
+  to: '/' | '/alerts' | '/trends' | '/software' | '/crowdsec' | '/config'
   icon: LucideIcon
   title: string
   active: boolean

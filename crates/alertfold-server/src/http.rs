@@ -27,6 +27,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/alerts/{id}", get(web::index))
         .route("/trends", get(web::index))
         .route("/alerts", get(web::index))
+        .route("/software", get(web::index))
         .route("/crowdsec", get(web::index))
         .route("/crowdsec/{view}", get(web::index))
         .route("/config", get(web::index))
@@ -38,6 +39,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/incidents/{id}", get(api::incident))
         .route("/api/v1/incidents/{id}/actions", post(actions::act))
         .route("/api/v1/history", get(api::history))
+        .route("/api/v1/software", get(modules::software::page))
         .route("/api/v1/crowdsec", get(modules::crowdsec::page))
         .route(
             "/api/v1/crowdsec/health",

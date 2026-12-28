@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { countryName, readAttackFilter } from '../src/lib/crowdsec'
 import { pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
-import { counted, modulesOf } from '../src/lib/modules'
+import { counted, hasSoftware, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
 import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
@@ -282,6 +282,15 @@ describe('the sources with a page of their own', () => {
     expect(modulesOf(overview).map(({ title }) => title)).toEqual(['CrowdSec'])
     expect(counted(overview, {}).map(({ source }) => source)).toEqual(['gone'])
     expect(counted(overview, { source: 'shield' })).toHaveLength(2)
+  })
+  test('the software is also in the general lists', () => {
+    const trivy = {
+      sources: [{ name: 'scans', kind: 'trivy' as const, last_event_at: null }],
+      tallies: [tally('scans')],
+    }
+    expect([overview, trivy, undefined].map(hasSoftware)).toEqual([false, true, false])
+    expect(modulesOf(trivy)).toEqual([])
+    expect(counted(trivy, {})).toHaveLength(1)
   })
   test('the filter of the attacks ignores what it does not know', () => {
     const search = { outcome: 'huge', rule: 'ssh-bf', country: '', days: 7 }

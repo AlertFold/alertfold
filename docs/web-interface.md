@@ -14,6 +14,23 @@ are kept in the URL, so you can bookmark a view such as `/alerts?nature=security
 The page of an alert also lists the [related ones](sources.md#related-alerts), whichever tool
 sent them.
 
+## Software
+
+If you have a source of kind `trivy`, `github`, `diun` or `watchtower`, the page at
+`/software` joins what they say about each image and repository:
+
+- **To do**: open vulnerabilities with a fix, failed updates and workflows, exposed secrets,
+  and new versions. Something can be done about these.
+- **Vulnerabilities in several places**: those that are open in more than one image or
+  repository.
+- **Without a fix yet**: images and repositories with nothing to do but wait.
+- **Latest updates made**, as Watchtower reports them.
+
+A new version that Diun reports stays there for 30 days, or until Watchtower says that it was
+installed in one server. One that Watchtower reports leaves 8 days after it stops repeating it,
+such as when you update by hand. Only Watchtower says where an image runs. When Trivy knows which repository an image is built
+from, each one shows the other. These alerts are also in the general lists.
+
 ## Linking messages to alerts
 
 Set `url` in `[web]` to the public address of Alertfold, and every message will include a

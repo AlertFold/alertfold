@@ -150,6 +150,66 @@ export type Act = { "action": "acknowledge" } | { "action": "release" } | { "act
  */
 seconds: number | null, } | { "action": "unsilence" };
 
+export type Item = { id: number, source: string, title: string, severity: Severity, at: string, server: string | null, acknowledged_by: string | null, silenced: boolean, 
+/**
+ * Not if nobody has fixed it yet.
+ */
+fixable: boolean, };
+
+export type Thing = { subject: Subject, 
+/**
+ * Where it runs, if somebody says so.
+ */
+servers: Array<string>, 
+/**
+ * The repository of an image, or the images of a repository.
+ */
+made: Array<string>, 
+/**
+ * What is open, the worst first.
+ */
+problems: Array<Item>, 
+/**
+ * The versions that wait for somebody, the latest first.
+ */
+updates: Array<Item>, 
+/**
+ * Whether there is something to do. If not, nobody has fixed it yet.
+ */
+to_do: boolean, 
+/**
+ * Whether nobody is on it yet.
+ */
+needs_somebody: boolean, };
+
+export type Flaw = { name: string, things: Array<Subject>, 
+/**
+ * In some of them, at least.
+ */
+fixable: boolean, };
+
+export type Software = { 
+/**
+ * How far back the updates go.
+ */
+days: number, 
+/**
+ * Those with something to do first, and then the worst.
+ */
+things: Array<Thing>, 
+/**
+ * The vulnerabilities that several of them have. Not all, if there are many.
+ */
+flaws: Array<Flaw>, flaws_total: number, 
+/**
+ * Whether an alert has so many that it does not name them all.
+ */
+flaws_cut: boolean, 
+/**
+ * The latest updates that were made.
+ */
+updated: Array<Item>, };
+
 export type Outcome = "blocked" | "simulated" | "allowed";
 
 export type Counts = { blocked: number, simulated: number, allowed: number, };

@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::SourceError;
+use crate::incident::Incident;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -94,6 +95,31 @@ fn parse_at(
     let fresh = report.fresh.iter().filter(|c| c.error.is_empty());
     events.extend(fresh.map(|container| Event::resolved(container.key(host))));
     Ok(events)
+}
+
+/// What an alert says of an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Waits,
+    Done,
+}
+
+/// None if it could not be made, or if it is about something else.
+pub fn step(incident: &Incident) -> Option<Step> {
+    // The name of a container has no spaces.
+    let (_, what) = incident.title.split_once(' ')?;
+    if what.starts_with("can be updated") {
+        Some(Step::Waits)
+    } else if what.starts_with("was updated") {
+        Some(Step::Done)
+    } else {
+        None
+    }
+}
+
+/// The image of the container, with its tag.
+pub fn image(incident: &Incident) -> &str {
+    incident.summary.lines().next().unwrap_or_default()
 }
 
 impl Container {

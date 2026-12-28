@@ -1,7 +1,8 @@
-//! The pages made for one kind of source. What those sources send is only in them,
+//! The pages made for some kinds of sources. What those in `KINDS` send is only in them,
 //! and not in the lists of all the alerts, where it would hide the rest.
 
 pub mod crowdsec;
+pub mod software;
 
 use crate::settings::{Settings, SourceKind};
 

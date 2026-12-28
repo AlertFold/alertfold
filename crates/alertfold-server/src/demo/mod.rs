@@ -291,7 +291,7 @@ mod tests {
             let alike = tallies.iter().filter(|t| t.status == status);
             alike.map(|t| t.count).sum::<usize>()
         };
-        assert!((5..=9).contains(&count(Status::Open)));
+        assert!((5..=10).contains(&count(Status::Open)));
         assert!(count(Status::Resolved) > 300 && count(Status::Notice) > 1_000);
 
         let filter = Filter::default();

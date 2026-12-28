@@ -727,6 +727,21 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            let mut statement = t.prepare(
+                "SELECT * FROM known_incidents
+                 WHERE (status = 'open' OR last_seen >= ?1)
+                   AND source IN (SELECT value FROM json_each(?2))
+                 ORDER BY first_seen DESC, id DESC",
+            )?;
+            let rows = statement
+                .query_map(params![from.as_millisecond(), to_json(&sources)?], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
     async fn stuck(&self, destination: &str) -> Result<bool> {
         let destination = destination.to_owned();
         self.run(move |t| {

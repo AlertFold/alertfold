@@ -3,15 +3,15 @@
 mod alertmanager;
 mod beszel;
 pub mod crowdsec;
-mod diun;
+pub mod diun;
 mod fail2ban;
 mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
-mod trivy;
+pub mod trivy;
 mod uptimekuma;
-mod watchtower;
+pub mod watchtower;
 
 use alertfold_sdk::{Details, Event, Nature, SubjectKind};
 
@@ -97,7 +97,7 @@ fn about_url(details: Details, url: &str) -> Details {
 }
 
 /// "docker.io/library/nginx:1.30" is "nginx" and "1.30".
-fn name_and_tag(image: &str) -> (&str, &str) {
+pub fn name_and_tag(image: &str) -> (&str, &str) {
     let (name, tag) = match image.rsplit_once(':') {
         // The colon of a port: registry:5000/name.
         Some((_, tag)) if tag.contains('/') => (image, ""),
