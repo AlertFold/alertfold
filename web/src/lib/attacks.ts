@@ -55,8 +55,8 @@ export function readAttackFilter(search: Record<string, unknown>): AttackFilter 
       .filter((entry): entry is readonly [keyof AttackFilter, string | number] => {
         const [name, value] = entry
         return ((typeof value === 'string' && value !== '') || (typeof value === 'number' && value !== 0))
-          && (name !== 'outcome' || String(value) in OUTCOMES)
-          && (name !== 'tool' || String(value) in TOOLS)
+          && (name !== 'outcome' || Object.hasOwn(OUTCOMES, value))
+          && (name !== 'tool' || Object.hasOwn(TOOLS, value))
       })
       .map(([name, value]) => [name, String(value)]),
   )

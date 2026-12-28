@@ -277,25 +277,25 @@ describe('localized formatting', () => {
         count: 1,
         addresses: es('attacks-address-count', { count: 1 }),
       }),
-    ).toBe('Detectó 1 dirección que nada más bloqueó. Si es atacante, puede empezar a bloquear.')
+    ).toBe('Detectó 1 dirección que ninguna otra regla de CrowdSec bloqueó. Si es atacante, puede empezar a bloquear.')
     expect(
       es('findings-only-simulated-what', {
         count: 3,
         addresses: es('attacks-address-count', { count: 3 }),
       }),
-    ).toBe('Detectó 3 direcciones que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.')
+    ).toBe('Detectó 3 direcciones que ninguna otra regla de CrowdSec bloqueó. Si todas son atacantes, puede empezar a bloquear.')
     expect(
       en('findings-only-simulated-what', {
         count: 1,
         addresses: en('attacks-address-count', { count: 1 }),
       }),
-    ).toBe('It caught 1 address that nothing else blocked. If it is an attacker, it can start to block.')
+    ).toBe('It caught 1 address that no other CrowdSec rule blocked. If it is an attacker, it can start to block.')
     expect(
       en('findings-only-simulated-what', {
         count: 3,
         addresses: en('attacks-address-count', { count: 3 }),
       }),
-    ).toBe('It caught 3 addresses that nothing else blocked. If they are all attackers, it can start to block.')
+    ).toBe('It caught 3 addresses that no other CrowdSec rule blocked. If they are all attackers, it can start to block.')
   })
 
   test('a warning is not called the same as a notice', () => {

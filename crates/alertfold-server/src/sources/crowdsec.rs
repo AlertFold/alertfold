@@ -237,6 +237,17 @@ pub enum Length {
     ForGood,
 }
 
+/// Where an address is blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// CrowdSec tells all its servers.
+    Everywhere,
+    /// fail2ban only does it in its own.
+    On(String),
+    /// In its own too, but it did not say which one that is.
+    Somewhere,
+}
+
 /// What an incident of CrowdSec or fail2ban tells about an attack.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Attack {
@@ -250,9 +261,9 @@ pub struct Attack {
     pub target: Option<String>,
     pub outcome: Outcome,
     pub events: Option<u32>,
+    /// None if it did not say it, and then nobody knows if it goes on.
     pub duration: Option<Length>,
-    /// Where it is blocked, if it is only there. CrowdSec tells all the servers.
-    pub only_on: Option<String>,
+    pub place: Place,
 }
 
 impl Attack {
@@ -313,7 +324,7 @@ impl Attack {
                 .or_else(|| line("Duration"))
                 .and_then(|duration| duration.parse().ok())
                 .map(Length::Of),
-            only_on: None,
+            place: Place::Everywhere,
         }
     }
 }

@@ -240,9 +240,17 @@ blocked_until: string | null,
  */
 blocked_for_good: boolean, 
 /**
- * The only servers that block it. None if all of them do.
+ * The only servers that block it, by name. None if all of them do.
  */
-blocked_on: Array<string>, };
+blocked_on: Array<string>, 
+/**
+ * Only one server blocks it, and it did not say which one it is.
+ */
+blocked_somewhere: boolean, 
+/**
+ * It was blocked, but nobody said for how long, and nothing else blocks it now.
+ */
+block_unknown: boolean, };
 
 export type AttackRow = { id: number, at: string, 
 /**

@@ -336,6 +336,10 @@ attacks-for-good = For good
 attacks-blocked-for-good = Blocked for good
 attacks-only-on = only on { $servers }
 attacks-only-on-about = fail2ban only blocks on its own server: { $servers }
+attacks-only-somewhere = only on one server
+attacks-only-somewhere-about = fail2ban only blocks on its own server, and it didn't say which one that is
+attacks-block-unknown = Blocked, but it isn't known for how long
+attacks-blocks-known-since = Only the blocks reported since { $at } are known: older alerts were deleted, or Alertfold wasn't there yet.
 attacks-tab-overview = Overview
 attacks-tab-attacks = Attacks
 attacks-tab-addresses = Addresses
@@ -449,8 +453,8 @@ findings-returned-what = { $count ->
 }
 findings-only-simulated-title = { $rule } is only a simulation
 findings-only-simulated-what = { $count ->
-    [one] It caught { $addresses } that nothing else blocked. If it is an attacker, it can start to block.
-   *[other] It caught { $addresses } that nothing else blocked. If they are all attackers, it can start to block.
+    [one] It caught { $addresses } that no other CrowdSec rule blocked. If it is an attacker, it can start to block.
+   *[other] It caught { $addresses } that no other CrowdSec rule blocked. If they are all attackers, it can start to block.
 }
 findings-both-title = { $count ->
     [one] { $count } address was caught by CrowdSec and fail2ban

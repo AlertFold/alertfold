@@ -299,6 +299,9 @@ describe('the sources with a page of their own', () => {
   test('the filter of the attacks ignores what it does not know', () => {
     const search = { outcome: 'huge', tool: 'nmap', rule: 'ssh-bf', country: '', days: 7 }
     expect(readAttackFilter(search)).toEqual({ rule: 'ssh-bf' })
+    // What every object has is not one of them.
+    expect(readAttackFilter({ outcome: 'constructor', tool: '__proto__' })).toEqual({})
+    expect(readAttackFilter({ outcome: 'blocked', tool: 'fail2ban' })).toEqual({ outcome: 'blocked', tool: 'fail2ban' })
     expect(countryName('not a country', 'en')).toBe('not a country')
   })
   test('each part of the days follows the one before, up to now', () => {

@@ -30,7 +30,12 @@ it. With both of them:
   address, the page says on which servers.
 
 A block is shown until it is due to end: Alertfold doesn't know if somebody removes it
-before.
+before. If a ban of fail2ban came without `bantime`, the page says that how long it lasts is
+unknown.
+
+Blocks are known from the alerts, which are deleted after `retention_days`. A ban that lasts
+longer than that, such as one for good, is no longer shown after it, although fail2ban still
+applies it.
 
 ## Software
 

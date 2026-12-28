@@ -1,7 +1,7 @@
 //! Who attacks, what and how, and what CrowdSec and fail2ban did about it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::IpAddr,
     sync::Arc,
 };
@@ -19,7 +19,7 @@ use crate::{
     incident::Incident,
     settings::SourceKind,
     sources::{
-        crowdsec::{Attack, Length, Outcome, Tool},
+        crowdsec::{Attack, Length, Outcome, Place, Tool},
         fail2ban,
     },
 };
@@ -95,7 +95,7 @@ enum Finding {
     Both { addresses: Vec<String> },
     /// They were banned on one server after another, which do not tell each other.
     SeveralServers { addresses: Vec<String> },
-    /// A rule in simulation, that would have blocked those that no other did.
+    /// A rule in simulation, that would have blocked those that no other of CrowdSec did.
     OnlySimulated { rule: String, addresses: usize },
 }
 
@@ -141,8 +141,12 @@ struct Attacker {
     blocked_until: Option<Timestamp>,
     /// There is no end then.
     blocked_for_good: bool,
-    /// The only servers that block it. None if all of them do.
+    /// The only servers that block it, by name. None if all of them do.
     blocked_on: Vec<String>,
+    /// Only one server blocks it, and it did not say which one it is.
+    blocked_somewhere: bool,
+    /// It was blocked, but nobody said for how long, and nothing else blocks it now.
+    block_unknown: bool,
 }
 
 #[derive(Serialize)]
@@ -281,25 +285,41 @@ fn say_where_from(found: &mut [Found]) {
     }
 }
 
-/// How an address is blocked now.
+/// How an address is blocked now: until when, in each place.
+#[derive(Default)]
 struct Block<'a> {
-    until: Timestamp,
-    /// None if it is in all the servers.
-    on: Option<BTreeSet<&'a str>>,
+    everywhere: Option<Timestamp>,
+    on: BTreeSet<&'a str>,
+    /// In the one that ends the last.
+    on_until: Option<Timestamp>,
+    somewhere: Option<Timestamp>,
 }
 
 impl<'a> Block<'a> {
-    fn add(&mut self, until: Timestamp, on: Option<&'a str>) {
-        match (&mut self.on, on) {
-            (Some(all), Some(one)) => {
-                all.insert(one);
-                self.until = self.until.max(until);
+    fn add(&mut self, until: Timestamp, place: &'a Place) {
+        let end = match place {
+            Place::Everywhere => &mut self.everywhere,
+            Place::On(server) => {
+                self.on.insert(server);
+                &mut self.on_until
             }
-            (None, None) => self.until = self.until.max(until),
-            // That of all of them is what matters.
-            (Some(_), None) => (self.until, self.on) = (until, None),
-            (None, Some(_)) => {}
-        }
+            Place::Somewhere => &mut self.somewhere,
+        };
+        *end = (*end).max(Some(until));
+    }
+
+    /// That of all the servers is what matters. Then, those with a name.
+    fn until(&self) -> Option<Timestamp> {
+        self.everywhere.or(self.on_until).or(self.somewhere)
+    }
+
+    fn only_on(&self) -> Vec<String> {
+        let on = self.on.iter().filter(|_| self.everywhere.is_none());
+        on.map(|&server| server.to_owned()).collect()
+    }
+
+    fn only_somewhere(&self) -> bool {
+        self.everywhere.is_none() && self.on.is_empty() && self.somewhere.is_some()
     }
 }
 
@@ -321,6 +341,12 @@ fn sum_up(
         .collect();
     say_where_from(&mut found);
     let known_since = found.last().map(|found| found.at);
+    // Whatever the filter.
+    let everywhere: HashSet<_> = found
+        .iter()
+        .filter(|one| one.attack.place == Place::Everywhere && one.blocked_until(now).is_some())
+        .filter_map(|one| one.attack.address.clone())
+        .collect();
     let found: Vec<_> = found
         .into_iter()
         .filter(|found| search.matches(&found.attack))
@@ -328,14 +354,16 @@ fn sum_up(
     let mut blocked: HashMap<&str, Block> = HashMap::new();
     for one in &found {
         if let (Some(address), Some(until)) = (&one.attack.address, one.blocked_until(now)) {
-            let on = one.attack.only_on.as_deref();
-            let block = blocked.entry(address).or_insert_with(|| Block {
-                until,
-                on: on.map(|_| BTreeSet::new()),
-            });
-            block.add(until, on);
+            let block = blocked.entry(address).or_default();
+            block.add(until, &one.attack.place);
         }
     }
+    let unknown: HashSet<_> = found
+        .iter()
+        .map(|one| &one.attack)
+        .filter(|attack| attack.outcome == Outcome::Blocked && attack.duration.is_none())
+        .filter_map(|attack| attack.address.as_deref())
+        .collect();
 
     let is_blocked = |one: &&Found| {
         let address = one.attack.address.as_deref();
@@ -360,8 +388,7 @@ fn sum_up(
         // The first one is the latest, which knows best where it is.
         let attacker = attackers.entry(address).or_insert_with(|| {
             let block = blocked.get(&**address);
-            let until = block.map(|block| block.until);
-            let on = block.and_then(|block| block.on.as_ref());
+            let until = block.and_then(Block::until);
             Attacker {
                 address: address.clone(),
                 country: attack.country.clone(),
@@ -373,7 +400,9 @@ fn sum_up(
                 last: one.at,
                 blocked_until: until.filter(|until| *until < Timestamp::MAX),
                 blocked_for_good: until == Some(Timestamp::MAX),
-                blocked_on: on.into_iter().flatten().map(|&on| on.to_owned()).collect(),
+                blocked_on: block.map(Block::only_on).unwrap_or_default(),
+                blocked_somewhere: block.is_some_and(Block::only_somewhere),
+                block_unknown: block.is_none() && unknown.contains(&**address),
             }
         });
         if !attacker.tools.contains(&attack.tool) {
@@ -382,7 +411,7 @@ fn sum_up(
         }
         attacker.counts.add(attack.outcome);
     }
-    let findings = findings(&found, &recent, from);
+    let findings = findings(&found, &recent, &everywhere, from);
     let addresses = attackers.len();
     let mut attackers: Vec<_> = attackers.into_values().collect();
     attackers.sort_by(|a, b| {
@@ -459,8 +488,14 @@ fn range(address: &str) -> Option<String> {
 /// What there is of each address.
 type Groups<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-/// `all` and `recent` are the latest first.
-fn findings(all: &[Found], recent: &[&Found], from: Timestamp) -> Vec<Finding> {
+/// `all` and `recent` are the latest first. `everywhere` are the addresses that
+/// CrowdSec blocks now.
+fn findings(
+    all: &[Found],
+    recent: &[&Found],
+    everywhere: &HashSet<String>,
+    from: Timestamp,
+) -> Vec<Finding> {
     let mut found = Vec::new();
 
     let (mut tools, mut servers) = (Groups::new(), Groups::new());
@@ -470,16 +505,13 @@ fn findings(all: &[Found], recent: &[&Found], from: Timestamp) -> Vec<Finding> {
         };
         let tool = one.attack.tool.as_str();
         tools.entry(address).or_default().insert(tool);
-        if let Some(server) = &one.attack.only_on {
+        // CrowdSec tells the rest.
+        if let Place::On(server) = &one.attack.place
+            && !everywhere.contains(address)
+        {
             servers.entry(address).or_default().insert(server);
         }
     }
-    // CrowdSec tells the rest.
-    servers.retain(|address, _| {
-        let mine = |one: &&&Found| one.attack.address.as_deref() == Some(address);
-        let mut mine = recent.iter().filter(mine);
-        !mine.any(|one| one.attack.only_on.is_none() && one.attack.outcome == Outcome::Blocked)
-    });
     let several = |groups: Groups| {
         let several = groups.into_iter().filter(|(_, group)| group.len() > 1);
         let addresses: Vec<_> = several.map(|(address, _)| address.to_owned()).collect();
@@ -520,18 +552,25 @@ fn findings(all: &[Found], recent: &[&Found], from: Timestamp) -> Vec<Finding> {
     neighbors.truncate(MAX_FINDINGS);
     found.extend(neighbors);
 
-    let mut blocked: HashMap<&str, Timestamp> = HashMap::new();
+    // Only what was blocked where it came back says that the block was short.
+    let mut blocked: HashMap<(&str, &Place), Timestamp> = HashMap::new();
+    let all_of_them = Place::Everywhere;
     let mut returned = BTreeSet::new();
     for one in all.iter().rev() {
         let Some(address) = one.attack.address.as_deref() else {
             continue;
         };
-        if one.at >= from && blocked.get(address).is_some_and(|until| *until < one.at) {
+        let place = &one.attack.place;
+        let there = blocked.get(&(address, place));
+        // Two that did not say their server may not be the same one.
+        let there = there.filter(|_| *place != Place::Somewhere);
+        let until = there.max(blocked.get(&(address, &all_of_them)));
+        if one.at >= from && until.is_some_and(|until| *until < one.at) {
             returned.insert(address.to_owned());
         }
         // Whether it is over now or not.
         if let Some(until) = one.blocked_until(Timestamp::MIN) {
-            let last = blocked.entry(address).or_insert(until);
+            let last = blocked.entry((address, place)).or_insert(until);
             *last = until.max(*last);
         }
     }
@@ -540,8 +579,10 @@ fn findings(all: &[Found], recent: &[&Found], from: Timestamp) -> Vec<Finding> {
         found.push(Finding::Returned { addresses });
     }
 
+    // fail2ban may have done it on another server, which says nothing of this one.
     let stopped: BTreeSet<_> = recent
         .iter()
+        .filter(|one| one.attack.place == Place::Everywhere)
         .filter(|one| one.attack.outcome == Outcome::Blocked)
         .filter_map(|one| one.attack.address.as_deref())
         .collect();
@@ -666,7 +707,8 @@ mod tests {
         ban.summary = format!("Failures: 5\nDuration: {length}\nDuration: 9d 0h");
         ban.service = Some("sshd".into());
         let labels = [("ip", address), ("jail", "sshd"), ("host", host)];
-        ban.labels = labels.map(|(n, v)| (n.into(), v.into())).into();
+        let labels = labels.iter().filter(|(_, value)| !value.is_empty());
+        ban.labels = labels.map(|&(n, v)| (n.into(), v.into())).collect();
         ban
     }
 
@@ -735,20 +777,102 @@ mod tests {
                 },
             ]
         );
-        // If CrowdSec blocks it, it is blocked everywhere.
-        let mut told = both();
-        told.push(attack(0, 7, "198.51.100.1", &[]));
-        let told = sum_up(told, &search, now()).findings;
-        assert!(
-            !told
-                .iter()
-                .any(|one| matches!(one, Finding::SeveralServers { .. }))
-        );
         let only = Search {
             tool: Some(Tool::Fail2ban),
             ..search
         };
         assert_eq!(sum_up(both(), &only, now()).counts.total(), 4);
+    }
+
+    /// For the last day.
+    fn found(incidents: Vec<Incident>, tool: Option<Tool>) -> AttacksPage {
+        let days = 1;
+        let search = Search {
+            days,
+            tool,
+            ..Search::default()
+        };
+        sum_up(incidents, &search, now())
+    }
+
+    #[test]
+    fn those_that_crowdsec_blocks_now_are_not_open_anywhere() {
+        let several = |hours: i64, length: &str, tool: Option<Tool>| {
+            let mut told = both();
+            told.push(attack(0, hours, "198.51.100.1", &[("duration", length)]));
+            let found = found(told, tool).findings;
+            let is = |one: &Finding| matches!(one, Finding::SeveralServers { .. });
+            found.iter().any(is)
+        };
+        assert!(!several(7, "8h", None));
+        // It is over.
+        assert!(several(7, "4h", None));
+        // It goes on, although it is from before those days or not in the filter.
+        assert!(!several(48, "168h", None));
+        assert!(!several(7, "8h", Some(Tool::Fail2ban)));
+    }
+
+    #[test]
+    fn a_ban_on_a_server_says_nothing_of_the_others() {
+        let returned = |incidents| {
+            let found = found(incidents, None).findings;
+            found
+                .iter()
+                .any(|one| matches!(one, Finding::Returned { .. }))
+        };
+        let one = "198.51.100.1";
+        let first = |length| ban(1, 5, one, "edge-1", length);
+        assert!(returned(vec![
+            ban(2, 1, one, "edge-1", "1h 0m"),
+            first("10m")
+        ]));
+        assert!(!returned(vec![
+            ban(2, 1, one, "edge-2", "1h 0m"),
+            first("10m")
+        ]));
+        assert!(!returned(vec![attack(2, 1, one, &[]), first("10m")]));
+        // The longer one of another server does not hide it.
+        assert!(returned(vec![
+            ban(3, 1, one, "edge-1", "1h 0m"),
+            ban(2, 4, one, "edge-2", "9d 0h"),
+            first("10m"),
+        ]));
+        // Who knows if it is the same server.
+        assert!(!returned(vec![
+            ban(2, 1, one, "", "1h 0m"),
+            ban(1, 5, one, "", "10m")
+        ]));
+
+        let simulated = attack(2, 1, one, &[("outcome", "simulated")]);
+        let found = found(vec![simulated, first("1d 0h")], None).findings;
+        let is = |one: &Finding| matches!(one, Finding::OnlySimulated { .. });
+        assert!(found.iter().any(is));
+    }
+
+    #[test]
+    fn does_not_know_what_was_not_told() {
+        let one = "198.51.100.1";
+        let of = |incidents| found(incidents, None).attackers.remove(0);
+        let nameless = |hours, length| ban(9, hours, one, "", length);
+        let alone = of(vec![nameless(1, "1d 0h")]);
+        assert!(alone.blocked_until.is_some() && alone.blocked_somewhere);
+        // The server with a name is told with its own end.
+        let known = of(vec![
+            nameless(1, "for good"),
+            ban(1, 2, one, "edge-1", "1d 0h"),
+        ]);
+        let until = now() + SignedDuration::from_hours(22);
+        assert_eq!(known.blocked_until, Some(until));
+        assert_eq!(known.blocked_on, ["edge-1"]);
+        assert!(!known.blocked_somewhere && !known.blocked_for_good);
+
+        let mut endless = ban(1, 1, one, "edge-1", "");
+        endless.labels.insert("bantime".into(), "unknown".into());
+        let unknown = of(vec![endless.clone()]);
+        assert!(unknown.block_unknown && unknown.blocked_until.is_none());
+        let known = of(vec![ban(2, 1, one, "edge-1", "1d 0h"), endless]);
+        assert!(!known.block_unknown && known.blocked_until.is_some());
+        assert!(!of(vec![ban(1, 5, one, "edge-1", "10m")]).block_unknown);
     }
 
     #[test]

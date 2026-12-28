@@ -345,6 +345,10 @@ attacks-for-good = Para siempre
 attacks-blocked-for-good = Bloqueada para siempre
 attacks-only-on = solo en { $servers }
 attacks-only-on-about = fail2ban solo bloquea en su propio servidor: { $servers }
+attacks-only-somewhere = solo en un servidor
+attacks-only-somewhere-about = fail2ban solo bloquea en su propio servidor, y no dijo cuál es
+attacks-block-unknown = Bloqueada, pero no se sabe por cuánto tiempo
+attacks-blocks-known-since = Solo se conocen los bloqueos comunicados desde el { $at }: las alertas anteriores se borraron o Alertfold aún no estaba.
 attacks-tab-overview = Resumen
 attacks-tab-attacks = Ataques
 attacks-tab-addresses = Direcciones
@@ -458,8 +462,8 @@ findings-returned-what = { $count ->
 }
 findings-only-simulated-title = { $rule } solo está en simulación
 findings-only-simulated-what = { $count ->
-    [one] Detectó { $addresses } que nada más bloqueó. Si es atacante, puede empezar a bloquear.
-   *[other] Detectó { $addresses } que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.
+    [one] Detectó { $addresses } que ninguna otra regla de CrowdSec bloqueó. Si es atacante, puede empezar a bloquear.
+   *[other] Detectó { $addresses } que ninguna otra regla de CrowdSec bloqueó. Si todas son atacantes, puede empezar a bloquear.
 }
 findings-both-title = { $count ->
     [one] CrowdSec y fail2ban detectaron { $count } dirección

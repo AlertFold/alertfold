@@ -482,10 +482,10 @@ impl Story {
                 format!("198.18.{}.{}", dice.below(250), 1 + dice.below(254))
             };
             let host = ["edge-1", "edge-2"][dice.below(2)];
-            let (jail, length) = match dice.below(10) {
-                0 => ("recidive", "for good"),
-                1..4 => ("nginx-http-auth", "1h 0m"),
-                _ => ("sshd", "1d 0h"),
+            let (jail, length, bantime) = match dice.below(10) {
+                0 => ("recidive", "for good", "-1"),
+                1..4 => ("nginx-http-auth", "1h 0m", "3600"),
+                _ => ("sshd", "1d 0h", "86400"),
             };
             let failures = 3 + dice.below(9);
             let title = format!("{ip} was banned: {jail} on {host}");
@@ -494,6 +494,8 @@ impl Story {
                 .service(jail)
                 .label("ip", ip)
                 .label("jail", jail)
+                .label("failures", failures.to_string())
+                .label("bantime", bantime)
                 .label("host", host);
             self.add(at, "fail2ban", What::Tells(Event::Notice(details)));
         }

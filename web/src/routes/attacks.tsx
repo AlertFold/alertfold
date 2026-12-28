@@ -18,6 +18,7 @@ import { formatNumber, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { has, modulesOf } from '@/lib/modules'
 import { blockedNow } from '@/lib/text'
+import { short } from '@/lib/time'
 import type { AttacksPage as Data, Outcome, Tool } from '@/lib/types'
 
 export const ATTACKS_RANGES = [
@@ -322,6 +323,11 @@ export function AttacksAddresses() {
             <Listed shown={data.attackers.length} total={data.addresses} kind="active">
               <Attackers rows={data.attackers} blocked={blocked} />
             </Listed>
+          )}
+          {blocked && data.known_since && (
+            <p className="mt-4 text-sm text-muted-foreground">
+              {t('attacks-blocks-known-since', { at: short(data.known_since, locale) })}
+            </p>
           )}
         </>
       )}

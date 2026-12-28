@@ -172,10 +172,21 @@ function Several({ names }: { names: string[] }) {
   )
 }
 
+/** Where it is blocked, if it is not everywhere. */
+function onlyOn(row: Attacker, locale: Locale, t: Translate) {
+  if (row.blocked_somewhere) return { text: t('attacks-only-somewhere'), about: t('attacks-only-somewhere-about') }
+  if (row.blocked_on.length === 0) return undefined
+  const servers = listFormat(locale, row.blocked_on)
+  return { text: t('attacks-only-on', { servers }), about: t('attacks-only-on-about', { servers }) }
+}
+
 /** Until when, and where if it is not everywhere. */
 function Blocked({ row }: { row: Attacker }) {
   const { locale, t } = useI18n()
-  const on = listFormat(locale, row.blocked_on)
+  const on = onlyOn(row, locale, t)
+  if (row.block_unknown) {
+    return <span className="text-muted-foreground" title={t('attacks-block-unknown')}>{t('common-unknown')}</span>
+  }
   if (!row.blocked_until && !row.blocked_for_good) {
     return <span className="text-muted-foreground">{t('attacks-not-now')}</span>
   }
@@ -185,8 +196,8 @@ function Blocked({ row }: { row: Attacker }) {
         {row.blocked_until ? left(row.blocked_until, undefined, t) : t('attacks-for-good')}
       </span>
       {on && (
-        <span className="block whitespace-normal text-muted-foreground" title={t('attacks-only-on-about', { servers: on })}>
-          {t('attacks-only-on', { servers: on })}
+        <span className="block whitespace-normal text-muted-foreground" title={on.about}>
+          {on.text}
         </span>
       )}
     </>
@@ -283,9 +294,9 @@ export function AddressSummary({ address, data }: { address: string; data: Attac
               one.blocked_until
                 ? t('attacks-blocked-until', { at: short(one.blocked_until, locale) })
                 : t('attacks-blocked-for-good'),
-              one.blocked_on.length > 0 && t('attacks-only-on', { servers: listFormat(locale, one.blocked_on) }),
+              onlyOn(one, locale, t)?.text,
             ].filter((part) => part).join(', ')
-          : t('attacks-not-blocked'),
+          : t(one.block_unknown ? 'attacks-block-unknown' : 'attacks-not-blocked'),
     ],
     [t('attacks-last-attack'), short(data.attacks[0].at, locale)],
   ]
