@@ -43,6 +43,7 @@ fuzz_target!(|input: Input<'_>| {
     let nature = input
         .nature_idx
         .map(|idx| Nature::ALL[usize::from(idx) % Nature::ALL.len()]);
+    const { assert!(Nature::ALL.len() <= u8::BITS as usize) };
     let allowed_natures = input.allowed_natures_mask.map(|mask| {
         Nature::ALL
             .iter()
