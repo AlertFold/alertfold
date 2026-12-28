@@ -323,7 +323,7 @@ impl Store for Sqlite {
             }
             t.execute(
                 "UPDATE shared_messages SET refs = ?2, sent = 1, again = again - ?3,
-                        not_before = ?4
+                        not_before = ?4, tried_early = 0
                  WHERE id = ?1",
                 params![
                     group.id,
@@ -1050,7 +1050,7 @@ fn share(
             params![incident.id, destination, id],
         )?;
         if urgent {
-            try_early(t, id, rules, now)?;
+            try_early(t, id, now)?;
         }
         if let Some(before) = before
             && before.shared == Some(id)
@@ -1062,20 +1062,16 @@ fn share(
 }
 
 /// An urgent alert has just joined a message that may be waiting after a failure. It
-/// does not wait, unless another one like it was already tried in vain: the
-/// destination is still down, and many at once would not let it rest.
-fn try_early(t: &Transaction<'_>, shared: i64, rules: &Rules, now: i64) -> Result<()> {
-    let failed = t
-        .prepare(
-            "SELECT i.severity FROM deliveries d JOIN incidents i ON i.id = d.incident_id
-             WHERE d.shared_id = ?1 AND d.status IS NULL AND d.attempts > 0",
-        )?
-        .query_map(params![shared], |row| required(row, "severity", parse))?
-        .collect::<std::result::Result<Vec<Severity>, _>>()?;
-    if !failed
-        .into_iter()
-        .any(|severity| rules.tell_from.includes(severity))
-    {
+/// does not wait, but only once until something is delivered: the destination may
+/// still be down, and many at once would not let it rest.
+fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
+    let first = t.execute(
+        "UPDATE shared_messages SET tried_early = 1
+         WHERE id = ?1 AND NOT tried_early AND EXISTS (
+             SELECT 1 FROM deliveries WHERE shared_id = ?1 AND next_attempt_at > ?2)",
+        params![shared, now],
+    )?;
+    if first > 0 {
         t.execute(
             "UPDATE deliveries SET next_attempt_at = ?2
              WHERE shared_id = ?1 AND next_attempt_at > ?2",
@@ -1149,7 +1145,7 @@ impl Previous {
     fn replace(&self, t: &Transaction<'_>, destination: &str, by: i64) -> Result<()> {
         // If it could not be sent, that is still so: the wait does not start again.
         t.execute(
-            "UPDATE deliveries AS d SET attempts = p.attempts,
+            "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error,
                     next_attempt_at = max(d.next_attempt_at, p.next_attempt_at)
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
