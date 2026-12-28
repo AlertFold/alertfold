@@ -236,10 +236,13 @@ set `watchMode` to `semver`.
 
 ## Watchtower (`kind = "watchtower"`)
 
-This works with the original Watchtower (`containrrr/watchtower`, now archived) and with
-its forks [nicholas-fedor/watchtower](https://github.com/nicholas-fedor/watchtower) and
-[beatkind/watchtower](https://github.com/beatkind/watchtower). Set these environment
-variables in the Watchtower container:
+> [!IMPORTANT]
+> Use a fork of Watchtower: [nicholas-fedor/watchtower](https://github.com/nicholas-fedor/watchtower)
+> or [beatkind/watchtower](https://github.com/beatkind/watchtower). The original,
+> `containrrr/watchtower`, is archived. Alertfold also works with it, but its last version,
+> 1.7.1, didn't update any containers when tested with Docker 29.
+
+Set these environment variables in the Watchtower container:
 
 ```yaml
 WATCHTOWER_NOTIFICATION_URL: "generic://alerts.example.com/api/v1/events?@Authorization=Bearer%20the-token"
@@ -270,8 +273,6 @@ update, so check it.
 - Containers that Watchtower couldn't check are ignored, because every image built on the
   server is reported that way on each run. This includes images from a private registry
   that rejects Watchtower's credentials.
-- The original Watchtower 1.7.1 didn't update any containers when tested with Docker 29.
-  Use one of the forks with current Docker versions.
 - Only nicholas-fedor's fork reports version numbers, and only for images with the
   `org.opencontainers.image.version` label.
 - To turn off the startup message, set `WATCHTOWER_NO_STARTUP_MESSAGE` to `true`.
