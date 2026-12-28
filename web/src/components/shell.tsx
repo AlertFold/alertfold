@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
 import { failing as notWorking } from '@/lib/health'
-import { LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
+import { isLocale, LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
 import { ago, exact } from '@/lib/time'
@@ -73,7 +73,7 @@ export function Shell() {
             <Item to="/config" title={t('nav-setup')} active={inside(pathname, '/config')} />
           </nav>
           <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-            {data && !isError && <Hearing overview={data} locale={locale} t={t} />}
+            {data && !isError && <Hearing overview={data} t={t} />}
             <LanguageMenu locale={locale} label={t('shell-language')} onChange={setLocale} />
             {/* `theme.js` of the server does it, there and in the playground. */}
             <button
@@ -153,16 +153,25 @@ function LanguageMenu({
           sideOffset={6}
           className="z-50 min-w-36 rounded-sm bg-foreground p-1 text-background"
         >
-          {LOCALES.map((code) => (
-            <DropdownMenu.Item
-              key={code}
-              onSelect={() => onChange(code)}
-              className="flex cursor-pointer items-center justify-between gap-3 rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
-            >
-              <span>{LOCALE_NAMES[code]}</span>
-              {code === locale && <Check className="size-3.5" aria-hidden />}
-            </DropdownMenu.Item>
-          ))}
+          <DropdownMenu.RadioGroup
+            value={locale}
+            onValueChange={(next) => {
+              if (isLocale(next)) onChange(next)
+            }}
+          >
+            {LOCALES.map((code) => (
+              <DropdownMenu.RadioItem
+                key={code}
+                value={code}
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
+              >
+                <span>{LOCALE_NAMES[code]}</span>
+                <DropdownMenu.ItemIndicator>
+                  <Check className="size-3.5" aria-hidden />
+                </DropdownMenu.ItemIndicator>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
@@ -173,7 +182,7 @@ const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
 /** That nothing is wrong and that nobody says anything look the same, so this tells them apart. */
-function Hearing({ overview, t }: { overview: Overview; locale: Locale; t: Translate }) {
+function Hearing({ overview, t }: { overview: Overview; t: Translate }) {
   const last = overview.sources
     .filter(({ kind, last_event_at }) => kind && last_event_at)
     .toSorted((a, b) => Date.parse(b.last_event_at!) - Date.parse(a.last_event_at!))[0]

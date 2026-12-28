@@ -188,6 +188,10 @@ describe('localized formatting', () => {
     expect(es('dashboard-story-quiet', { days: 1 })).toBe('No pasó nada en las últimas 24 horas.')
     expect(es('dashboard-story-quiet', { days: 7 })).toBe('No pasó nada en los últimos 7 días.')
     expect(es('crowdsec-no-attacks-period', { days: 1 })).toBe('Sin ataques en las últimas 24 horas.')
+    expect(es('trends-reported-times', { count: 1 })).toBe('Reportada 1 vez')
+    expect(es('trends-reported-times', { count: 3 })).toBe('Reportada 3 veces')
+    expect(en('trends-reported-times', { count: 1 })).toBe('Reported 1 time')
+    expect(en('trends-reported-times', { count: 3 })).toBe('Reported 3 times')
   })
 
   test('fallback returns English when a key is missing in the primary bundle', () => {

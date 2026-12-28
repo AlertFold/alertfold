@@ -125,7 +125,7 @@ alerts-own-page-link = su propia página
 alert-col-alert = Alerta
 alert-col-category = Categoría
 alert-col-source = Origen
-alert-col-reports = Avisos
+alert-col-reports = Reportes
 alert-col-when = Cuándo
 alert-sort-severity = Ordenar por severidad
 alert-other-list = Otras alertas
@@ -145,7 +145,7 @@ alert-field-first-seen = Primera vez
 alert-field-last-seen = Última vez
 alert-field-came-back = Reincidencia
 alert-field-came-back-value = { $count } veces seguidas desde { $at }
-alert-field-reports = Avisos
+alert-field-reports = Reportes
 alert-history-truncated = Empezó antes de que Alertfold guardara historial, así que falta el inicio.
 alert-after-began = { $duration } después de empezar
 alert-until = hasta { $at }
@@ -183,7 +183,10 @@ trends-col-median = Mediana
 trends-col-longest = Mayor
 trends-loudest = Lo que más alerta
 trends-from-source = de { $source }
-trends-reported-times = Reportada { $count } veces
+trends-reported-times = { $count ->
+    [one] Reportada { $count } vez
+   *[other] Reportada { $count } veces
+}
 
 ## Setup / Config
 config-tab-destinations = Destinos
@@ -279,7 +282,7 @@ crowdsec-attacked-in = { $days ->
    *[other] Atacaron en { $days } días
 }
 crowdsec-none-blocked = Ninguna dirección bloqueada ahora.
-crowdsec-show-all = Ver todo ({ $count })
+crowdsec-show-all = Ver todos ({ $count })
 crowdsec-stop-filtering = Dejar de filtrar por esto
 crowdsec-only-filter = Solo { $name }
 crowdsec-col-address = Dirección

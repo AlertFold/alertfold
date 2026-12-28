@@ -59,7 +59,7 @@ export default defineConfig({
     license: { fileName: 'assets/licenses.md' },
   },
   server: {
-    fs: { allow: ['..'] },
+    fs: { allow: ['.', '../locales'] },
     proxy: { '/api': server, '/playground': server, '/style.css': server, '/theme.js': server },
   },
 })

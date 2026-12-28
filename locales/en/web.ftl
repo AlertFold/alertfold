@@ -177,7 +177,10 @@ trends-col-median = Median
 trends-col-longest = Longest
 trends-loudest = What alerts the most
 trends-from-source = from { $source }
-trends-reported-times = Reported { $count } times
+trends-reported-times = { $count ->
+    [one] Reported { $count } time
+   *[other] Reported { $count } times
+}
 
 ## Setup / Config
 config-tab-destinations = Destinations
