@@ -3,6 +3,7 @@ use alertfold_sdk::Details;
 use crate::settings::{Route, Settings, Source};
 
 /// The destinations of an incident, in the order of the configuration.
+#[hotpath::measure]
 pub fn destinations(settings: &Settings, source: &Source, details: &Details) -> Vec<String> {
     settings
         .destinations

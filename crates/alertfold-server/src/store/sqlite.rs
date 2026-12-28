@@ -67,14 +67,23 @@ impl Sqlite {
         tokio::task::spawn_blocking(move || {
             // A panic rolls its transaction back, so the connection is still good.
             let mut connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
-            let transaction = connection.transaction()?;
-            let value = work(&transaction)?;
-            transaction.commit()?;
-            Ok(value)
+            transact(&mut connection, work)
         })
         .await
         .map_err(|_| StoreError::Task)?
     }
+}
+
+/// Everything that the store does goes through here, so it is measured as a whole.
+#[hotpath::measure]
+fn transact<T>(
+    connection: &mut Connection,
+    work: impl FnOnce(&Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    let transaction = connection.transaction()?;
+    let value = work(&transaction)?;
+    transaction.commit()?;
+    Ok(value)
 }
 
 #[async_trait]
@@ -973,6 +982,7 @@ struct Place<'a> {
 
 impl Place<'_> {
     /// Opens the incident, or updates the one there is.
+    #[hotpath::measure]
     fn report(
         &self,
         t: &Transaction<'_>,
@@ -1311,6 +1321,7 @@ fn record(
 
 /// Finds a message to share for what a destination has not been told about. The
 /// rest is left alone.
+#[hotpath::measure]
 fn share(
     t: &Transaction<'_>,
     destination: &str,
@@ -2002,6 +2013,7 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
 /// Writes down what a destination knows now. The delivery may be gone, if its incident
 /// was silenced and ended while the message was on its way: it is needed again, to
 /// tell the end.
+#[hotpath::measure]
 fn told(
     t: &Transaction<'_>,
     destination: &str,

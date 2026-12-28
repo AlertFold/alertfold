@@ -19,6 +19,11 @@ path = "src/main.rs"
 [features]
 # The tests that any store has to pass, for whoever writes another one.
 testing = []
+# To measure `examples/hotpath_benchmark.rs`. Without them hotpath does nothing.
+hotpath = ["hotpath/hotpath"]
+hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
+hotpath-callgrind = ["hotpath", "hotpath/hotpath-callgrind"]
+hotpath-cloud = ["hotpath", "hotpath/hotpath-cloud"]
 
 [dependencies]
 askama.workspace = true
@@ -28,6 +33,7 @@ base64.workspace = true
 form_urlencoded.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+hotpath.workspace = true
 jiff.workspace = true
 alertfold-sdk.workspace = true
 lettre.workspace = true

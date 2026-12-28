@@ -1,0 +1,31 @@
+name: Benchmark relay
+# Uploads the report of a pull request, without its code: a fork cannot do it itself.
+on:
+  # It never checks out nor runs what a pull request has, and only reads its report.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Benchmark"] # the `name:` of hotpath-benchmark.yml
+    types: [completed]
+
+permissions: {} # jobs get only what they declare
+
+jobs:
+  relay:
+    # only successful pull request runs have a report; the action checks this too
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # download the artifact of the benchmark run
+      id-token: write # authenticate the upload
+      pull-requests: read # find the pull request the run belongs to
+    concurrency: # a newer run of the same benchmark and branch supersedes an older one
+      group: hotpath-relay-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
+    steps:
+      - uses: hotpath-rs/hotpath-relay@d40b0e465fa852b0c1f4e33989140d11d7b2742c # v1.0.0
+        with:
+          benchmark: alert-pipeline
+          artifact_name: hotpath-report
+          report_file: report.json
