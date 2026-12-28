@@ -66,7 +66,8 @@ by = ["server"]
 
 An alert gets a message of its own if Alertfold doesn't know what it is about, for
 example an outage without a known server. This is different from `"service"` and
-`"labels.NAME"`, where all the alerts without the field are grouped together.
+`"labels.NAME"`, where all the alerts without the field are grouped together. If the same
+alert [keeps coming back](#alerts-that-keep-coming-back), it still uses its own message.
 
 ## Behavior
 

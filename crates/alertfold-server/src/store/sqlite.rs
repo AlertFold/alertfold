@@ -104,8 +104,10 @@ impl Store for Sqlite {
         }
         self.run(move |t| {
             let mut all = BTreeMap::<i64, Vec<Subject>>::new();
+            // With all the rest that they are about, which counts for how many it may be.
             let mut rows = t.prepare(
-                "SELECT incident_id, kind, value FROM subjects WHERE kind IN ('server', 'site')",
+                "SELECT incident_id, kind, value FROM subjects WHERE incident_id IN (
+                     SELECT incident_id FROM subjects WHERE kind IN ('server', 'site'))",
             )?;
             let mut rows = rows.query([])?;
             while let Some(row) = rows.next()? {
@@ -121,10 +123,7 @@ impl Store for Sqlite {
                 if new == old {
                     continue;
                 }
-                t.execute(
-                    "DELETE FROM subjects WHERE incident_id = ?1 AND kind IN ('server', 'site')",
-                    params![id],
-                )?;
+                t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
                 is_about(t, id, &new)?;
             }
             Ok(())
@@ -1123,8 +1122,14 @@ fn share(
             before.replace(t, destination)?;
             continue;
         }
-        let Some(key) = rules.key(&incident) else {
-            continue;
+        let key = match rules.key(&incident) {
+            Some(key) => key,
+            // Only with itself, for when it comes back. The others are a list.
+            None => t.query_row(
+                "SELECT json_object('source', source, 'key', key) FROM incidents WHERE id = ?1",
+                params![incident.id],
+                |row| row.get(0),
+            )?,
         };
         // One that has not been sent, as when the network is down, takes
         // whatever comes.

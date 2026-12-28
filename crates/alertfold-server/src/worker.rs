@@ -1084,6 +1084,20 @@ mod tests {
         assert_eq!(story.opens(86).await, ["send open warning"]);
     }
 
+    #[tokio::test]
+    async fn what_keeps_coming_back_from_nobody_knows_where_is_quiet_too() {
+        let story = Story::new(true, "by = [\"server\"]");
+        for minute in [0, 10, 20] {
+            assert_eq!(sounds(&story.opens(minute).await), 1, "{minute}");
+            assert_eq!(sounds(&story.ends(minute + 5).await), 0, "{minute}");
+        }
+        for minute in [30, 40] {
+            assert_eq!(sounds(&story.opens(minute).await), 0, "{minute}");
+            assert_eq!(sounds(&story.ends(minute + 5).await), 0, "{minute}");
+        }
+        assert_eq!(sounds(&story.opens(86).await), 1);
+    }
+
     /// Three times with a sound, and a fourth without one that is still open.
     async fn unstable(can_edit: bool, more: &str) -> Story {
         let story = Story::new(can_edit, more);

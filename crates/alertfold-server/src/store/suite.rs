@@ -1064,6 +1064,20 @@ pub async fn a_server_can_get_its_name_later<S: Store>(new: impl AsyncFn() -> S)
         let about = all(&store).await.into_iter().map(|one| one.about.len());
         assert_eq!(about.sum::<usize>(), 4);
     }
+
+    // The server takes the place of another thing if there are too many.
+    let store = new().await;
+    let mut full = details("full", Severity::Warning).about(Site, "shop.example.com");
+    for n in 1..Details::MAX_ABOUT {
+        full = full.about(SubjectKind::Advisory, format!("CVE-2099-{n}"));
+    }
+    send(&store, Event::Firing(full), 0).await;
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known).await.unwrap();
+    let about = all(&store).await.remove(0).about;
+    assert_eq!(about.len(), Details::MAX_ABOUT);
+    let is = |kind| about.iter().filter(|one| one.kind == kind).count();
+    assert_eq!((is(Machine), is(Site)), (1, 1));
 }
 
 pub async fn a_message_does_not_take_more_than_it_may<S: Store>(new: impl AsyncFn() -> S) {

@@ -46,9 +46,11 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             .service(name)
             .link("Endpoint", field("url").unwrap_or_default());
             // That of a DNS endpoint is only who it asks, and has no scheme.
-            if let Some(url) = field("url").filter(|url| url.contains("://")) {
-                let is_page = ["http", "ws"].iter().any(|kind| url.starts_with(kind));
-                details = if is_page {
+            if let Some(url) = field("url")
+                && let Some((scheme, _)) = url.split_once("://")
+            {
+                let is = |page: &&str| scheme.eq_ignore_ascii_case(page);
+                details = if ["http", "https", "ws", "wss"].iter().any(is) {
                     details.about(SubjectKind::Site, url)
                 } else {
                     about_host(details, url)
@@ -74,6 +76,11 @@ mod tests {
         for (url, expected) in [
             ("https://shop.example.com", vec![SubjectKind::Site]),
             ("wss://shop.example.com", vec![SubjectKind::Site]),
+            ("HTTPS://shop.example.com", vec![SubjectKind::Site]),
+            (
+                "wsman://db-1.example.com",
+                vec![SubjectKind::Server, SubjectKind::Site],
+            ),
             (
                 "tcp://db-1.example.com:5432",
                 vec![SubjectKind::Server, SubjectKind::Site],

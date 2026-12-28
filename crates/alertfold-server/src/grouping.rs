@@ -156,8 +156,8 @@ impl Rules {
         self.quiet_after > 0 && episode >= i64::from(self.quiet_after)
     }
 
-    /// What an alert has of what they need in common. None if it is not known what
-    /// it is about: two of those have nothing in common.
+    /// What an alert has of what they need in common. None if it is not known what it
+    /// is about: it has nothing in common with any other.
     pub fn key(&self, incident: &Incident) -> Option<String> {
         let mut values = Vec::new();
         for by in &self.by {
