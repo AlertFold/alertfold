@@ -320,7 +320,6 @@ function Keep({ destination, nature, config }: { destination: string; nature: Na
       </label>
       <pre
         ref={text}
-        tabIndex={0}
         aria-label="For the configuration"
         className="mb-3 rounded-sm border bg-card px-4 py-3 text-sm whitespace-pre-wrap wrap-anywhere"
       >

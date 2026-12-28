@@ -17,8 +17,8 @@ function label(line: string): [string, string] {
 
 /** The address is the last word, and also the title if there is no other. */
 function link(line: string) {
-  const [, title, url] = /^(.*?)\s*(\S+)$/.exec(line)!
-  return { title: title || url, url }
+  const url = line.split(/\s/).at(-1)!
+  return { title: line.slice(0, -url.length).trim() || url, url }
 }
 
 const number = (text: string) => Math.max(1, Math.trunc(Number(text)) || 1)
@@ -65,8 +65,14 @@ export function use(name: string, values: Variables) {
 }
 
 /** A quote would end the address, but not inside {{ }}. */
-export const address = (url: string) =>
-  url
-    .split(/(\{\{.*?\}\})/)
-    .map((part, index) => (index % 2 ? part : part.replace(/["<>]/g, encodeURIComponent)))
-    .join('')
+export function address(url: string) {
+  const parts = url.split('}}')
+  const last = parts.length - 1
+  return parts
+    .map((part, index) => {
+      const opens = index < last ? part.indexOf('{{') : -1
+      const until = opens < 0 ? part.length : opens
+      return part.slice(0, until).replace(/["<>]/g, encodeURIComponent) + part.slice(until)
+    })
+    .join('}}')
+}

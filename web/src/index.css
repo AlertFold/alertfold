@@ -87,7 +87,7 @@
     line-height: 1.3;
     letter-spacing: -0.01em;
   }
-  :is(a, button, summary, select, input, textarea, pre, [contenteditable]):focus-visible {
+  :is(a, button, summary, select, input, textarea, [contenteditable]):focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
@@ -214,19 +214,21 @@
   }
 }
 
-/* A piece of a template that is not text. `editor.ts` makes them too. */
-@utility chip {
-  padding: 0.1rem 0.45rem;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--info-text) 14%, var(--card));
-  color: var(--info-text);
-  /* Not its weight or its slant: they are those of the text that it is in. */
-  font-family: var(--default-mono-font-family, ui-monospace, monospace);
-  font-size: 0.8rem;
-  line-height: 1.4;
-  white-space: nowrap;
-  &:is([data-type="block"], [data-type="note"]) {
+@layer components {
+  /* A piece of a template that is not text. `editor.ts` makes them too. */
+  .chip {
+    padding: 0.1rem 0.45rem;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--info-text) 14%, var(--card));
+    color: var(--info-text);
+    /* Not its weight or its slant: they are those of the text that it is in. */
+    font-family: var(--default-mono-font-family, ui-monospace, monospace);
+    font-size: 0.8rem;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .chip:is([data-type="block"], [data-type="note"]) {
     border: 1px dashed var(--border);
     background: none;
     color: var(--muted-foreground);
@@ -234,34 +236,34 @@
     font-weight: 400;
     font-style: normal;
   }
-  &[data-type="entity"] {
+  .chip[data-type="entity"] {
     padding: 0;
     background: none;
     color: inherit;
     font: inherit;
   }
-}
 
-/* A message as Telegram shows it, and the template that is written as it looks. */
-@utility message {
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  & :is(a, .tag-a) {
+  /* A message as Telegram shows it, and the template that is written as it looks. */
+  .message {
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .message :is(a, .tag-a) {
     color: var(--info-text);
     text-decoration: underline;
   }
-  & blockquote {
+  .message blockquote {
     padding-left: 0.75rem;
     border-left: 3px solid var(--info-text);
   }
-  & :is(tg-spoiler, .tg-spoiler, .tag-span) {
+  .message :is(tg-spoiler, .tg-spoiler, .tag-span) {
     background: var(--border);
   }
-  & :is(code, pre) {
+  .message :is(code, pre) {
     border-radius: 3px;
     background: var(--background);
     font-size: 0.9em;

@@ -17,7 +17,7 @@ interface Point {
 type Change = (source: string, start: number, end: number) => Selected
 
 function title(piece: Piece) {
-  const inner = piece.raw.replace(/^\{[{%#][-+]?\s*|\s*[-+]?[}%#]\}$/g, '')
+  const inner = piece.raw.slice(2, -2).replace(/^[-+]/, '').replace(/[-+]$/, '').trim()
   if (piece.type === 'note') return 'note'
   if (piece.type === 'block' && piece.closes) return `end ${piece.name.slice(3)}`
   return inner
