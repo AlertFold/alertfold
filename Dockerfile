@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM oven/bun:1 AS web
+FROM --platform=$BUILDPLATFORM oven/bun:1@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS web
 WORKDIR /web
 COPY web/package.json web/bun.lock ./
 RUN bun install --frozen-lockfile
@@ -6,7 +6,7 @@ COPY web/ ./
 RUN bun run build
 
 # Compiles for the architecture of the image on the one that builds it.
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0 AS xx
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
 FROM --platform=$BUILDPLATFORM rust:1-slim-trixie AS build
 COPY --from=xx / /
@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,id=al
 
 # Only the C library, certificates and time zones. With musl it would be 5 MB less to
 # download, but it stores alerts a third slower.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 COPY --from=build /libgcc_s.so.1 /usr/lib/
 COPY --from=build /alertfold /usr/local/bin/alertfold
 # The license of Alertfold, and those of the libraries in it.
