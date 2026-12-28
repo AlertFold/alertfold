@@ -20,11 +20,36 @@ jobs:
       actions: read # download the artifact of the benchmark run
       id-token: write # authenticate the upload
       pull-requests: read # find the pull request the run belongs to
-    concurrency: # a newer run of the same benchmark and branch supersedes an older one
-      group: hotpath-relay-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
-      cancel-in-progress: true
+    # Without `concurrency`: the action leaves out what is no longer the last commit of its
+    # pull request, and to cancel by branch would lose the report of another one.
     steps:
+      # The condition in hotpath-benchmark.yml is not enough, as a fork can change it. Here
+      # it cannot: the label has to be from just before the run, so it is for that commit.
+      - name: Look for the label on a pull request from a fork
+        id: label
+        if: github.event.workflow_run.head_repository.full_name != github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          STARTED: ${{ github.event.workflow_run.created_at }}
+        run: |
+          number=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open -f head="$HEAD" \
+            --jq 'map(select(.head.sha == env.HEAD_SHA)) | first | .number // empty')
+          added=""
+          if [ -n "$number" ]; then
+            added=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$number/events" --jq '
+              .[] | select(.event == "labeled" and .label.name == "benchmark")
+              | (env.STARTED | fromdate) - (.created_at | fromdate)
+              | select(. >= -5 and . <= 120)')
+          fi
+          if [ -n "$added" ]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::nobody added the label benchmark for this commit, so its report is not uploaded"
+          fi
       - uses: hotpath-rs/hotpath-relay@d40b0e465fa852b0c1f4e33989140d11d7b2742c # v1.0.0
+        if: steps.label.outcome == 'skipped' || steps.label.outputs.approved == 'true'
         with:
           benchmark: alert-pipeline
           artifact_name: hotpath-report

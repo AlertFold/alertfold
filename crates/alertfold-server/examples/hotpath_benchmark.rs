@@ -128,7 +128,9 @@ fn settings(sources: Vec<Source>) -> Settings {
     }
 }
 
-/// Writes the messages that a destination is missing, as its worker would.
+/// Writes the messages that a destination is missing, and the store notes them down. It is
+/// less than what its worker does, which also plans if to send, edit or say nothing, and
+/// settles what is left for later: here all of them are written.
 async fn deliver(
     store: &Sqlite,
     destination: &str,

@@ -51,6 +51,8 @@ jobs:
         env:
           HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/native.json
         run: target/release/examples/hotpath_benchmark
+      # Without times or instructions hotpath fails before it uploads anything. What is
+      # looked at after it is only to be sure.
       - name: Run benchmark under Callgrind and upload the merged report
         env:
           HOTPATH_UPLOAD: fail-on-error
