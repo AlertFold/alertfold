@@ -363,7 +363,8 @@ mod tests {
             }
         };
         // Another round can take a minute to be ready where many tests run at once.
-        let patience = Duration::from_mins(5);
-        tokio::time::timeout(patience, forgotten).await.unwrap();
+        let patience = Duration::from_secs(300);
+        let result = tokio::time::timeout(patience, forgotten).await;
+        result.expect("the demo has not started over: the next round failed or is too slow");
     }
 }
