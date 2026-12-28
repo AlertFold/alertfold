@@ -5,7 +5,9 @@ cd "$SRC/alertfold"
 
 # Build all cargo-fuzz targets with optimizations and debug assertions.
 sanitizer="${SANITIZER:-address}"
-cargo fuzz build -O --debug-assertions --sanitizer "$sanitizer"
+# By default -O compiles each crate as one unit, and the server then takes most of
+# the build on one core. With 16 the fuzzers are about 15% slower to run.
+cargo fuzz build -O --debug-assertions --codegen-units 16 --sanitizer "$sanitizer"
 
 host="$(rustc -vV | sed -n 's/^host: //p')"
 target_dir="fuzz/target/$host/release"
