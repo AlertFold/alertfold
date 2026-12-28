@@ -4,7 +4,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError } from '@/lib/api'
-import { I18nProvider, initialLocale, preloadLocale } from '@/lib/i18n-react'
+import { I18nProvider, initialLocale, loadInitialLocale } from '@/lib/i18n-react'
 import { router } from './router'
 import './index.css'
 
@@ -20,8 +20,7 @@ const client = new QueryClient({
 })
 
 async function start() {
-  const locale = initialLocale()
-  const sources = await preloadLocale(locale)
+  const { locale, sources } = await loadInitialLocale(initialLocale())
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <I18nProvider initial={locale} initialSources={sources}>

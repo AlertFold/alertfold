@@ -2,9 +2,11 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import enCommon from '../../../locales/en/common.ftl?raw'
 import enWeb from '../../../locales/en/web.ftl?raw'
 import {
+  createLocaleController,
   createTranslator,
   DEFAULT_LOCALE,
   isLocale,
+  loadLocaleWithFallback,
   type Locale,
   LOCALE_STORAGE_KEY,
   readSavedLocale,
@@ -34,6 +36,10 @@ export async function preloadLocale(locale: Locale): Promise<string[]> {
   const sources = await LOADERS[locale]()
   CACHE.set(locale, sources)
   return sources
+}
+
+export function loadInitialLocale(locale: Locale) {
+  return loadLocaleWithFallback(locale, EN_SOURCES, preloadLocale)
 }
 
 export function initialLocale(): Locale {
@@ -68,19 +74,25 @@ export function I18nProvider({
     return { locale: DEFAULT_LOCALE, sources: EN_SOURCES }
   })
 
-  const applyLocale = useCallback((next: Locale, persist: boolean) => {
-    if (persist) saveLocale(next)
-    const cached = CACHE.get(next)
-    if (cached) {
-      setState({ locale: next, sources: cached })
-      return
-    }
-    void preloadLocale(next).then((sources) => {
-      setState({ locale: next, sources })
-    })
-  }, [])
+  const controller = useMemo(
+    () =>
+      createLocaleController({
+        getCached: (code) => CACHE.get(code),
+        load: preloadLocale,
+        apply: (locale, sources) => setState({ locale, sources }),
+        persist: saveLocale,
+        onError: (code, error) => {
+          if (import.meta.env?.DEV) {
+            console.warn(`Failed to load locale "${code}":`, error)
+          }
+        },
+      }),
+    [],
+  )
 
-  const setLocale = useCallback((next: Locale) => applyLocale(next, true), [applyLocale])
+  useEffect(() => () => controller.cancel(), [controller])
+
+  const setLocale = useCallback((next: Locale) => controller.select(next, true), [controller])
 
   useEffect(() => {
     document.documentElement.lang = state.locale
@@ -93,11 +105,11 @@ export function I18nProvider({
       const next = isLocale(saved)
         ? saved
         : resolveLocale(undefined, navigator.languages ?? [navigator.language])
-      applyLocale(next, false)
+      controller.select(next, false)
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [applyLocale])
+  }, [controller])
 
   const value = useMemo<I18nValue>(
     () => ({

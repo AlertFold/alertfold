@@ -4,7 +4,15 @@ import { resolve } from 'node:path'
 import { FluentBundle, FluentResource } from '@fluent/bundle'
 import { countryName } from '../src/lib/crowdsec'
 import { adviceOf, originName } from '../src/lib/health'
-import { createTranslator, LOCALES, matchLocale, resolveLocale } from '../src/lib/i18n'
+import {
+  createLocaleController,
+  createTranslator,
+  loadLocaleWithFallback,
+  LOCALES,
+  matchLocale,
+  readCookieLocale,
+  resolveLocale,
+} from '../src/lib/i18n'
 import { blockedNow, listed, natureCount, silencedText, state } from '../src/lib/text'
 import { ago, duration, HOUR, slots } from '../src/lib/time'
 import type { Incident } from '../src/lib/types'
@@ -186,5 +194,91 @@ describe('localized formatting', () => {
     const partial = createTranslator('es', ['status-open = Abiertas'], loadLocaleSources('en'))
     expect(partial('status-open')).toBe('Abiertas')
     expect(partial('status-resolved')).toBe('Resolved')
+  })
+})
+
+describe('resilience regressions', () => {
+  const enSources = loadLocaleSources('en')
+  const esSources = loadLocaleSources('es')
+
+  test('startup falls back to English when a locale chunk fails to download', async () => {
+    const result = await loadLocaleWithFallback('es', enSources, async () => {
+      throw new Error('network error')
+    })
+    expect(result).toEqual({ locale: 'en', sources: enSources })
+  })
+
+  test('malformed or blocked locale cookies are treated as absent', () => {
+    const hadDocument = 'document' in globalThis
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: { cookie: 'theme=dark; locale=%XX' },
+      })
+      expect(readCookieLocale()).toBeUndefined()
+      expect(resolveLocale(readCookieLocale(), ['es-ES'])).toBe('es')
+
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          get cookie(): string {
+            throw new Error('blocked')
+          },
+        },
+      })
+      expect(readCookieLocale()).toBeUndefined()
+    } finally {
+      if (hadDocument && previous) {
+        Object.defineProperty(globalThis, 'document', previous)
+      } else {
+        Reflect.deleteProperty(globalThis, 'document')
+      }
+    }
+  })
+
+  test('stale locale downloads are discarded when superseded and errors do not persist', async () => {
+    let resolveEs!: (sources: string[]) => void
+    const esPromise = new Promise<string[]>((resolve) => {
+      resolveEs = resolve
+    })
+    const applied: string[] = []
+    const persisted: string[] = []
+    const errors: string[] = []
+    const controller = createLocaleController({
+      getCached: (code) => (code === 'en' ? enSources : undefined),
+      load: () => esPromise,
+      apply: (locale) => applied.push(locale),
+      persist: (locale) => persisted.push(locale),
+      onError: (locale) => errors.push(locale),
+    })
+
+    // Start loading Spanish, then switch back to English before it resolves.
+    controller.select('es', true)
+    controller.select('en', true)
+    resolveEs(esSources)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(applied).toEqual(['en'])
+    expect(persisted).toEqual(['en'])
+    expect(errors).toEqual([])
+
+    const failing = createLocaleController({
+      getCached: (code) => (code === 'en' ? enSources : undefined),
+      load: async () => {
+        throw new Error('404')
+      },
+      apply: (locale) => applied.push(locale),
+      persist: (locale) => persisted.push(locale),
+      onError: (locale) => errors.push(locale),
+    })
+    failing.select('es', true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(applied).toEqual(['en'])
+    expect(persisted).toEqual(['en'])
+    expect(errors).toEqual(['es'])
   })
 })

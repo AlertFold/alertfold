@@ -73,12 +73,24 @@ export function createTranslator(
 
 export function readCookieLocale(): string | undefined {
   if (typeof document === 'undefined') return undefined
+  let cookie: string
+  try {
+    cookie = document.cookie
+  } catch {
+    // Cookie access may be blocked.
+    return undefined
+  }
   const prefix = `${LOCALE_COOKIE}=`
-  const hit = document.cookie
+  const hit = cookie
     .split(';')
     .map((part) => part.trim())
     .find((part) => part.startsWith(prefix))
-  return hit ? decodeURIComponent(hit.slice(prefix.length)) : undefined
+  if (!hit) return undefined
+  try {
+    return decodeURIComponent(hit.slice(prefix.length))
+  } catch {
+    return undefined
+  }
 }
 
 export function readSavedLocale(): string | undefined {
@@ -113,4 +125,59 @@ export function listFormat(
 
 export function formatNumber(locale: Locale, value: number): string {
   return new Intl.NumberFormat(locale).format(value)
+}
+
+/** Load a locale before startup, falling back to bundled English if loading fails. */
+export async function loadLocaleWithFallback(
+  locale: Locale,
+  fallbackSources: string[],
+  loader: (code: Locale) => Promise<string[]>,
+): Promise<{ locale: Locale; sources: string[] }> {
+  if (locale === DEFAULT_LOCALE) {
+    return { locale: DEFAULT_LOCALE, sources: fallbackSources }
+  }
+  try {
+    return { locale, sources: await loader(locale) }
+  } catch (error) {
+    if (import.meta.env?.DEV) {
+      console.warn(`Failed to load locale "${locale}", falling back to "${DEFAULT_LOCALE}":`, error)
+    }
+    return { locale: DEFAULT_LOCALE, sources: fallbackSources }
+  }
+}
+
+/** Tracks the latest async locale request so stale downloads never overwrite newer choices. */
+export function createLocaleController(deps: {
+  getCached: (locale: Locale) => string[] | undefined
+  load: (locale: Locale) => Promise<string[]>
+  apply: (locale: Locale, sources: string[]) => void
+  persist: (locale: Locale) => void
+  onError?: (locale: Locale, error: unknown) => void
+}) {
+  let latest = 0
+  return {
+    cancel: () => {
+      latest += 1
+    },
+    select: (next: Locale, shouldPersist: boolean) => {
+      const requestId = ++latest
+      const cached = deps.getCached(next)
+      if (cached) {
+        if (shouldPersist) deps.persist(next)
+        deps.apply(next, cached)
+        return
+      }
+      deps.load(next).then(
+        (sources) => {
+          if (latest !== requestId) return
+          if (shouldPersist) deps.persist(next)
+          deps.apply(next, sources)
+        },
+        (error: unknown) => {
+          if (latest !== requestId) return
+          deps.onError?.(next, error)
+        },
+      )
+    },
+  }
 }
