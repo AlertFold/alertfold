@@ -48,6 +48,7 @@ macro_rules! store_suite {
             a_silence_does_not_hide_what_gets_worse,
             what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived,
             what_is_told_again_on_its_way_is_a_new_message,
+            who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way,
             cleanup_during_a_group_send_keeps_the_receipt,
             a_group_silenced_on_its_way_is_told_the_end,
             the_end_is_told_if_it_was_told_before_a_silence,
@@ -811,6 +812,40 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
         .await
         .unwrap();
     assert!(told(&store, 5).await.unwrap().told.is_some());
+}
+
+pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let event = |title: &str| {
+        let mut details = details("db-1", Severity::Warning);
+        details.title = title.into();
+        Event::Firing(details)
+    };
+    send(&store, event("one"), 0).await;
+    let first = pending(&store, 0).await.unwrap();
+    store
+        .only_for(first.incident.id, vec!["other".into()])
+        .await
+        .unwrap();
+    store
+        .delivered("ops", &first, vec!["m1".into()])
+        .await
+        .unwrap();
+    let elsewhere = Routed {
+        event: event("two"),
+        hosts: Default::default(),
+        destinations: vec!["other".into()],
+    };
+    store.ingest("test", vec![elsewhere], at(1)).await.unwrap();
+    assert!(pending(&store, 1).await.is_none());
+    // Until it may again.
+    send(&store, event("three"), 2).await;
+    let again = told(&store, 2).await.unwrap();
+    assert_eq!((again.told, again.incident.title.as_str()), (None, "three"));
+    send(&store, event("four"), 3).await;
+    assert!(told(&store, 3).await.unwrap().told.is_some());
 }
 
 pub async fn cleanup_during_a_group_send_keeps_the_receipt<S: Store>(new: impl AsyncFn() -> S) {

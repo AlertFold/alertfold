@@ -112,7 +112,13 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE shared_messages ADD COLUMN put_off_until INTEGER;",
     // 12: what is told again while its message is on its way.
     "-- How many times it has to be told as if it was new, if it shares no message.
-     ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;",
+     ALTER TABLE deliveries ADD COLUMN again INTEGER NOT NULL DEFAULT 0;
+     -- Who may not hear of an incident any more, not even if a message was on its way.
+     CREATE TABLE withdrawn (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         destination TEXT NOT NULL,
+         PRIMARY KEY (incident_id, destination)
+     ) STRICT;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

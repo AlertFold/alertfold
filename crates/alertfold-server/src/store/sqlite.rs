@@ -215,11 +215,20 @@ impl Store for Sqlite {
 
     async fn only_for(&self, id: i64, destinations: Vec<String>) -> Result<()> {
         self.run(move |t| {
+            let destinations = to_json(&destinations)?;
+            t.execute(
+                "INSERT INTO withdrawn (incident_id, destination)
+                 SELECT incident_id, destination FROM deliveries
+                 WHERE incident_id = ?1
+                   AND destination NOT IN (SELECT value FROM json_each(?2))
+                 ON CONFLICT DO NOTHING",
+                params![id, destinations],
+            )?;
             t.execute(
                 "DELETE FROM deliveries
                  WHERE incident_id = ?1
                    AND destination NOT IN (SELECT value FROM json_each(?2))",
-                params![id, to_json(&destinations)?],
+                params![id, destinations],
             )?;
             Ok(())
         })
@@ -1067,11 +1076,18 @@ impl Place<'_> {
         self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
-            added += t.execute(
+            let new = t.execute(
                 "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
                 params![id, destination, self.now],
             )?;
+            if new > 0 {
+                t.execute(
+                    "DELETE FROM withdrawn WHERE incident_id = ?1 AND destination = ?2",
+                    params![id, destination],
+                )?;
+            }
+            added += new;
         }
         if added > 0 || kind == ChangeKind::Severity {
             is_back(t, id)?;
@@ -2121,7 +2137,9 @@ fn told(
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
-         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents WHERE id = ?1
+         SELECT id, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10 FROM incidents
+         WHERE id = ?1 AND NOT EXISTS (
+             SELECT 1 FROM withdrawn WHERE incident_id = ?1 AND destination = ?2)
          ON CONFLICT DO UPDATE SET
              revision = excluded.revision, refs = excluded.refs,
              -- If it had to be told again since, this message does not count.

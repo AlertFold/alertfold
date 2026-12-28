@@ -82,10 +82,10 @@ impl Audience {
         let sources = sources.join("/");
         // In a label it would be cut, and then it would be of nobody.
         if sources.chars().count() > MAX_ID {
-            return Sha256::digest(sources)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let digest = Sha256::digest(sources);
+            let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            // No name begins like this.
+            return format!("/{digest}");
         }
         sources
     }
@@ -109,6 +109,31 @@ impl Audience {
         details.nature = self.nature;
         details
     }
+}
+
+/// Takes it from those that may not hear of its sources any more.
+async fn withdraw(app: &App, one: &Incident) -> Result<(), StoreError> {
+    let Some(sources) = one.labels.get(SOURCES) else {
+        return Ok(());
+    };
+    let names = if sources.starts_with('/') {
+        let audiences = app.audiences(one.severity);
+        let its = audiences.iter().find(|audience| audience.id() == *sources);
+        its.map(Audience::names).unwrap_or_default()
+    } else {
+        let sources: Vec<_> = sources.split('/').collect();
+        app.may_hear(&sources, one.severity)
+    };
+    app.store.only_for(one.id, names).await
+}
+
+/// Before anything is sent: the configuration may be another one since the last time.
+pub async fn withdraw_all(app: &App, now: Timestamp) -> Result<(), StoreError> {
+    let sources = vec![SOURCE.to_owned()];
+    for one in app.store.current(sources, now - HISTORY - DAY).await? {
+        withdraw(app, &one).await?;
+    }
+    Ok(())
 }
 
 fn routed(event: Event, destinations: Vec<String>) -> Routed {
@@ -151,7 +176,8 @@ impl Watch {
             None => now - HISTORY,
         };
         let names = tools.keys().cloned().collect();
-        let new = app.store.since(names, from).await?;
+        // Also those that say something else since, however old they are.
+        let new = app.store.current(names, from).await?;
         // Those that were there may say something else now.
         let again: BTreeSet<_> = new.iter().map(|incident| incident.id).collect();
         self.hits.retain(|(id, _)| !again.contains(id));
@@ -250,6 +276,9 @@ impl Watch {
             }
         }
         // The configuration changed, and nobody hears of the attacks of those sources.
+        for surge in &open {
+            withdraw(app, surge).await?;
+        }
         let gone = open.iter().filter_map(|surge| {
             let (sources, kind) = (surge.labels.get(SOURCES)?, surge.labels.get("attack")?);
             let key = format!("surge/{sources}/{kind}");
@@ -296,6 +325,7 @@ impl Watch {
             return Ok(());
         };
         if now - surge.first_seen >= CALM && most(hits, now - CALM, now) < least {
+            withdraw(app, surge).await?;
             let end = vec![routed(Event::Resolved { key }, Vec::new())];
             app.store.ingest(SOURCE, end, now).await?;
             app.ring();
@@ -322,10 +352,8 @@ impl Watch {
         if !doubled && (&details.title, &details.summary) == (&surge.title, &surge.summary) {
             return Ok(());
         }
-        // The configuration may have changed since it was opened.
-        let names = audience.names();
-        app.store.only_for(surge.id, names.clone()).await?;
-        let event = routed(Event::Firing(details), names);
+        withdraw(app, surge).await?;
+        let event = routed(Event::Firing(details), audience.names());
         if doubled {
             info!(kind, addresses = there_are, "twice as many attacks");
             app.store.ingest_again(SOURCE, event, now).await?;
@@ -389,12 +417,8 @@ impl Watch {
                 {
                     continue;
                 }
-                // Those that had it with another configuration do not get what is new.
-                let daily = audience.destinations.iter();
-                let daily = daily.filter(|one| one.how == Attacks::Daily);
-                let daily = daily.map(|one| one.name.clone()).collect();
                 if let Some(one) = before {
-                    app.store.only_for(one.id, daily).await?;
+                    withdraw(app, one).await?;
                 }
                 events.push(routed(Event::Notice(details), to));
             }
@@ -621,7 +645,12 @@ mod tests {
         }
 
         /// The same, with more about CrowdSec and fail2ban.
-        async fn with([crowdsec, fail2ban]: [&str; 2], grouping: &str) -> Self {
+        async fn with(sources: [&str; 2], grouping: &str) -> Self {
+            Self::on(Arc::new(Sqlite::in_memory().unwrap()), sources, grouping).await
+        }
+
+        async fn on(store: Arc<dyn Store>, sources: [&str; 2], grouping: &str) -> Self {
+            let [crowdsec, fail2ban] = sources;
             let config = Config::parse(&format!(
                 "[web]\nno_password = true\n\
                  [[sources]]\nname = \"crowdsec\"\nkind = \"crowdsec\"\ntoken = {{ env = \"A\" }}\n{crowdsec}\n\
@@ -643,7 +672,6 @@ mod tests {
             let config = config.unwrap().with_secrets(|one| secret(&one)).unwrap();
             // Its workers and this very job end at once.
             let (stop, stopped) = tokio::sync::watch::channel(true);
-            let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
             let app = App::start(config.access, config.settings, store, &stopped).await;
             Self {
                 app: app.unwrap().0,
@@ -686,15 +714,19 @@ mod tests {
                 .unwrap();
         }
 
-        /// It starts again, with this as the only destination of fail2ban.
-        async fn restrict(&mut self, to: &str) {
-            // Its own jobs have to end first.
+        /// The only one that has it, once its own jobs have ended.
+        async fn settled(&self) {
             while Arc::strong_count(&self.app) > 1 {
                 tokio::task::yield_now().await;
             }
-            let app = Arc::get_mut(&mut self.app).unwrap();
-            app.settings.sources[1].allowed_destinations = Some(vec![to.to_owned()]);
-            self.watch = Watch::default();
+        }
+
+        /// It starts again, with this as the only destination of fail2ban.
+        async fn restrict(&mut self, to: &str) {
+            let only = format!("allowed_destinations = [\"{to}\"]");
+            let attacks = self.attacks;
+            *self = Self::on(Arc::clone(&self.app.store), ["", &only], BALANCED).await;
+            self.attacks = attacks;
         }
 
         /// All that the next message of the chat says, new or not.
@@ -877,12 +909,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_waiting_is_not_told_to_who_may_not_hear_it_any_more() {
+        let mut story = Story::new(BALANCED).await;
+        for n in 0..20 {
+            story.ban(0, &format!("192.0.2.{n}")).await;
+        }
+        story.look(0).await;
+        // It changes, and Alertfold stops before telling it.
+        story.ban(2, "198.51.100.1").await;
+        story
+            .watch
+            .look(&story.app, at(2), &TimeZone::UTC)
+            .await
+            .unwrap();
+        story.restrict("email").await;
+        assert_eq!(story.chat(3).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_end_is_only_for_who_may_hear_it() {
+        // With the same sources for the email, and with others.
+        for others in [false, true] {
+            let mut story = Story::new(BALANCED).await;
+            for n in 0..20 {
+                story.ban(0, &format!("192.0.2.{n}")).await;
+            }
+            story.look(0).await;
+            story.settled().await;
+            let sources = &mut Arc::get_mut(&mut story.app).unwrap().settings.sources;
+            sources[1].allowed_destinations = Some(vec!["email".into()]);
+            if others {
+                sources[0].allowed_destinations = Some(vec!["chat".into()]);
+            }
+            story.watch = Watch::default();
+            story
+                .watch
+                .look(&story.app, at(90), &TimeZone::UTC)
+                .await
+                .unwrap();
+            assert!(story.surge().await.is_none());
+            assert_eq!(story.chat(90).await, None, "{others}");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_changes_later_counts_as_it_is_now() {
+        let mut story = Story::new(BALANCED).await;
+        story.attack(0, "192.0.2.1", "ssh-bf", false).await;
+        story.look(0).await;
+        story.look(3).await;
+        story.attacks = 0;
+        story.attack(4, "192.0.2.1", "ssh-bf", true).await;
+        let title = "Attacks blocked on Jan 16: 1 from 1 address";
+        assert_eq!(story.look(4).await[0], [title]);
+        assert_eq!(story.watch.hits.len(), 1);
+    }
+
+    #[tokio::test]
     async fn one_of_many_sources_is_not_opened_again_and_again() {
         let mut story = Story::new(BALANCED).await;
-        // Its own jobs have to end first.
-        while Arc::strong_count(&story.app) > 1 {
-            tokio::task::yield_now().await;
-        }
+        story.settled().await;
         let app = Arc::get_mut(&mut story.app).unwrap();
         for (source, letter) in app.settings.sources.iter_mut().zip(["a", "b"]) {
             source.name = letter.repeat(900);

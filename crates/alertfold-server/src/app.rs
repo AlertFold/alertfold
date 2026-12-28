@@ -162,12 +162,6 @@ impl App {
         store.rename(known.clone()).await?;
 
         let mut tasks = JoinSet::new();
-        for worker in workers {
-            tasks.spawn(worker.run(stop.clone()));
-        }
-        for listener in listeners {
-            tasks.spawn(listener.run(stop.clone()));
-        }
         let mut engines = Vec::new();
         for source in &settings.sources {
             if let Some(url) = &source.metrics_url {
@@ -195,6 +189,14 @@ impl App {
             last_test: Mutex::default(),
             inboxes,
         });
+        // What was still to be told may not be for them any more.
+        attacks::watch::withdraw_all(&app, Timestamp::now()).await?;
+        for worker in workers {
+            tasks.spawn(worker.run(stop.clone()));
+        }
+        for listener in listeners {
+            tasks.spawn(listener.run(stop.clone()));
+        }
         let sources = &app.settings.sources;
         if sources.iter().any(|source| source.kind == SourceKind::Jobs) {
             tasks.spawn(jobs::run(Arc::clone(&app), stop.clone()));
@@ -344,6 +346,26 @@ impl App {
             }
         }
         audiences
+    }
+
+    /// Who may hear of all of these sources of attacks. One that is not in the
+    /// configuration any more does not matter.
+    pub fn may_hear(&self, sources: &[&str], severity: Severity) -> Vec<String> {
+        let all = self.settings.sources.iter();
+        let heard: Vec<_> = all
+            .filter(|source| attacks::tool(source.kind).is_some())
+            .filter(|source| sources.contains(&source.name.as_str()))
+            .map(|source| {
+                let nature = source.nature.unwrap_or(Nature::Security);
+                let details = Details::new("", nature, severity, "");
+                routing::destinations(&self.settings, source, &details)
+            })
+            .collect();
+        let names = self.settings.destinations.iter().map(|one| &one.name);
+        names
+            .filter(|name| heard.iter().all(|to| to.contains(name)))
+            .cloned()
+            .collect()
     }
 
     /// There may be something to tell.
