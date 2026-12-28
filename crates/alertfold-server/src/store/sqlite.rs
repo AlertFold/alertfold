@@ -713,9 +713,14 @@ fn act(
                 params![id, until, who],
             )?;
             // They will hear of it when the silence ends, or if it gets worse than what is
-            // silenced, however bad it was the other times.
+            // silenced, however bad it was before.
             t.execute(
-                "UPDATE deliveries SET knows = 0, heard = NULL WHERE incident_id = ?1",
+                "UPDATE deliveries SET knows = 0, heard = NULL,
+                        severity = CASE
+                            WHEN i.severity = 'info' AND deliveries.severity IS NOT NULL
+                                OR deliveries.severity = 'critical' THEN i.severity
+                            ELSE deliveries.severity END
+                 FROM incidents i WHERE i.id = ?1 AND deliveries.incident_id = i.id",
                 params![id],
             )?;
         }
@@ -1005,14 +1010,22 @@ fn share(
             continue;
         }
         let before = previous(t, destination, &incident)?;
-        if let Some(before) = &before {
+        let silenced = match &before {
+            Some(before) => silenced_since(t, before.incident, incident.id)?,
+            None => false,
+        };
+        if let Some(before) = &before
+            && !silenced
+        {
             t.execute(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
                 params![incident.id, destination, before.heard.map(Severity::as_str)],
             )?;
         }
         if let Some(before) = &before
-            && before.quiet(t, &incident, rules)?
+            // Who silenced it is told when the silence ends.
+            && !silenced
+            && before.quiet(&incident, rules)
         {
             // However old it is: it is about the same.
             t.execute(
@@ -1180,25 +1193,29 @@ fn previous(
     .optional()?)
 }
 
+/// Whether somebody silenced it since the last time that the destination knows of, even
+/// if that is over. It may have come and gone in the silence, which nobody was told.
+fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
+    Ok(t.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM incidents i
+                 JOIN incidents n ON n.source = i.source AND n.key = i.key
+                     AND n.id > ?1 AND n.id <= i.id
+                 JOIN changes c ON c.incident_id = n.id
+             WHERE i.id = ?2 AND c.kind IN ('silenced', 'unsilenced', 'silence_ended'))",
+        params![before, id],
+        |row| row.get(0),
+    )?)
+}
+
 impl Previous {
     /// Whether now it does not have to make a sound: the destination knows that it
     /// keeps coming back, and heard of worse.
-    fn quiet(&self, t: &Transaction<'_>, incident: &Incident, rules: &Rules) -> Result<bool> {
-        if !(self.knows
+    fn quiet(&self, incident: &Incident, rules: &Rules) -> bool {
+        self.knows
             && rules.unstable(incident.episode)
             && self.nature == Some(incident.nature)
-            && self.heard >= Some(incident.severity))
-        {
-            return Ok(false);
-        }
-        // Who silenced it is told when the silence ends.
-        let silenced: bool = t.query_row(
-            "SELECT EXISTS (SELECT 1 FROM changes WHERE incident_id = ?1
-                                AND kind IN ('silenced', 'unsilenced', 'silence_ended'))",
-            params![incident.id],
-            |row| row.get(0),
-        )?;
-        Ok(!silenced)
+            && self.heard >= Some(incident.severity)
     }
 
     /// The message tells of the last time, and not of each.
@@ -1317,13 +1334,19 @@ fn told(
     shared: Option<i64>,
 ) -> Result<()> {
     let incident = &pending.incident;
-    // If somebody silenced it since, what it had heard before no longer counts.
-    let same: bool = t.query_row(
-        "SELECT count(*) = ?2 FROM changes WHERE incident_id = ?1 AND kind = 'silenced'",
-        params![incident.id, pending.silences],
-        |row| row.get(0),
+    // If somebody silenced it since, what it had heard before no longer counts, nor that
+    // it was worse than when they did.
+    let (silences, silenced): (i64, Option<String>) = t.query_row(
+        "SELECT count(*), (SELECT severity FROM changes
+                           WHERE incident_id = ?1 AND kind = 'silenced' ORDER BY id DESC LIMIT 1)
+         FROM changes WHERE incident_id = ?1 AND kind = 'silenced'",
+        params![incident.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    let same = silences == pending.silences;
     let heard = pending.heard.filter(|_| same);
+    let silenced = silenced.as_deref().and_then(parse).filter(|_| !same);
+    let severity = silenced.map_or(incident.severity, |at| incident.severity.min(at));
     t.execute(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, refs,
                                  next_attempt_at, shared_id, heard, knows, tell_at)
@@ -1339,7 +1362,7 @@ fn told(
             destination,
             pending.revision,
             incident.status.as_str(),
-            incident.severity.as_str(),
+            severity.as_str(),
             to_json(&refs)?,
             shared,
             heard.map(Severity::as_str),
