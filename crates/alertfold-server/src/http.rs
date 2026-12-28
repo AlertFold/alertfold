@@ -28,19 +28,21 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/trends", get(web::index))
         .route("/alerts", get(web::index))
         .route("/software", get(web::index))
-        .route("/crowdsec", get(web::index))
-        .route("/crowdsec/{view}", get(web::index))
+        .route("/attacks", get(web::index))
+        .route("/attacks/{view}", get(web::index))
         .route("/config", get(web::index))
         .route("/config/{view}", get(web::index))
         // Where some of those were before.
         .route("/connections", get(web::index))
+        .route("/crowdsec", get(web::index))
+        .route("/crowdsec/{view}", get(web::index))
         .route("/api/v1/overview", get(api::overview))
         .route("/api/v1/incidents", get(api::incidents))
         .route("/api/v1/incidents/{id}", get(api::incident))
         .route("/api/v1/incidents/{id}/actions", post(actions::act))
         .route("/api/v1/history", get(api::history))
         .route("/api/v1/software", get(modules::software::page))
-        .route("/api/v1/crowdsec", get(modules::crowdsec::page))
+        .route("/api/v1/attacks", get(modules::attacks::page))
         .route(
             "/api/v1/crowdsec/health",
             get(modules::crowdsec::health::page),

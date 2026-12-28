@@ -212,9 +212,35 @@ impl Outcome {
     }
 }
 
-/// What an incident of CrowdSec tells about an attack.
+/// Who saw an attack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Tool {
+    Crowdsec,
+    Fail2ban,
+}
+
+impl Tool {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Crowdsec => "crowdsec",
+            Self::Fail2ban => "fail2ban",
+        }
+    }
+}
+
+/// How long an address is blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Length {
+    Of(SignedDuration),
+    ForGood,
+}
+
+/// What an incident of CrowdSec or fail2ban tells about an attack.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Attack {
+    pub tool: Tool,
     /// An address or a range. Not for a list that was imported.
     pub address: Option<String>,
     pub rule: String,
@@ -224,7 +250,9 @@ pub struct Attack {
     pub target: Option<String>,
     pub outcome: Outcome,
     pub events: Option<u32>,
-    pub duration: Option<SignedDuration>,
+    pub duration: Option<Length>,
+    /// Where it is blocked, if it is only there. CrowdSec tells all the servers.
+    pub only_on: Option<String>,
 }
 
 impl Attack {
@@ -268,6 +296,7 @@ impl Attack {
             (service, _) => service.clone(),
         };
         Self {
+            tool: Tool::Crowdsec,
             address: Some(who)
                 .filter(is_address)
                 .map(str::to_owned)
@@ -282,7 +311,9 @@ impl Attack {
                 .and_then(|count| count.parse().ok()),
             duration: label("duration")
                 .or_else(|| line("Duration"))
-                .and_then(|duration| duration.parse().ok()),
+                .and_then(|duration| duration.parse().ok())
+                .map(Length::Of),
+            only_on: None,
         }
     }
 }

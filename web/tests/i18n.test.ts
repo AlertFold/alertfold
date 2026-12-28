@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { FluentBundle, FluentResource } from '@fluent/bundle'
-import { countryName } from '../src/lib/crowdsec'
+import { countryName } from '../src/lib/attacks'
 import { adviceOf, failing, isFailing, originName } from '../src/lib/health'
 import {
   browserLanguages,
@@ -205,10 +205,10 @@ describe('localized formatting', () => {
   })
 
   test('formats numeric $count natively via Fluent in primary and fallback locales', () => {
-    expect(es('crowdsec-attack-count', { count: 12345 })).toBe('12.345 ataques')
-    expect(en('crowdsec-attack-count', { count: 12345 })).toBe('12,345 attacks')
+    expect(es('attacks-attack-count', { count: 12345 })).toBe('12.345 ataques')
+    expect(en('attacks-attack-count', { count: 12345 })).toBe('12,345 attacks')
     const partial = createTranslator('es', ['status-open = Abiertas'], loadLocaleSources('en'))
-    expect(partial('crowdsec-attack-count', { count: 12345 })).toBe('12,345 attacks')
+    expect(partial('attacks-attack-count', { count: 12345 })).toBe('12,345 attacks')
   })
 
   test('formats advice and origins in Spanish', () => {
@@ -247,15 +247,15 @@ describe('localized formatting', () => {
     expect(es('dashboard-last-period', { days: 7 })).toBe('Últimos 7 días')
     expect(es('dashboard-story-quiet', { days: 1 })).toBe('No pasó nada en las últimas 24 horas.')
     expect(es('dashboard-story-quiet', { days: 7 })).toBe('No pasó nada en los últimos 7 días.')
-    expect(es('crowdsec-no-attacks-period', { days: 1 })).toBe('Sin ataques en las últimas 24 horas.')
+    expect(es('attacks-no-attacks-period', { days: 1 })).toBe('Sin ataques en las últimas 24 horas.')
     expect(es('trends-reported-times', { count: 1 })).toBe('Reportada 1 vez')
     expect(es('trends-reported-times', { count: 3 })).toBe('Reportada 3 veces')
     expect(en('trends-reported-times', { count: 1 })).toBe('Reported 1 time')
     expect(en('trends-reported-times', { count: 3 })).toBe('Reported 3 times')
-    expect(es('crowdsec-listed-active', { shown: '10', total: '20' })).toBe(
+    expect(es('attacks-listed-active', { shown: '10', total: '20' })).toBe(
       'Las 10 más activas de 20. Filtra para ver otras.',
     )
-    expect(es('crowdsec-show-all', { count: 12 })).toBe('Ver todo (12)')
+    expect(es('attacks-show-all', { count: 12 })).toBe('Ver todo (12)')
     expect(en('dashboard-headline-need-over', { count: 1 })).toBe('At least 1 alert needs somebody')
     expect(en('dashboard-headline-need-over', { count: 3 })).toBe('At least 3 alerts need somebody')
     expect(es('dashboard-headline-need-over', { count: 1 })).toBe('Al menos 1 alerta necesita atención')
@@ -275,25 +275,25 @@ describe('localized formatting', () => {
     expect(
       es('findings-only-simulated-what', {
         count: 1,
-        addresses: es('crowdsec-address-count', { count: 1 }),
+        addresses: es('attacks-address-count', { count: 1 }),
       }),
     ).toBe('Detectó 1 dirección que nada más bloqueó. Si es atacante, puede empezar a bloquear.')
     expect(
       es('findings-only-simulated-what', {
         count: 3,
-        addresses: es('crowdsec-address-count', { count: 3 }),
+        addresses: es('attacks-address-count', { count: 3 }),
       }),
     ).toBe('Detectó 3 direcciones que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.')
     expect(
       en('findings-only-simulated-what', {
         count: 1,
-        addresses: en('crowdsec-address-count', { count: 1 }),
+        addresses: en('attacks-address-count', { count: 1 }),
       }),
     ).toBe('It caught 1 address that nothing else blocked. If it is an attacker, it can start to block.')
     expect(
       en('findings-only-simulated-what', {
         count: 3,
-        addresses: en('crowdsec-address-count', { count: 3 }),
+        addresses: en('attacks-address-count', { count: 3 }),
       }),
     ).toBe('It caught 3 addresses that nothing else blocked. If they are all attackers, it can start to block.')
   })
@@ -409,7 +409,7 @@ describe('resilience regressions', () => {
       expect(short(afternoon, 'en')).toContain('15:05')
       expect(formatNumber('es', 12345)).toBe('12,345')
       const es = createTranslator('es', esSources, enSources)
-      expect(es('crowdsec-attack-count', { count: 12345 })).toBe('12,345 ataques')
+      expect(es('attacks-attack-count', { count: 12345 })).toBe('12,345 ataques')
 
       prefer('en-US')
       expect(short(afternoon, 'en')).toContain('PM')

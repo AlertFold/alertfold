@@ -17,6 +17,7 @@ const DAY: i64 = 24 * HOUR;
 const DAYS: i64 = 88;
 const ATTACK_DAYS: i64 = 30;
 const ATTACKS: usize = 1_300;
+const BANS: usize = 160;
 
 pub struct Step {
     /// From the start of the round: what is before zero has already happened.
@@ -175,7 +176,7 @@ const HABITS: &[Habit] = &[
         minutes: 190,
     },
     Habit {
-        source: "fail2ban",
+        source: "logins",
         service: "edge-1",
         nature: Nature::Security,
         severity: Warning,
@@ -366,6 +367,7 @@ pub fn all() -> Vec<Step> {
     }
     story.news();
     story.attacks();
+    story.bans();
     story.open();
     story.software();
     story.while_they_look();
@@ -432,8 +434,8 @@ impl Story {
                 let at = begins + last * 2 / 5;
                 self.does(at, habit.source, &details, Action::Acknowledge);
             }
-            // fail2ban says when something begins, and not always when it ends.
-            if habit.source == "fail2ban" && n % 4 == 0 {
+            // It says when something begins, and not always when it ends.
+            if habit.source == "logins" && n % 4 == 0 {
                 self.add(ends, habit.source, What::GoesQuiet);
             } else {
                 let over = Event::resolved(details.key);
@@ -464,6 +466,36 @@ impl Story {
             // More of them lately.
             let ago = self.dice.roll().powf(1.4) * (ATTACK_DAYS * DAY) as f64;
             self.attack(-(ago as i64) - MINUTE, n);
+        }
+    }
+
+    /// Of fail2ban, that sees some of the same ones.
+    fn bans(&mut self) {
+        // The rest of the story stays as it is.
+        let mut dice = Dice(20_260_202);
+        for n in 0..BANS {
+            let ago = dice.roll().powf(1.4) * (DAYS * DAY) as f64;
+            let at = -(ago as i64) - MINUTE;
+            let ip = if dice.chance(0.4) {
+                format!("198.51.100.{}", 17 + dice.below(9) * 3)
+            } else {
+                format!("198.18.{}.{}", dice.below(250), 1 + dice.below(254))
+            };
+            let host = ["edge-1", "edge-2"][dice.below(2)];
+            let (jail, length) = match dice.below(10) {
+                0 => ("recidive", "for good"),
+                1..4 => ("nginx-http-auth", "1h 0m"),
+                _ => ("sshd", "1d 0h"),
+            };
+            let failures = 3 + dice.below(9);
+            let title = format!("{ip} was banned: {jail} on {host}");
+            let details = Details::new(format!("ban-{n}"), Nature::Security, Info, title)
+                .summary(format!("Failures: {failures}\nDuration: {length}"))
+                .service(jail)
+                .label("ip", ip)
+                .label("jail", jail)
+                .label("host", host);
+            self.add(at, "fail2ban", What::Tells(Event::Notice(details)));
         }
     }
 

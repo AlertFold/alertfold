@@ -19,6 +19,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
 const EVENTS_TOKEN: &str = "events-token-0123456789-0123456789";
 const GATUS_TOKEN: &str = "gatus-token-0123456789-0123456789";
 const CROWDSEC_TOKEN: &str = "crowdsec-token-0123456789-0123456789";
+const FAIL2BAN_TOKEN: &str = "fail2ban-token-0123456789-0123456789";
 
 struct Running {
     address: SocketAddr,
@@ -91,6 +92,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         ("bot", "1:bot"),
         ("web", "web-password-0123"),
         ("crowdsec", CROWDSEC_TOKEN),
+        ("fail2ban", FAIL2BAN_TOKEN),
     ];
     let files: Vec<_> = secrets
         .iter()
@@ -117,6 +119,10 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         kind = "crowdsec"
         token = {{ file = '{crowdsec}' }}
         metrics_url = "{metrics}/metrics"
+        [[sources]]
+        name = "bans"
+        kind = "fail2ban"
+        token = {{ file = '{fail2ban}' }}
         [[destinations]]
         name = "hook"
         webhook = {{ url = "{hook}" }}
@@ -135,6 +141,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
         bot = file(2),
         web = file(3),
         crowdsec = file(4),
+        fail2ban = file(5),
         metrics = crowdsec.uri(),
         hook = webhook.uri(),
         api = telegram.uri(),
@@ -298,13 +305,15 @@ async fn the_pages_and_what_they_read_need_the_password() {
         "/trends",
         "/alerts",
         "/software",
+        "/attacks",
+        "/attacks/list",
         "/crowdsec",
         "/crowdsec/attacks",
         "/config",
         "/config/sources",
         "/playground/",
         "/api/v1/software",
-        "/api/v1/crowdsec?days=7",
+        "/api/v1/attacks?days=7",
         "/api/v1/overview",
         "/api/v1/incidents?open=true",
         "/api/v1/incidents/1",
@@ -418,7 +427,7 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     let request = request.bearer_auth(CROWDSEC_TOKEN).json(&alerts);
     assert_eq!(request.send().await.unwrap().status(), 202);
 
-    let all = running.read("crowdsec?days=1").await;
+    let all = running.read("attacks?days=1").await;
     assert_eq!(
         all["counts"],
         json!({"blocked": 1, "simulated": 1, "allowed": 0})
@@ -429,7 +438,7 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
     );
     assert_eq!(all["countries"][0]["name"], "FR");
     let one = running
-        .read("crowdsec?days=1&address=198.51.100.2&network=Example%20SAS")
+        .read("attacks?days=1&address=198.51.100.2&network=Example%20SAS")
         .await;
     assert_eq!(one["attacks"].as_array().unwrap().len(), 1);
     assert_eq!(one["attacks"][0]["outcome"], "simulated");
@@ -464,6 +473,38 @@ async fn what_crowdsec_sends_has_a_page_of_its_own() {
         overview["places"],
         json!([{"name": "Lisbon", "latitude": 38.72, "longitude": -9.14, "servers": ["edge-1"]}])
     );
+}
+
+#[tokio::test]
+async fn the_attacks_that_both_tools_see_are_together() {
+    let running = start("attacks", 200).await;
+    let http = reqwest::Client::new();
+    let post = async |token: &str, body: String| {
+        let request = http.post(running.url("/api/v1/events")).bearer_auth(token);
+        assert_eq!(request.body(body).send().await.unwrap().status(), 202);
+    };
+    let alert = json!([{
+        "uuid": "a", "scenario": "crowdsecurity/ssh-bf",
+        "source": {"scope": "Ip", "value": "2001:db8::1", "cn": "FR", "as_name": "Example SAS"},
+    }]);
+    post(CROWDSEC_TOKEN, alert.to_string()).await;
+    let ban = "host=edge-1&jail=sshd&ip=2001:DB8::1&time=1&failures=5&bantime=86400&matches=";
+    post(FAIL2BAN_TOKEN, ban.to_owned()).await;
+
+    for path in ["", "&address=2001:DB8::1", "&country=FR", "&blocked=true"] {
+        let page = running.read(&format!("attacks?days=1{path}")).await;
+        assert_eq!(page["counts"]["blocked"], 1, "{path}");
+        assert_eq!(page["counts"]["allowed"], 1, "{path}");
+        let attacker = &page["attackers"][0];
+        assert_eq!(attacker["address"], "2001:db8::1");
+        assert_eq!(attacker["tools"], json!(["crowdsec", "fail2ban"]));
+        assert_eq!(attacker["blocked_on"], json!(["edge-1"]));
+    }
+    let page = running.read("attacks?days=1&tool=fail2ban").await;
+    assert_eq!(page["attacks"].as_array().unwrap().len(), 1);
+    // As with those of CrowdSec.
+    let general = running.read("incidents?open=false&general=true").await;
+    assert_eq!(general, json!([]));
 }
 
 #[tokio::test]

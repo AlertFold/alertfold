@@ -8,9 +8,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { historyQuery, overviewQuery } from '@/lib/api'
 import { keys, natureLabel, SEVERITIES, severityLabel } from '@/lib/filter'
-import { formatNumber } from '@/lib/i18n'
+import { formatNumber, listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { modulesOf } from '@/lib/modules'
+import { kindLabel, kindsOf, modulesOf } from '@/lib/modules'
 import { byNature, loudest, perDay } from '@/lib/spans'
 import { date, days as lastDays, duration } from '@/lib/time'
 import type { History } from '@/lib/types'
@@ -67,10 +67,12 @@ function Found({ days, history }: { days: number; history: History }) {
         <p className="mt-1 text-muted-foreground empty:hidden">
           {history.truncated && `${t('trends-truncated')} `}
           {!history.truncated && kept < days && `${t('trends-retention', { days: kept })} `}
-          {modulesOf(overview).map(({ kind, title, to }) => (
-            <span key={kind}>
-              {t('trends-without-module-before', { source: title })}{' '}
-              <Link to={to} className="underline underline-offset-4">
+          {modulesOf(overview).map((module) => (
+            <span key={module.id}>
+              {t('trends-without-module-before', {
+                source: listFormat(locale, kindsOf(module, overview).map((kind) => kindLabel(kind, t))),
+              })}{' '}
+              <Link to={module.to} className="underline underline-offset-4">
                 {t('trends-without-module-link')}
               </Link>
               .

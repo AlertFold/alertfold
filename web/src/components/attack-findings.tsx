@@ -1,10 +1,13 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Check, Copy } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { Panel } from '@/components/area'
 import { Button } from '@/components/ui/button'
-import { formatNumber } from '@/lib/i18n'
+import { overviewQuery } from '@/lib/api'
+import { formatNumber, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
+import { has } from '@/lib/modules'
 import type { Finding } from '@/lib/types'
 
 const FEW = 3
@@ -24,7 +27,7 @@ export function Findings({ findings }: { findings: Finding[] }) {
             className="cursor-pointer rounded underline underline-offset-4"
             onClick={() => setAll(!all)}
           >
-            {all ? t('timeline-show-fewer') : t('crowdsec-show-all', { count: findings.length })}
+            {all ? t('timeline-show-fewer') : t('attacks-show-all', { count: findings.length })}
           </button>
         )
       }
@@ -38,12 +41,18 @@ export function Findings({ findings }: { findings: Finding[] }) {
   )
 }
 
+/** The first ones, and how many more. */
+const some = (addresses: string[], t: Translate) =>
+  addresses.slice(0, 3).join(', ') +
+  (addresses.length > 3 ? ` ${t('common-more-count', { count: addresses.length - 3 })}` : '')
+
 function Row({ finding }: { finding: Finding }) {
   const { locale, t } = useI18n()
+  const { data: overview } = useQuery(overviewQuery)
   switch (finding.kind) {
     case 'neighbors': {
       const { range, network, addresses, attacks } = finding
-      const attacksText = t('crowdsec-attack-count', { count: attacks })
+      const attacksText = t('attacks-attack-count', { count: attacks })
       return (
         <Item
           title={t('findings-neighbors-title', { addresses: formatNumber(locale, addresses), range })}
@@ -54,18 +63,30 @@ function Row({ finding }: { finding: Finding }) {
           }
         >
           <Attacks search={{ address: range }} />
-          <CopyCommand command={`cscli decisions add --range ${range} --duration 24h`} />
+          {/* fail2ban does not do it in all the servers. */}
+          {has(overview, 'crowdsec') && <CopyCommand command={`cscli decisions add --range ${range} --duration 24h`} />}
         </Item>
       )
     }
     case 'returned': {
       const { addresses } = finding
-      const shown = addresses.slice(0, 3).join(', ')
-      const rest = addresses.length > 3 ? ` ${t('common-more-count', { count: addresses.length - 3 })}` : ''
       return (
         <Item
           title={t('findings-returned-title', { count: addresses.length })}
-          what={t('findings-returned-what', { count: addresses.length, addresses: shown + rest })}
+          what={t('findings-returned-what', { count: addresses.length, addresses: some(addresses, t) })}
+        >
+          {addresses.length === 1 && <Attacks search={{ address: addresses[0] }} />}
+        </Item>
+      )
+    }
+    case 'both':
+    case 'several_servers': {
+      const { addresses } = finding
+      const kind = finding.kind === 'both' ? 'both' : 'several-servers'
+      return (
+        <Item
+          title={t(`findings-${kind}-title`, { count: addresses.length })}
+          what={t(`findings-${kind}-what`, { addresses: some(addresses, t) })}
         >
           {addresses.length === 1 && <Attacks search={{ address: addresses[0] }} />}
         </Item>
@@ -73,7 +94,7 @@ function Row({ finding }: { finding: Finding }) {
     }
     case 'only_simulated': {
       const { rule, addresses } = finding
-      const addressText = t('crowdsec-address-count', { count: addresses })
+      const addressText = t('attacks-address-count', { count: addresses })
       return (
         <Item
           title={t('findings-only-simulated-title', { rule })}
@@ -102,8 +123,8 @@ function Attacks({ search }: { search: { address?: string; rule?: string; outcom
   const { t } = useI18n()
   return (
     <Button asChild variant="outline" size="sm">
-      <Link to="/crowdsec/attacks" search={(before) => ({ days: before.days, ...search })}>
-        {t('crowdsec-see-attacks')}
+      <Link to="/attacks/list" search={(before) => ({ days: before.days, ...search })}>
+        {t('attacks-see-attacks')}
       </Link>
     </Button>
   )

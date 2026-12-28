@@ -7,17 +7,17 @@ import { Country } from '@/components/country'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { crowdsecQuery, healthQuery } from '@/lib/api'
-import { type AttackFilter, countryName, OUTCOMES, outcomeAbout, outcomeLabel, seriesFor, totalOf } from '@/lib/crowdsec'
+import { attacksQuery, healthQuery } from '@/lib/api'
+import { type AttackFilter, countryName, OUTCOMES, outcomeAbout, outcomeLabel, seriesFor, TOOLS, totalOf } from '@/lib/attacks'
 import { failing } from '@/lib/health'
-import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
+import { formatNumber, listFormat, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { blockedNow } from '@/lib/text'
 import { ago, exact, left, short, slotOf, slots } from '@/lib/time'
-import type { Attacker, AttackRow, Counts, Crowdsec, Outcome, Share } from '@/lib/types'
+import type { Attacker, AttackRow, Counts, AttacksPage, Outcome, Share, Tool } from '@/lib/types'
 
 /** The attacks of each part of the days, for a chart. */
-export function overTime(data: Crowdsec, days: number, locale: Locale, t: Translate) {
+export function overTime(data: AttacksPage, days: number, locale: Locale, t: Translate) {
   const found = slots(days, Date.parse(data.to), locale, t)
   const counts = found.map((): Counts => ({ blocked: 0, simulated: 0, allowed: 0 }))
   const keys: Outcome[] = ['blocked', 'simulated', 'allowed']
@@ -55,7 +55,7 @@ export function Ranking(props: {
             className="cursor-pointer rounded underline underline-offset-4"
             onClick={() => setAll(!all)}
           >
-            {all ? t('timeline-show-fewer') : t('crowdsec-show-all', { count: shares.length })}
+            {all ? t('timeline-show-fewer') : t('attacks-show-all', { count: shares.length })}
           </button>
         )
       }
@@ -65,7 +65,9 @@ export function Ranking(props: {
         {props.beside}
         <ol className={cn('-mx-2 self-start', all && 'max-h-96 overflow-y-auto')}>
           {(all ? shares : shares.slice(0, few)).map((share) => {
-            const title = name === 'country' ? countryName(share.name, locale) : share.name
+            const title = name === 'country' ? countryName(share.name, locale)
+              : name === 'tool' ? TOOLS[share.name as Tool]
+              : share.name
             const active = selected === share.name
             return (
               <li key={share.name}>
@@ -74,7 +76,7 @@ export function Ranking(props: {
                   search={(before) => ({ ...before, [name]: active ? undefined : share.name })}
                   aria-current={active || undefined}
                   activeProps={{ 'aria-current': active || undefined }}
-                  title={active ? t('crowdsec-stop-filtering') : t('crowdsec-only-filter', { name: title })}
+                  title={active ? t('attacks-stop-filtering') : t('attacks-only-filter', { name: title })}
                   className="narrow block rounded-sm px-2 py-1.5 hover:bg-muted"
                 >
                   <span className="flex justify-between gap-3">
@@ -148,6 +150,13 @@ function Origin({ country, network }: { country: string | null; network: string 
   )
 }
 
+const sources = (tools: Tool[]) => tools.map((tool) => TOOLS[tool]).join(', ')
+
+/** Who saw it, where there is no room for its column. */
+const Source = ({ tools }: { tools: Tool[] }) => (
+  <span className="block text-muted-foreground sm:hidden">{sources(tools)}</span>
+)
+
 function Several({ names }: { names: string[] }) {
   const { t } = useI18n()
   return (
@@ -156,10 +165,31 @@ function Several({ names }: { names: string[] }) {
       {names.length > 1 && (
         <span className="shrink-0 text-muted-foreground">
           +{names.length - 1}
-          <span className="sr-only"> {t('crowdsec-more-sr')}</span>
+          <span className="sr-only"> {t('attacks-more-sr')}</span>
         </span>
       )}
     </span>
+  )
+}
+
+/** Until when, and where if it is not everywhere. */
+function Blocked({ row }: { row: Attacker }) {
+  const { locale, t } = useI18n()
+  const on = listFormat(locale, row.blocked_on)
+  if (!row.blocked_until && !row.blocked_for_good) {
+    return <span className="text-muted-foreground">{t('attacks-not-now')}</span>
+  }
+  return (
+    <>
+      <span title={row.blocked_until ? t('time-until', { at: short(row.blocked_until, locale) }) : undefined}>
+        {row.blocked_until ? left(row.blocked_until, undefined, t) : t('attacks-for-good')}
+      </span>
+      {on && (
+        <span className="block whitespace-normal text-muted-foreground" title={t('attacks-only-on-about', { servers: on })}>
+          {t('attacks-only-on', { servers: on })}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -169,16 +199,17 @@ export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boole
   const last = blocked && 'max-sm:hidden'
   const until = !blocked && 'max-sm:hidden'
   return (
-    <Table className="table-fixed" aria-label={t('crowdsec-tab-addresses')}>
+    <Table className="table-fixed" aria-label={t('attacks-tab-addresses')}>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className={HEAD}>{t('crowdsec-col-address')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-md:hidden')}>{t('crowdsec-col-from')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('crowdsec-col-rules')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('crowdsec-col-targets')}</TableHead>
-          <TableHead className={cn(HEAD, RIGHT, 'w-18')}>{t('crowdsec-col-attacks')}</TableHead>
-          <TableHead className={cn(HEAD, RIGHT, 'w-28', last)}>{t('crowdsec-col-last')}</TableHead>
-          <TableHead className={cn(HEAD, 'w-28', until)}>{t('crowdsec-col-blocked-for')}</TableHead>
+          <TableHead className={HEAD}>{t('attacks-col-address')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-md:hidden')}>{t('attacks-col-from')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-sm:hidden')}>{t('attacks-source')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('attacks-col-rules')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('attacks-col-targets')}</TableHead>
+          <TableHead className={cn(HEAD, RIGHT, 'w-18')}>{t('attacks-col-attacks')}</TableHead>
+          <TableHead className={cn(HEAD, RIGHT, 'w-28', last)}>{t('attacks-col-last')}</TableHead>
+          <TableHead className={cn(HEAD, 'w-28', until)}>{t('attacks-col-blocked-for')}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -186,17 +217,19 @@ export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boole
           <TableRow key={row.address} className="relative">
             <TableCell className={cn(CELL, 'whitespace-normal wrap-anywhere')}>
               <Link
-                to="/crowdsec/attacks"
+                to="/attacks/list"
                 search={(before) => ({ days: before.days, address: row.address })}
-                title={t('crowdsec-its-attacks')}
+                title={t('attacks-its-attacks')}
                 className="font-medium after:absolute after:inset-0"
               >
                 {row.address}
               </Link>
+              <Source tools={row.tools} />
             </TableCell>
             <TableCell className={cn(CELL, 'truncate max-md:hidden')}>
               <Origin {...row} />
             </TableCell>
+            <TableCell className={cn(CELL, 'whitespace-normal max-sm:hidden')}>{sources(row.tools)}</TableCell>
             <TableCell className={cn(CELL, 'truncate max-lg:hidden')}>
               <Several names={row.rules} />
             </TableCell>
@@ -208,13 +241,7 @@ export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boole
               {ago(row.last, undefined, t)}
             </TableCell>
             <TableCell className={cn(CELL, until)}>
-              {row.blocked_until ? (
-                <span title={t('time-until', { at: short(row.blocked_until, locale) })}>
-                  {left(row.blocked_until, undefined, t)}
-                </span>
-              ) : (
-                <span className="text-muted-foreground">{t('crowdsec-not-now')}</span>
-              )}
+              <Blocked row={row} />
             </TableCell>
           </TableRow>
         ))}
@@ -224,7 +251,7 @@ export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boole
 }
 
 /** Who it is, above its attacks. It may be a range too. */
-export function AddressSummary({ address, data }: { address: string; data: Crowdsec }) {
+export function AddressSummary({ address, data }: { address: string; data: AttacksPage }) {
   const { locale, t } = useI18n()
   const [one] = data.attackers
   if (!one) return null
@@ -233,10 +260,10 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
   const from = data.networks.length > 1 ? data.networks.map(({ name }) => name) : [one.network]
   const facts: [string, ReactNode][] = [
     ...(range
-      ? [[t('crowdsec-addresses-attacked'), formatNumber(locale, data.addresses)] satisfies [string, ReactNode]]
+      ? [[t('attacks-addresses-attacked'), formatNumber(locale, data.addresses)] satisfies [string, ReactNode]]
       : []),
     [
-      t('crowdsec-col-from'),
+      t('attacks-col-from'),
       range
         ? from.slice(0, 2).join(', ') + (from.length > 2 ? ` ${t('common-more-count', { count: from.length - 2 })}` : '')
         : (one.country || one.network) && (
@@ -248,14 +275,19 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
           ),
     ],
     [
-      t('crowdsec-now'),
+      t('attacks-now'),
       range
         ? blockedNow(data.blocked_now, t)
-        : one.blocked_until
-          ? t('crowdsec-blocked-until', { at: short(one.blocked_until, locale) })
-          : t('crowdsec-not-blocked'),
+        : one.blocked_until || one.blocked_for_good
+          ? [
+              one.blocked_until
+                ? t('attacks-blocked-until', { at: short(one.blocked_until, locale) })
+                : t('attacks-blocked-for-good'),
+              one.blocked_on.length > 0 && t('attacks-only-on', { servers: listFormat(locale, one.blocked_on) }),
+            ].filter((part) => part).join(', ')
+          : t('attacks-not-blocked'),
     ],
-    [t('crowdsec-last-attack'), short(data.attacks[0].at, locale)],
+    [t('attacks-last-attack'), short(data.attacks[0].at, locale)],
   ]
   return (
     <section className="mb-8">
@@ -268,7 +300,7 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
             rel="noreferrer"
             className="text-sm underline underline-offset-4"
           >
-            {t('crowdsec-lookup')}
+            {t('attacks-lookup')}
           </a>
         )}
       </div>
@@ -287,15 +319,16 @@ export function AddressSummary({ address, data }: { address: string; data: Crowd
 export function Attacks({ rows }: { rows: AttackRow[] }) {
   const { locale, t } = useI18n()
   return (
-    <Table className="table-fixed" aria-label={t('crowdsec-tab-attacks')}>
+    <Table className="table-fixed" aria-label={t('attacks-tab-attacks')}>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className={HEAD}>{t('crowdsec-col-address')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('crowdsec-col-from')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-sm:hidden')}>{t('crowdsec-col-rule')}</TableHead>
-          <TableHead className={cn(HEAD, 'max-md:hidden')}>{t('crowdsec-col-target')}</TableHead>
-          <TableHead className={cn(HEAD, 'w-28')}>{t('crowdsec-col-result')}</TableHead>
-          <TableHead className={cn(HEAD, RIGHT, 'w-18 max-lg:hidden')}>{t('crowdsec-col-events')}</TableHead>
+          <TableHead className={HEAD}>{t('attacks-col-address')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-lg:hidden')}>{t('attacks-col-from')}</TableHead>
+          <TableHead className={cn(HEAD, 'w-24 max-sm:hidden')}>{t('attacks-source')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-sm:hidden')}>{t('attacks-col-rule')}</TableHead>
+          <TableHead className={cn(HEAD, 'max-md:hidden')}>{t('attacks-col-target')}</TableHead>
+          <TableHead className={cn(HEAD, 'w-28')}>{t('attacks-col-result')}</TableHead>
+          <TableHead className={cn(HEAD, RIGHT, 'w-18 max-lg:hidden')}>{t('attacks-col-events')}</TableHead>
           <TableHead className={cn(HEAD, RIGHT, 'w-28')}>{t('table-when')}</TableHead>
         </TableRow>
       </TableHeader>
@@ -310,10 +343,12 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
               >
                 {row.address ?? row.title}
               </Link>
+              <Source tools={[row.tool]} />
             </TableCell>
             <TableCell className={cn(CELL, 'truncate max-lg:hidden')}>
               <Origin {...row} />
             </TableCell>
+            <TableCell className={cn(CELL, 'max-sm:hidden')}>{TOOLS[row.tool]}</TableCell>
             <TableCell className={cn(CELL, 'truncate max-sm:hidden')} title={row.rule}>
               {row.rule}
             </TableCell>
@@ -338,46 +373,46 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
 }
 
 /** For the dashboard: whether there is something to look at. */
-export function CrowdsecBand({ days }: { days: number }) {
+export function AttacksBand({ days }: { days: number }) {
   const { locale, t } = useI18n()
   const series = seriesFor(t)
-  const { data } = useQuery(crowdsecQuery(days, {}))
+  const { data } = useQuery(attacksQuery(days, {}))
   const { data: engines } = useQuery(healthQuery)
   const wrong = failing(engines, t, locale)
   if (!data) return <Skeleton className="h-32" />
   const chart = overTime(data, days, locale, t)
   const most = Math.max(1, ...chart.counts.map(totalOf))
   const total = totalOf(data.counts)
-  const attacksText = t('crowdsec-attack-count', { count: total })
+  const attacksText = t('attacks-attack-count', { count: total })
   return (
     <Panel
-      title="CrowdSec"
+      title={t('attacks-title')}
       more={
-        <Link to="/crowdsec" search={{ days: days === 1 ? undefined : days }} className="underline underline-offset-4">
-          {t('crowdsec-see-attacks')}
+        <Link to="/attacks" search={{ days: days === 1 ? undefined : days }} className="underline underline-offset-4">
+          {t('attacks-see-attacks')}
         </Link>
       }
     >
       <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]">
         <div>
           <p className="text-lg">
-            {t('crowdsec-band-summary', { days, attacks: attacksText })}
+            {t('attacks-band-summary', { days, attacks: attacksText })}
             {data.counts.allowed > 0 && (
               <>
                 ,{' '}
                 <Link
-                  to="/crowdsec/attacks"
+                  to="/attacks/list"
                   search={{ days, outcome: 'allowed' }}
                   className="underline underline-offset-4"
                 >
-                  {t('crowdsec-band-not-blocked', { count: formatNumber(locale, data.counts.allowed) })}
+                  {t('attacks-band-not-blocked', { count: formatNumber(locale, data.counts.allowed) })}
                 </Link>
               </>
             )}
           </p>
           <p className="text-muted-foreground">{blockedNow(data.blocked_now, t)}</p>
           {wrong.length > 0 && (
-            <Link to="/crowdsec/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
+            <Link to="/attacks/health" className="mt-2 flex items-baseline gap-2 underline underline-offset-4">
               <Mark severity="warning" />
               {wrong[0].title}
             </Link>

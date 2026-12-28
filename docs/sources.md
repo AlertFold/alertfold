@@ -419,9 +419,9 @@ web interface, use a route with `min_severity = "warning"`.
 
 ### CrowdSec dashboard
 
-The web interface has a section for CrowdSec that shows the source addresses, countries,
-targets and scenarios of each attack. Bans are listed there instead of in the main alert
-list.
+The [Attacks](web-interface.md#attacks) page of the web interface shows the source addresses,
+countries, targets and scenarios of each attack. Bans are listed there instead of in the main
+alert list.
 
 To identify the server targeted by attacks that aren't against a website, such as SSH,
 add a `server` context, for example in `/etc/crowdsec/contexts/alertfold.yaml`:
@@ -500,7 +500,9 @@ action = %(action_)s
          alertfold
 ```
 
-Each ban is sent as a notice with severity `info`. You aren't notified when it expires.
+Each ban is sent as a notice with severity `info`. You aren't notified when it expires. Bans
+are listed in the [Attacks](web-interface.md#attacks) page of the web interface, next to those
+of CrowdSec, instead of in the main alert list.
 
 Only `jail`, `ip` and `time` are required. Use `host` to tell servers apart when several
 of them share a source. `matches` contains the log lines that triggered the ban, so remove

@@ -17,7 +17,7 @@ import { subjectLabel } from '@/lib/text'
 import { duration, exact, short } from '@/lib/time'
 import type { Change, IncidentPage } from '@/lib/types'
 import { AlertsArea } from './alerts'
-import { crowdsecTabs } from './crowdsec'
+import { AttacksTabs } from './attacks'
 
 const route = getRouteApi('/alerts/$id')
 
@@ -43,9 +43,9 @@ export function AlertPage() {
   if (!data || !overview) return error ? null : <Skeleton className="m-8 h-80" />
   const { incident } = data
   const kind = kindOf(overview, incident)
-  if (kind === 'crowdsec') {
+  if (kind === 'crowdsec' || kind === 'fail2ban') {
     return (
-      <Area title="CrowdSec" tabs={crowdsecTabs(undefined, t)}>
+      <Area title={t('attacks-title')} tabs={<AttacksTabs />}>
         <Page {...data} address={incident.labels.ip} />
       </Area>
     )
@@ -78,7 +78,7 @@ function Page({ incident, changes, related, address }: IncidentPage & { address?
             <ul className="mb-10 flex flex-wrap gap-x-6 gap-y-1 font-medium">
               {address && (
                 <li>
-                  <Link to="/crowdsec/attacks" search={{ address, days: 30 }} className={LINK}>
+                  <Link to="/attacks/list" search={{ address, days: 30 }} className={LINK}>
                     {t('alert-all-attacks')}
                   </Link>
                 </li>

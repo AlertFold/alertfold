@@ -4,7 +4,7 @@ mod alertmanager;
 mod beszel;
 pub mod crowdsec;
 pub mod diun;
-mod fail2ban;
+pub mod fail2ban;
 mod gatus;
 pub mod github;
 mod healthchecks;

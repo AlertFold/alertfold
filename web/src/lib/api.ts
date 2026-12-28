@@ -1,9 +1,9 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import type { Filter } from './filter'
-import type { AttackFilter } from './crowdsec'
+import type { AttackFilter } from './attacks'
 import type {
   Act,
-  Crowdsec,
+  AttacksPage,
   EngineHealth,
   History,
   Incident,
@@ -112,10 +112,10 @@ export const softwareQuery = queryOptions({
 })
 
 /** `blocked` is only those that are blocked now, whatever the days. */
-export const crowdsecQuery = (days: number, filter: AttackFilter, blocked?: boolean) =>
+export const attacksQuery = (days: number, filter: AttackFilter, blocked?: boolean) =>
   queryOptions({
-    queryKey: ['crowdsec', days, filter, blocked],
-    queryFn: ({ signal }) => read<Crowdsec>('crowdsec', { ...filter, days, blocked }, signal),
+    queryKey: ['attacks', days, filter, blocked],
+    queryFn: ({ signal }) => read<AttacksPage>('attacks', { ...filter, days, blocked }, signal),
     refetchInterval: REFRESH * 4,
     placeholderData: keepPreviousData,
   })

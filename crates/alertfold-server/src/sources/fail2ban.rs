@@ -4,9 +4,15 @@
 use std::collections::HashMap;
 
 use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
+use jiff::SignedDuration;
 
-use super::SourceError;
-use crate::incident;
+use super::{
+    SourceError,
+    crowdsec::{Attack, Length, Outcome, Tool},
+};
+use crate::incident::{self, Incident};
+
+const FOR_GOOD: &str = "for good";
 
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let form: HashMap<_, _> = form_urlencoded::parse(body).collect();
@@ -33,7 +39,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     }
     if let Some(seconds) = field("bantime").and_then(|time| time.parse::<f64>().ok()) {
         lines.push(if seconds < 0.0 {
-            "Duration: for good".to_owned()
+            format!("Duration: {FOR_GOOD}")
         } else {
             format!("Duration: {}", incident::duration(seconds as i64))
         });
@@ -60,6 +66,56 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         }
     }
     Ok(vec![Event::Notice(details.clamp())])
+}
+
+/// What an incident of fail2ban tells about an attack. It does not know where the
+/// address is from.
+pub fn attack(incident: &Incident) -> Attack {
+    let label = |name: &str| incident.labels.get(name).cloned();
+    // What comes after these is of the logs, and may say anything.
+    let line = |name: &str| {
+        let mut lines = incident.summary.lines().take(2);
+        lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+    };
+    let host = label("host");
+    let jail = label("jail").or(incident.service.clone());
+    let target = host.as_ref().map(|host| match jail.as_deref() {
+        // CrowdSec calls it like this, and it is the same one.
+        Some("sshd") => format!("ssh on {host}"),
+        _ => host.clone(),
+    });
+    Attack {
+        tool: Tool::Fail2ban,
+        address: label("ip"),
+        rule: jail.unwrap_or_default(),
+        country: None,
+        network: None,
+        target,
+        outcome: Outcome::Blocked,
+        events: line("Failures").and_then(|count| count.parse().ok()),
+        duration: line("Duration").and_then(length),
+        only_on: host,
+    }
+}
+
+/// Of what `incident::duration` writes, such as "1d 0h".
+fn length(text: &str) -> Option<Length> {
+    if text == FOR_GOOD {
+        return Some(Length::ForGood);
+    }
+    let mut seconds = 0_i64;
+    for part in text.split(' ') {
+        let (number, unit) = part.split_at_checked(part.len().checked_sub(1)?)?;
+        let unit = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3_600,
+            "d" => 86_400,
+            _ => return None,
+        };
+        seconds = seconds.checked_add(number.parse::<i64>().ok()?.checked_mul(unit)?)?;
+    }
+    Some(Length::Of(SignedDuration::from_secs(seconds)))
 }
 
 #[cfg(test)]
@@ -96,6 +152,18 @@ mod tests {
         let details = told("jail=sshd&ip=2001:db8::1&time=1&host=&bantime=-1");
         assert_eq!(details.title, "2001:db8::1 was banned: sshd");
         assert_eq!(details.summary, "Duration: for good");
+    }
+
+    #[test]
+    fn reads_how_long_it_is() {
+        for seconds in [0, 59, 600, 3_600, 5_400, 86_400, 604_800, 90_000] {
+            let found = length(&incident::duration(seconds));
+            assert_eq!(found, Some(Length::Of(SignedDuration::from_secs(seconds))));
+        }
+        assert_eq!(length(FOR_GOOD), Some(Length::ForGood));
+        for text in ["", "soon", "5", "d", "1é", "99999999999999999d"] {
+            assert_eq!(length(text), None, "{text}");
+        }
     }
 
     #[test]

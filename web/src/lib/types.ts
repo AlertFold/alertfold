@@ -210,11 +210,13 @@ flaws_cut: boolean,
  */
 updated: Array<Item>, };
 
+export type Tool = "crowdsec" | "fail2ban";
+
 export type Outcome = "blocked" | "simulated" | "allowed";
 
 export type Counts = { blocked: number, simulated: number, allowed: number, };
 
-export type Finding = { "kind": "neighbors", range: string, network: string | null, addresses: number, attacks: number, } | { "kind": "returned", addresses: Array<string>, } | { "kind": "only_simulated", rule: string, addresses: number, };
+export type Finding = { "kind": "neighbors", range: string, network: string | null, addresses: number, attacks: number, } | { "kind": "returned", addresses: Array<string>, } | { "kind": "both", addresses: Array<string>, } | { "kind": "several_servers", addresses: Array<string>, } | { "kind": "only_simulated", rule: string, addresses: number, };
 
 export type Hour = { at: string, counts: Counts, };
 
@@ -222,21 +224,33 @@ export type Share = { name: string, counts: Counts, };
 
 export type Attacker = { address: string, country: string | null, network: string | null, counts: Counts, 
 /**
+ * Who saw it.
+ */
+tools: Array<Tool>, 
+/**
  * The most used first.
  */
 rules: Array<string>, targets: Array<string>, last: string, 
 /**
  * Only if it has not ended.
  */
-blocked_until: string | null, };
+blocked_until: string | null, 
+/**
+ * There is no end then.
+ */
+blocked_for_good: boolean, 
+/**
+ * The only servers that block it. None if all of them do.
+ */
+blocked_on: Array<string>, };
 
 export type AttackRow = { id: number, at: string, 
 /**
  * Instead of the address, if there is none.
  */
-title: string, address: string | null, country: string | null, network: string | null, rule: string, target: string | null, outcome: Outcome, events: number | null, };
+title: string, tool: Tool, address: string | null, country: string | null, network: string | null, rule: string, target: string | null, outcome: Outcome, events: number | null, };
 
-export type Crowdsec = { from: string, to: string, 
+export type AttacksPage = { from: string, to: string, 
 /**
  * The first attack that is kept, whatever the days and the filter.
  */
@@ -252,7 +266,7 @@ blocked_now: number, findings: Array<Finding>,
 /**
  * Only those with something, in order.
  */
-hours: Array<Hour>, rules: Array<Share>, targets: Array<Share>, countries: Array<Share>, networks: Array<Share>, 
+hours: Array<Hour>, tools: Array<Share>, rules: Array<Share>, targets: Array<Share>, countries: Array<Share>, networks: Array<Share>, 
 /**
  * Not all of them, if there are many.
  */

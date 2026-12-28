@@ -120,7 +120,7 @@ alerts-filter-remove = Quitar filtro: { $label }
 alerts-filter-remove-title = Quitar este filtro
 alerts-latest-of = Últimas { $shown } de { $total }
 alerts-show-more = Ver más
-alerts-own-page-prefix = Lo que envía { $source } está en
+alerts-own-page-prefix = Las alertas de { $source } están en
 alerts-own-page-link = su propia página
 
 ## Alert table & list
@@ -184,7 +184,7 @@ trends-headline = { $count ->
 }
 trends-truncated = Hay demasiadas para contarlas y faltan las más antiguas.
 trends-retention = Las alertas que terminaron hace más de { $days } días se borran, así que no aparecen aquí.
-trends-without-module-before = Sin { $source }, que tiene
+trends-without-module-before = Sin las alertas de { $source }, que están en
 trends-without-module-link = su propia página
 trends-per-day = Nuevas alertas por día
 trends-no-new = Sin alertas nuevas
@@ -337,106 +337,113 @@ software-flaws-cut = Algunas imágenes tienen más vulnerabilidades de las que c
 software-flaw-fix = Hay un arreglo
 software-flaw-no-fix = Todavía sin arreglo
 
-## CrowdSec
-crowdsec-tab-overview = Resumen
-crowdsec-tab-attacks = Ataques
-crowdsec-tab-addresses = Direcciones
-crowdsec-tab-health = Estado
-crowdsec-filter-outcome = Resultado
-crowdsec-filter-rule = Regla
-crowdsec-filter-target = Objetivo
-crowdsec-filter-country = País
-crowdsec-filter-network = Red
-crowdsec-filter-address = Dirección
-crowdsec-outcome-blocked = Bloqueado
-crowdsec-outcome-blocked-about = CrowdSec indicó a los servidores que lo bloquearan
-crowdsec-outcome-simulated = Simulado
-crowdsec-outcome-simulated-about = Se habría bloqueado, pero su regla está en simulación
-crowdsec-outcome-allowed = Sin bloquear
-crowdsec-outcome-allowed-about = CrowdSec solo lo detectó
-crowdsec-remove-filter = Quitar este filtro
-crowdsec-empty-config-before = Añade un origen con
-crowdsec-empty-config-after = en la configuración para ver sus ataques aquí.
-crowdsec-no-attacks-period = { $days ->
+## Attacks
+attacks-title = Ataques
+attacks-filter-tool = Origen
+attacks-source = Origen
+attacks-for-good = Para siempre
+attacks-blocked-for-good = Bloqueada para siempre
+attacks-only-on = solo en { $servers }
+attacks-only-on-about = fail2ban solo bloquea en su propio servidor: { $servers }
+attacks-tab-overview = Resumen
+attacks-tab-attacks = Ataques
+attacks-tab-addresses = Direcciones
+attacks-tab-health = Estado
+attacks-filter-outcome = Resultado
+attacks-filter-rule = Regla
+attacks-filter-target = Objetivo
+attacks-filter-country = País
+attacks-filter-network = Red
+attacks-filter-address = Dirección
+attacks-outcome-blocked = Bloqueado
+attacks-outcome-blocked-about = CrowdSec o fail2ban lo bloqueó
+attacks-outcome-simulated = Simulado
+attacks-outcome-simulated-about = Se habría bloqueado, pero su regla está en simulación
+attacks-outcome-allowed = Sin bloquear
+attacks-outcome-allowed-about = Solo se detectó
+attacks-remove-filter = Quitar este filtro
+attacks-empty-config-before = Añade un origen de uno de estos tipos:
+attacks-empty-config-after = para ver aquí sus ataques.
+attacks-no-attacks-period = { $days ->
     [one] Sin ataques en las últimas 24 horas.
    *[other] Sin ataques en los últimos { $days } días.
 }
-crowdsec-no-attacks-filtered = { $days ->
+attacks-no-attacks-filtered = { $days ->
     [one] Sin ataques en las últimas 24 horas con estos filtros.
    *[other] Sin ataques en los últimos { $days } días con estos filtros.
 }
-crowdsec-headline-none = Sin ataques
-crowdsec-headline-summary = { $attacks } desde { $addresses }
-crowdsec-attack-count = { $count ->
+attacks-headline-none = Sin ataques
+attacks-headline-summary = { $attacks } desde { $addresses }
+attacks-attack-count = { $count ->
     [one] { $count } ataque
    *[other] { $count } ataques
 }
-crowdsec-address-count = { $count ->
+attacks-address-count = { $count ->
     [one] { $count } dirección
    *[other] { $count } direcciones
 }
-crowdsec-blocked-now = { $count ->
+attacks-blocked-now = { $count ->
     [0] Ninguna dirección bloqueada ahora
     [one] { $count } dirección bloqueada ahora
    *[other] { $count } direcciones bloqueadas ahora
 }
-crowdsec-simulated-note = { $count ->
+attacks-simulated-note = { $count ->
     [one] { $count } ataque activó una regla que solo está en simulación.
    *[other] { $count } ataques activaron una regla que solo está en simulación.
 }
-crowdsec-over-time = Ataques a lo largo del tiempo
-crowdsec-where-from = De dónde vienen
-crowdsec-not-known = Sin datos.
-crowdsec-how = Cómo
-crowdsec-targets = A qué apuntan
-crowdsec-networks = Redes
-crowdsec-top-attackers = Quién ataca más
-crowdsec-all-addresses = Todas las direcciones
-crowdsec-latest-attacks = Últimos ataques
-crowdsec-all-attacks = Todos los ataques
-crowdsec-see-what-to-do = Ver qué hacer
-crowdsec-unhealthy-more = { $title }, y { $count } más.
-crowdsec-listed-latest = Últimos { $shown } de { $total }. Filtra para ver otros.
-crowdsec-listed-active = Las { $shown } más activas de { $total }. Filtra para ver otras.
-crowdsec-listed-all = { $total } en total
-crowdsec-which-ones = Cuáles
-crowdsec-blocked-tab = Bloqueadas ahora ({ $count })
-crowdsec-attacked-in = { $days ->
+attacks-over-time = Ataques a lo largo del tiempo
+attacks-where-from = De dónde vienen
+attacks-not-known = Sin datos.
+attacks-how = Cómo
+attacks-targets = A qué apuntan
+attacks-networks = Redes
+attacks-top-attackers = Quién ataca más
+attacks-all-addresses = Todas las direcciones
+attacks-latest-attacks = Últimos ataques
+attacks-all-attacks = Todos los ataques
+attacks-see-what-to-do = Ver qué hacer
+attacks-unhealthy-more = { $title }, y { $count } más.
+attacks-listed-latest = Últimos { $shown } de { $total }. Filtra para ver otros.
+attacks-listed-active = Las { $shown } más activas de { $total }. Filtra para ver otras.
+attacks-listed-all = { $total } en total
+attacks-which-ones = Cuáles
+attacks-blocked-tab = Bloqueadas ahora ({ $count })
+attacks-attacked-in = { $days ->
     [one] Atacaron en 24 horas
    *[other] Atacaron en { $days } días
 }
-crowdsec-none-blocked = Ninguna dirección bloqueada ahora.
-crowdsec-show-all = Ver todo ({ $count })
-crowdsec-stop-filtering = Dejar de filtrar por esto
-crowdsec-only-filter = Solo { $name }
-crowdsec-col-address = Dirección
-crowdsec-col-from = Desde
-crowdsec-col-rules = Reglas
-crowdsec-col-targets = Objetivos
-crowdsec-col-attacks = Ataques
-crowdsec-col-last = Último
-crowdsec-col-blocked-for = Bloqueada durante
-crowdsec-col-rule = Regla
-crowdsec-col-target = Objetivo
-crowdsec-col-result = Resultado
-crowdsec-col-events = Eventos
-crowdsec-its-attacks = Sus ataques
-crowdsec-not-now = Ahora no
-crowdsec-more-sr = más
-crowdsec-addresses-attacked = Direcciones que atacaron
-crowdsec-now = Ahora
-crowdsec-blocked-until = Bloqueada hasta el { $at }
-crowdsec-not-blocked = Sin bloquear
-crowdsec-last-attack = Último ataque
-crowdsec-lookup = Consultar en CrowdSec
-crowdsec-see-attacks = Ver los ataques
-crowdsec-band-summary = { $days ->
+attacks-none-blocked = Ninguna dirección bloqueada ahora.
+attacks-show-all = Ver todo ({ $count })
+attacks-stop-filtering = Dejar de filtrar por esto
+attacks-only-filter = Solo { $name }
+attacks-col-address = Dirección
+attacks-col-from = Desde
+attacks-col-rules = Reglas
+attacks-col-targets = Objetivos
+attacks-col-attacks = Ataques
+attacks-col-last = Último
+attacks-col-blocked-for = Bloqueada durante
+attacks-col-rule = Regla
+attacks-col-target = Objetivo
+attacks-col-result = Resultado
+attacks-col-events = Eventos
+attacks-its-attacks = Sus ataques
+attacks-not-now = Ahora no
+attacks-more-sr = más
+attacks-addresses-attacked = Direcciones que atacaron
+attacks-now = Ahora
+attacks-blocked-until = Bloqueada hasta el { $at }
+attacks-not-blocked = Sin bloquear
+attacks-last-attack = Último ataque
+attacks-lookup = Consultar en CrowdSec
+attacks-see-attacks = Ver los ataques
+attacks-band-summary = { $days ->
     [one] { $attacks } en 24 horas
    *[other] { $attacks } en { $days } días
 }
-crowdsec-band-not-blocked = { $count } sin bloquear
+attacks-band-not-blocked = { $count } sin bloquear
 
-## CrowdSec findings
+## Attacks findings
 findings-title = Merece un vistazo
 findings-neighbors-title = { $addresses } vecinos en { $range } atacan a la vez
 findings-neighbors-what = { $attacks } desde { $network }. Bloquear el rango también detendría al resto.
@@ -454,6 +461,16 @@ findings-only-simulated-what = { $count ->
     [one] Detectó { $addresses } que nada más bloqueó. Si es atacante, puede empezar a bloquear.
    *[other] Detectó { $addresses } que nada más bloqueó. Si todas son atacantes, puede empezar a bloquear.
 }
+findings-both-title = { $count ->
+    [one] CrowdSec y fail2ban detectaron { $count } dirección
+   *[other] CrowdSec y fail2ban detectaron { $count } direcciones
+}
+findings-both-what = { $addresses }. Cada herramienta las vio por su cuenta, así que es difícil que sea un error.
+findings-several-servers-title = { $count ->
+    [one] { $count } dirección fue bloqueada en un servidor tras otro
+   *[other] { $count } direcciones fueron bloqueadas en un servidor tras otro
+}
+findings-several-servers-what = { $addresses }. fail2ban solo bloquea en su propio servidor, así que los demás seguían abiertos.
 findings-copied = Copiado
 findings-copy-command = Copiar el comando para bloquearlo
 
