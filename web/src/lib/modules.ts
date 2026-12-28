@@ -1,17 +1,20 @@
 import { type LucideIcon, Shield } from 'lucide-react'
 import type { Filter } from './filter'
+import type { Translate } from './i18n'
 import type { Overview, SourceKind, Tally } from './types'
 
 export interface Module {
-  kind: SourceKind
+  id: string
+  kinds: SourceKind[]
+  /** The key of its text. */
   title: string
   icon: LucideIcon
-  to: '/crowdsec'
+  to: '/attacks'
 }
 
 /** The sources with an area of their own. The server has the same ones in `modules`. */
 const MODULES: Module[] = [
-  { kind: 'crowdsec', title: 'CrowdSec', icon: Shield, to: '/crowdsec' },
+  { id: 'attacks', kinds: ['crowdsec', 'fail2ban'], title: 'attacks-title', icon: Shield, to: '/attacks' },
 ]
 
 /**
@@ -25,7 +28,14 @@ export const hasSoftware = (overview?: Pick<Overview, 'sources'>) =>
 
 /** Those that are in the configuration. */
 export const modulesOf = (overview?: Pick<Overview, 'sources'>) =>
-  MODULES.filter(({ kind }) => overview?.sources.some((source) => source.kind === kind))
+  MODULES.filter(({ kinds }) => overview?.sources.some(({ kind }) => kind && kinds.includes(kind)))
+
+export const has = (overview: Pick<Overview, 'sources'> | undefined, kind: SourceKind) =>
+  overview?.sources.some((source) => source.kind === kind) ?? false
+
+/** Which of its kinds of sources are in the configuration. */
+export const kindsOf = ({ kinds }: Module, overview?: Pick<Overview, 'sources'>) =>
+  kinds.filter((kind) => has(overview, kind))
 
 /** What the general lists count: a source with an area is not there, unless it is asked for. */
 export function counted(
@@ -34,10 +44,31 @@ export function counted(
 ): Tally[] {
   if (filter.source) return overview.tallies
   const apart = overview.sources
-    .filter((source) => MODULES.some(({ kind }) => kind === source.kind))
+    .filter(({ kind }) => MODULES.some(({ kinds }) => kind && kinds.includes(kind)))
     .map((source) => source.name)
   return overview.tallies.filter((tally) => !apart.includes(tally.source))
 }
 
 export const kindOf = (overview: Pick<Overview, 'sources'> | undefined, { source }: { source: string }) =>
   overview?.sources.find(({ name }) => name === source)?.kind
+
+/** The names of tools, which are the same in every language. */
+const KINDS: Record<Exclude<SourceKind, 'events' | 'jobs'>, string> = {
+  alertmanager: 'Alertmanager',
+  gatus: 'Gatus',
+  diun: 'Diun',
+  watchtower: 'Watchtower',
+  trivy: 'Trivy',
+  crowdsec: 'CrowdSec',
+  fail2ban: 'fail2ban',
+  beszel: 'Beszel',
+  healthchecks: 'Healthchecks',
+  uptimekuma: 'Uptime Kuma',
+  github: 'GitHub',
+}
+
+export function kindLabel(kind: SourceKind, t: Translate) {
+  if (kind === 'events') return t('source-kind-events')
+  if (kind === 'jobs') return t('source-kind-jobs')
+  return KINDS[kind]
+}

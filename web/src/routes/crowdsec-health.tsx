@@ -13,7 +13,7 @@ import { formatNumber, formatPercent, type Locale } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { ago, duration, exact, slotOf, slots } from '@/lib/time'
 import type { EngineHealth, Reading } from '@/lib/types'
-import { crowdsecTabs } from './crowdsec'
+import { AttacksTabs } from './attacks'
 
 const HEAD = 'h-8 font-normal text-muted-foreground first:pl-0 last:pr-0'
 const CELL = 'first:pl-0 last:pr-0'
@@ -23,7 +23,7 @@ export function CrowdsecHealth() {
   const { t } = useI18n()
   const { data, isError } = useQuery(healthQuery)
   return (
-    <Area title="CrowdSec" tabs={crowdsecTabs('/crowdsec/health', t)}>
+    <Area title={t('attacks-title')} tabs={<AttacksTabs page="/attacks/health" />}>
       {!data && !isError && <Skeleton className="h-96" />}
       {data?.length === 0 && <Setup />}
       <div className="grid gap-12">

@@ -4,9 +4,18 @@
 use std::collections::HashMap;
 
 use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
+use jiff::SignedDuration;
 
-use super::SourceError;
-use crate::incident;
+use super::{
+    SourceError,
+    crowdsec::{Attack, Length, Outcome, Place, Tool},
+};
+use crate::incident::{self, Incident};
+
+const FOR_GOOD: &str = "for good";
+/// Instead of the seconds. Without it, the ones that have none would look like those
+/// from before there was a label, which are read from the message.
+const UNKNOWN: &str = "unknown";
 
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let form: HashMap<_, _> = form_urlencoded::parse(body).collect();
@@ -31,11 +40,15 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     if let Some(failures) = field("failures") {
         lines.push(format!("Failures: {failures}"));
     }
-    if let Some(seconds) = field("bantime").and_then(|time| time.parse::<f64>().ok()) {
-        lines.push(if seconds < 0.0 {
-            "Duration: for good".to_owned()
+    let seconds = field("bantime").and_then(|time| time.parse::<f64>().ok());
+    let seconds = seconds.filter(|seconds| seconds.is_finite());
+    // Any time below zero is for good.
+    let seconds = seconds.map(|seconds| (seconds.floor() as i64).max(-1));
+    if let Some(seconds) = seconds {
+        lines.push(if seconds < 0 {
+            format!("Duration: {FOR_GOOD}")
         } else {
-            format!("Duration: {}", incident::duration(seconds as i64))
+            format!("Duration: {}", incident::duration(seconds))
         });
     }
     lines.extend(field("matches").map(ToOwned::to_owned));
@@ -51,7 +64,14 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     .service(jail)
     .label("ip", ip)
     .label("jail", jail)
+    .label(
+        "bantime",
+        seconds.map_or_else(|| UNKNOWN.to_owned(), |seconds| seconds.to_string()),
+    )
     .about(SubjectKind::Address, ip);
+    if let Some(failures) = field("failures") {
+        details = details.label("failures", failures);
+    }
     if let Some(host) = host {
         details = details.label("host", host);
         // A range is not an address, and nothing else says that it is an attack.
@@ -60,6 +80,76 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         }
     }
     Ok(vec![Event::Notice(details.clamp())])
+}
+
+/// What an incident of fail2ban tells about an attack. It does not know where the
+/// address is from.
+pub fn attack(incident: &Incident) -> Attack {
+    let label = |name: &str| incident.labels.get(name).cloned();
+    let (events, duration) = match label("bantime") {
+        Some(bantime) => (label("failures"), seconds(&bantime)),
+        None => before_labels(&incident.summary),
+    };
+    let host = label("host");
+    let jail = label("jail").or(incident.service.clone());
+    let target = host.as_ref().map(|host| match jail.as_deref() {
+        // CrowdSec calls it like this, and it is the same one.
+        Some("sshd") => format!("ssh on {host}"),
+        _ => host.clone(),
+    });
+    Attack {
+        tool: Tool::Fail2ban,
+        address: label("ip"),
+        rule: jail.unwrap_or_default(),
+        country: None,
+        network: None,
+        target,
+        outcome: Outcome::Blocked,
+        events: events.and_then(|count| count.parse().ok()),
+        duration,
+        place: host.map_or(Place::Somewhere, Place::On),
+    }
+}
+
+/// Of the label.
+fn seconds(text: &str) -> Option<Length> {
+    let seconds = text.parse::<i64>().ok()?;
+    Some(if seconds < 0 {
+        Length::ForGood
+    } else {
+        Length::Of(SignedDuration::from_secs(seconds))
+    })
+}
+
+/// Before there were labels for these, only the message had them. The logs come after
+/// both, and may say anything, so one without the other is not enough.
+fn before_labels(summary: &str) -> (Option<String>, Option<Length>) {
+    let mut lines = summary.lines();
+    let mut line = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(": ");
+    let Some(failures) = line("Failures") else {
+        return (None, None);
+    };
+    (Some(failures.to_owned()), line("Duration").and_then(length))
+}
+
+/// Of what `incident::duration` writes, such as "1d 0h".
+fn length(text: &str) -> Option<Length> {
+    if text == FOR_GOOD {
+        return Some(Length::ForGood);
+    }
+    let mut seconds = 0_i64;
+    for part in text.split(' ') {
+        let (number, unit) = part.split_at_checked(part.len().checked_sub(1)?)?;
+        let unit = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3_600,
+            "d" => 86_400,
+            _ => return None,
+        };
+        seconds = seconds.checked_add(number.parse::<i64>().ok()?.checked_mul(unit)?)?;
+    }
+    Some(Length::Of(SignedDuration::from_secs(seconds)))
 }
 
 #[cfg(test)]
@@ -92,10 +182,56 @@ mod tests {
     }
 
     #[test]
+    fn keeps_how_long_it_is_as_it_was_told() {
+        let bantime = |more: &str| {
+            let details = told(&format!("jail=sshd&ip=198.51.100.23&time=1{more}"));
+            details.labels["bantime"].clone()
+        };
+        for (told, kept) in [
+            ("&bantime=90", "90"),
+            ("&bantime=91800.7", "91800"),
+            ("&bantime=-0.5", "-1"),
+            ("&bantime=soon", UNKNOWN),
+            ("&bantime=inf", UNKNOWN),
+            // This is of the logs.
+            ("&matches=Duration: for good", UNKNOWN),
+        ] {
+            assert_eq!(bantime(told), kept, "{told}");
+        }
+        let of = |seconds| Some(Length::Of(SignedDuration::from_secs(seconds)));
+        assert_eq!(seconds("91800"), of(91_800));
+        assert_eq!(seconds("-1"), Some(Length::ForGood));
+        assert_eq!(seconds(UNKNOWN), None);
+    }
+
+    #[test]
+    fn reads_those_from_before_the_labels() {
+        let of = |summary| before_labels(summary);
+        let day = Length::Of(SignedDuration::from_hours(24));
+        let five = || Some("5".to_owned());
+        assert_eq!(of("Failures: 5\nDuration: 1d 0h\nx"), (five(), Some(day)));
+        assert_eq!(of("Failures: 5\nx\nDuration: 1d 0h"), (five(), None));
+        assert_eq!(of("Duration: for good"), (None, None));
+        assert_eq!(of(""), (None, None));
+    }
+
+    #[test]
     fn needs_little() {
         let details = told("jail=sshd&ip=2001:db8::1&time=1&host=&bantime=-1");
         assert_eq!(details.title, "2001:db8::1 was banned: sshd");
         assert_eq!(details.summary, "Duration: for good");
+    }
+
+    #[test]
+    fn reads_how_long_it_is() {
+        for seconds in [0, 59, 600, 3_600, 5_400, 86_400, 604_800, 90_000] {
+            let found = length(&incident::duration(seconds));
+            assert_eq!(found, Some(Length::Of(SignedDuration::from_secs(seconds))));
+        }
+        assert_eq!(length(FOR_GOOD), Some(Length::ForGood));
+        for text in ["", "soon", "5", "d", "1é", "99999999999999999d"] {
+            assert_eq!(length(text), None, "{text}");
+        }
     }
 
     #[test]

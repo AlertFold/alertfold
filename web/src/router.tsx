@@ -1,13 +1,13 @@
 import { createRootRoute, createRoute, createRouter, Link, redirect } from '@tanstack/react-router'
 import { Area } from '@/components/area'
 import { Shell } from '@/components/shell'
-import { type AttackFilter, readAttackFilter } from '@/lib/crowdsec'
+import { type AttackFilter, readAttackFilter } from '@/lib/attacks'
 import { type Filter, readFilter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
 import { AlertPage } from './routes/alert'
 import { Alerts } from './routes/alerts'
 import { Destinations, Sources } from './routes/config'
-import { CROWDSEC_RANGES, CrowdsecAddresses, CrowdsecAttacks, CrowdsecOverview } from './routes/crowdsec'
+import { ATTACKS_RANGES, AttacksAddresses, AttacksList, AttacksOverview } from './routes/attacks'
 import { CrowdsecHealth } from './routes/crowdsec-health'
 import { Dashboard, DASHBOARD_RANGES } from './routes/dashboard'
 import { Playground } from './routes/playground'
@@ -68,21 +68,33 @@ const alert = createRoute({
   component: AlertPage,
 })
 
-const crowdsec = createRoute({
+const attacks = createRoute({
   getParentRoute: () => root,
-  path: '/crowdsec',
+  path: '/attacks',
   validateSearch: (search: Search): AttackFilter & { days?: number; blocked?: true } => ({
-    ...days(search.days, CROWDSEC_RANGES),
+    ...days(search.days, ATTACKS_RANGES),
     ...readAttackFilter(search),
     ...(search.blocked ? { blocked: true } : {}),
   }),
 })
-const crowdsecPages = [
-  createRoute({ getParentRoute: () => crowdsec, path: '/', component: CrowdsecOverview }),
-  createRoute({ getParentRoute: () => crowdsec, path: '/attacks', component: CrowdsecAttacks }),
-  createRoute({ getParentRoute: () => crowdsec, path: '/addresses', component: CrowdsecAddresses }),
-  createRoute({ getParentRoute: () => crowdsec, path: '/health', component: CrowdsecHealth }),
+const attacksPages = [
+  createRoute({ getParentRoute: () => attacks, path: '/', component: AttacksOverview }),
+  createRoute({ getParentRoute: () => attacks, path: '/list', component: AttacksList }),
+  createRoute({ getParentRoute: () => attacks, path: '/addresses', component: AttacksAddresses }),
+  createRoute({ getParentRoute: () => attacks, path: '/health', component: CrowdsecHealth }),
 ] as const
+/** Where they were when they were only of CrowdSec. */
+const crowdsec = createRoute({
+  getParentRoute: () => root,
+  path: '/crowdsec/{-$view}',
+  beforeLoad: ({ params: { view }, location }) => {
+    const to = view === 'attacks' ? '/attacks/list'
+      : view === 'addresses' ? '/attacks/addresses'
+      : view === 'health' ? '/attacks/health'
+      : '/attacks'
+    throw redirect({ to, search: location.search, replace: true })
+  },
+})
 
 const software = createRoute({ getParentRoute: () => root, path: '/software', component: Software })
 const destinations = createRoute({ getParentRoute: () => root, path: '/config', component: Destinations })
@@ -103,7 +115,8 @@ export const router = createRouter({
     alerts,
     alert,
     software,
-    crowdsec.addChildren(crowdsecPages),
+    attacks.addChildren(attacksPages),
+    crowdsec,
     destinations,
     sources,
     playground,

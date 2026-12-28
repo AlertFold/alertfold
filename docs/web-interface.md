@@ -14,6 +14,29 @@ are kept in the URL, so you can bookmark a view such as `/alerts?nature=security
 The page of an alert also lists the [related ones](sources.md#related-alerts), whichever tool
 sent them.
 
+## Attacks
+
+If you have a source of kind `crowdsec` or `fail2ban`, the page at `/attacks` shows who
+attacks, how and what was done about it. Each attack and each address says which source saw
+it. With both of them:
+
+- The attacks of an address are together, whichever tool saw them. If both saw the same
+  attack, it counts twice.
+- fail2ban doesn't say where an address is from. If CrowdSec has seen it too, its country and
+  network are used.
+- **Worth a look** lists the addresses that both tools caught, and those that fail2ban banned
+  on one server after another.
+- CrowdSec blocks on all its servers, and fail2ban only on its own. If only fail2ban blocks an
+  address, the page says on which servers.
+
+A block is shown until it is due to end: Alertfold doesn't know if somebody removes it
+before. If a ban of fail2ban came without `bantime`, the page says that how long it lasts is
+unknown.
+
+Blocks are known from the alerts, which are deleted after `retention_days`. A ban that lasts
+longer than that, such as one for good, is no longer shown after it, although fail2ban still
+applies it.
+
 ## Software
 
 If you have a source of kind `trivy`, `github`, `diun` or `watchtower`, the page at

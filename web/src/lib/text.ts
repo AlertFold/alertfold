@@ -11,7 +11,7 @@ export const silencedText = ({ by, until }: Silence, t: Translate, locale: Local
     ? t('state-silenced-until', { by, at: short(until, locale) })
     : t('state-silenced-end', { by })
 
-export const blockedNow = (count: number, t: Translate) => t('crowdsec-blocked-now', { count })
+export const blockedNow = (count: number, t: Translate) => t('attacks-blocked-now', { count })
 
 /** Counted nature noun via catalog plural rules. */
 export const natureCount = (nature: Nature, count: number, t: Translate) =>

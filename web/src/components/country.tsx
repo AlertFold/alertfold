@@ -1,4 +1,4 @@
-import { countryName } from '@/lib/crowdsec'
+import { countryName } from '@/lib/attacks'
 import { useI18n } from '@/lib/i18n-react'
 
 /** By code. Their files are only read when they are shown. */

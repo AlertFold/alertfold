@@ -1,15 +1,18 @@
 import { type Locale, regionalTag, type Translate } from './i18n'
-import type { Counts, Outcome } from './types'
+import type { Counts, Outcome, Tool } from './types'
 import type { Series } from '@/components/time-bars'
 
 export interface AttackFilter {
   outcome?: Outcome
+  tool?: Tool
   rule?: string
   target?: string
   country?: string
   network?: string
   address?: string
 }
+
+export const TOOLS: Record<Tool, string> = { crowdsec: 'CrowdSec', fail2ban: 'fail2ban' }
 
 /** The color of each one. */
 export const OUTCOMES: Record<Outcome, string> = {
@@ -18,8 +21,8 @@ export const OUTCOMES: Record<Outcome, string> = {
   allowed: 'bg-warning',
 }
 
-export const outcomeLabel = (outcome: Outcome, t: Translate) => t(`crowdsec-outcome-${outcome}`)
-export const outcomeAbout = (outcome: Outcome, t: Translate) => t(`crowdsec-outcome-${outcome}-about`)
+export const outcomeLabel = (outcome: Outcome, t: Translate) => t(`attacks-outcome-${outcome}`)
+export const outcomeAbout = (outcome: Outcome, t: Translate) => t(`attacks-outcome-${outcome}-about`)
 
 export const seriesFor = (t: Translate): Series<Outcome>[] =>
   (Object.keys(OUTCOMES) as Outcome[]).map((key) => ({
@@ -30,6 +33,7 @@ export const seriesFor = (t: Translate): Series<Outcome>[] =>
 
 export const ATTACK_FILTERS: Record<keyof AttackFilter, string> = {
   outcome: 'Result',
+  tool: 'Source',
   rule: 'Rule',
   target: 'Target',
   country: 'Country',
@@ -38,7 +42,7 @@ export const ATTACK_FILTERS: Record<keyof AttackFilter, string> = {
 }
 
 export const attackFilterLabel = (name: keyof AttackFilter, t: Translate) =>
-  t(`crowdsec-filter-${name}`)
+  t(`attacks-filter-${name}`)
 
 export const totalOf = ({ blocked, simulated, allowed }: Counts) => blocked + simulated + allowed
 
@@ -51,7 +55,8 @@ export function readAttackFilter(search: Record<string, unknown>): AttackFilter 
       .filter((entry): entry is readonly [keyof AttackFilter, string | number] => {
         const [name, value] = entry
         return ((typeof value === 'string' && value !== '') || (typeof value === 'number' && value !== 0))
-          && (name !== 'outcome' || String(value) in OUTCOMES)
+          && (name !== 'outcome' || Object.hasOwn(OUTCOMES, value))
+          && (name !== 'tool' || Object.hasOwn(TOOLS, value))
       })
       .map(([name, value]) => [name, String(value)]),
   )

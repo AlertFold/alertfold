@@ -20,9 +20,9 @@ import {
   statusLabel,
   summary,
 } from '@/lib/filter'
-import { formatNumber } from '@/lib/i18n'
+import { formatNumber, listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { counted, modulesOf } from '@/lib/modules'
+import { counted, kindLabel, kindsOf, modulesOf } from '@/lib/modules'
 import type { Status } from '@/lib/types'
 
 const FEW = 50
@@ -215,10 +215,12 @@ function List({ status, filter }: { status: Status; filter: Filter }) {
           </Button>
         )}
         {status === 'notice' &&
-          apart.map(({ kind, title, to }) => (
-            <span key={kind}>
-              {t('alerts-own-page-prefix', { source: title })}{' '}
-              <Link to={to} className="underline underline-offset-4">
+          apart.map((module) => (
+            <span key={module.id}>
+              {t('alerts-own-page-prefix', {
+                source: listFormat(locale, kindsOf(module, overview).map((kind) => kindLabel(kind, t))),
+              })}{' '}
+              <Link to={module.to} className="underline underline-offset-4">
                 {t('alerts-own-page-link')}
               </Link>
               .

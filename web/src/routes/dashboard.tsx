@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { Area, Panel } from '@/components/area'
-import { CrowdsecBand } from '@/components/crowdsec'
+import { AttacksBand } from '@/components/attacks'
 import { Range } from '@/components/range'
 import { Legend } from '@/components/severity'
 import { Strip } from '@/components/strip'
@@ -69,7 +69,7 @@ export function Dashboard() {
             <p className="pt-3 text-sm text-muted-foreground">{t('dashboard-truncated')}</p>
           )}
         </Panel>
-        {modulesOf(overview).some(({ kind }) => kind === 'crowdsec') && <CrowdsecBand days={days} />}
+        {modulesOf(overview).some(({ id }) => id === 'attacks') && <AttacksBand days={days} />}
       </div>
     </Area>
   )

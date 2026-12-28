@@ -6,32 +6,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
-import { formatNumber, type Translate } from '@/lib/i18n'
+import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { modulesOf } from '@/lib/modules'
+import { kindLabel, modulesOf } from '@/lib/modules'
 import { ago, exact } from '@/lib/time'
-import type { Overview, SourceKind } from '@/lib/types'
-
-/** The names of tools, which are the same in every language. */
-const KINDS: Record<Exclude<SourceKind, 'events' | 'jobs'>, string> = {
-  alertmanager: 'Alertmanager',
-  gatus: 'Gatus',
-  diun: 'Diun',
-  watchtower: 'Watchtower',
-  trivy: 'Trivy',
-  crowdsec: 'CrowdSec',
-  fail2ban: 'fail2ban',
-  beszel: 'Beszel',
-  healthchecks: 'Healthchecks',
-  uptimekuma: 'Uptime Kuma',
-  github: 'GitHub',
-}
-
-function kindLabel(kind: SourceKind, t: Translate) {
-  if (kind === 'events') return t('source-kind-events')
-  if (kind === 'jobs') return t('source-kind-jobs')
-  return KINDS[kind]
-}
+import type { Overview } from '@/lib/types'
 
 const LINK = 'underline underline-offset-4'
 const HEAD = 'font-normal text-muted-foreground first:pl-0 last:pr-0'
@@ -125,7 +104,7 @@ export function Sources() {
               <TableBody>
                 {data.sources.map(({ name, last_event_at, kind }) => {
                   const { count, open } = summary(data.tallies, { source: name })
-                  const own = modulesOf(data).find((module) => module.kind === kind)
+                  const own = modulesOf(data).find(({ kinds }) => kind && kinds.includes(kind))
                   return (
                     <TableRow key={name}>
                       <TableCell className={`${CELL} font-medium whitespace-normal wrap-anywhere`}>

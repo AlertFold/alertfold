@@ -39,7 +39,10 @@ export function Shell() {
   const { id } = useParams({ strict: false })
   const { data: alert } = useQuery({ ...incidentQuery(id ?? ''), enabled: id !== undefined })
   // An alert is in the area of its source, if it has one.
-  const own = id && alert && modules.find(({ kind }) => kind === kindOf(data, alert.incident))
+  const own = id && alert && modules.find(({ kinds }) => {
+    const kind = kindOf(data, alert.incident)
+    return kind && kinds.includes(kind)
+  })
   const area = own ? own.to : pathname
   useEffect(() => {
     document.title = open > 0 ? `(${open}) Alertfold` : 'Alertfold'
@@ -73,12 +76,12 @@ export function Shell() {
             {hasSoftware(data) && (
               <Item to="/software" icon={Package} title={t('software-title')} active={pathname === '/software'} />
             )}
-            {modules.map(({ kind, title, icon, to }) => (
+            {modules.map(({ id, title, icon, to }) => (
               <Item
-                key={kind}
+                key={id}
                 to={to}
                 icon={icon}
-                title={title}
+                title={t(title)}
                 active={inside(area, to)}
                 notice={
                   isFailing(engines)
@@ -218,7 +221,7 @@ const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
 function Item(props: {
-  to: '/' | '/alerts' | '/trends' | '/software' | '/crowdsec' | '/config'
+  to: '/' | '/alerts' | '/trends' | '/software' | '/attacks' | '/config'
   icon: LucideIcon
   title: string
   active: boolean

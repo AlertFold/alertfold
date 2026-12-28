@@ -1,10 +1,10 @@
 import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { countryName, readAttackFilter } from '../src/lib/crowdsec'
+import { countryName, readAttackFilter } from '../src/lib/attacks'
 import { pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
-import { counted, hasSoftware, modulesOf } from '../src/lib/modules'
+import { counted, hasSoftware, kindsOf, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
 import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
@@ -279,9 +279,13 @@ describe('the sources with a page of their own', () => {
     tallies: [tally('shield'), tally('gone')],
   }
   test('are not counted with the rest, unless asked for', () => {
-    expect(modulesOf(overview).map(({ title }) => title)).toEqual(['CrowdSec'])
+    expect(modulesOf(overview).map(({ title }) => title)).toEqual(['attacks-title'])
     expect(counted(overview, {}).map(({ source }) => source)).toEqual(['gone'])
     expect(counted(overview, { source: 'shield' })).toHaveLength(2)
+    const both = { sources: [...overview.sources, { name: 'bans', kind: 'fail2ban' as const, last_event_at: null }] }
+    const [module] = modulesOf(both)
+    expect(kindsOf(module, both)).toEqual(['crowdsec', 'fail2ban'])
+    expect(kindsOf(module, overview)).toEqual(['crowdsec'])
   })
   test('the software is also in the general lists', () => {
     const trivy = {
@@ -293,8 +297,11 @@ describe('the sources with a page of their own', () => {
     expect(counted(trivy, {})).toHaveLength(1)
   })
   test('the filter of the attacks ignores what it does not know', () => {
-    const search = { outcome: 'huge', rule: 'ssh-bf', country: '', days: 7 }
+    const search = { outcome: 'huge', tool: 'nmap', rule: 'ssh-bf', country: '', days: 7 }
     expect(readAttackFilter(search)).toEqual({ rule: 'ssh-bf' })
+    // What every object has is not one of them.
+    expect(readAttackFilter({ outcome: 'constructor', tool: '__proto__' })).toEqual({})
+    expect(readAttackFilter({ outcome: 'blocked', tool: 'fail2ban' })).toEqual({ outcome: 'blocked', tool: 'fail2ban' })
     expect(countryName('not a country', 'en')).toBe('not a country')
   })
   test('each part of the days follows the one before, up to now', () => {

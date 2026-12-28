@@ -295,7 +295,7 @@ mod tests {
         ]
         .into_iter()
         .chain(modules::software::types(&config))
-        .chain(modules::crowdsec::types(&config))
+        .chain(modules::attacks::types(&config))
         .chain(modules::crowdsec::health::types(&config))
         .chain(playground::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\

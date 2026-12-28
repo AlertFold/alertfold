@@ -47,6 +47,11 @@ kind = "fail2ban"
 token = { env = "TOKEN" }
 
 [[sources]]
+name = "logins"
+kind = "events"
+token = { env = "TOKEN" }
+
+[[sources]]
 name = "trivy"
 kind = "trivy"
 token = { env = "TOKEN" }

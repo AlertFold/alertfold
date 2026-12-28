@@ -5,49 +5,55 @@ import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Area, Empty, Panel, tab } from '@/components/area'
 import { Country } from '@/components/country'
-import { AddressSummary, Attackers, Attacks, OutcomeLegend, overTime, Ranking } from '@/components/crowdsec'
-import { Findings } from '@/components/crowdsec-findings'
+import { AddressSummary, Attackers, Attacks, OutcomeLegend, overTime, Ranking } from '@/components/attacks'
+import { Findings } from '@/components/attack-findings'
 import { WorldMap } from '@/components/world-map'
 import { failing } from '@/lib/health'
 import { Range } from '@/components/range'
 import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
-import { crowdsecQuery, healthQuery, overviewQuery } from '@/lib/api'
-import { type AttackFilter, attackFilterLabel, outcomeLabel, seriesFor, totalOf } from '@/lib/crowdsec'
+import { attacksQuery, healthQuery, overviewQuery } from '@/lib/api'
+import { type AttackFilter, attackFilterLabel, outcomeLabel, seriesFor, TOOLS, totalOf } from '@/lib/attacks'
 import { formatNumber, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { modulesOf } from '@/lib/modules'
+import { has, modulesOf } from '@/lib/modules'
 import { blockedNow } from '@/lib/text'
-import type { Crowdsec as Data, Outcome } from '@/lib/types'
+import { short } from '@/lib/time'
+import type { AttacksPage as Data, Outcome, Tool } from '@/lib/types'
 
-export const CROWDSEC_RANGES = [
+export const ATTACKS_RANGES = [
   { days: 1, key: 'range-24h' },
   { days: 7, key: 'range-7d' },
   { days: 30, key: 'range-30d' },
   { days: 90, key: 'range-90d' },
 ] as const
 
-const route = getRouteApi('/crowdsec')
+const route = getRouteApi('/attacks')
 const FEW = 6
 
-type Page = '/crowdsec' | '/crowdsec/attacks' | '/crowdsec/addresses' | '/crowdsec/health'
+type Page = '/attacks' | '/attacks/list' | '/attacks/addresses' | '/attacks/health'
 
-/** An alert of CrowdSec has them too, and it is none of these pages. */
-export const crowdsecTabs = (page: Page | undefined, t: Translate) =>
-  (
-    [
-      ['/crowdsec', t('crowdsec-tab-overview')],
-      ['/crowdsec/attacks', t('crowdsec-tab-attacks')],
-      ['/crowdsec/addresses', t('crowdsec-tab-addresses')],
-      ['/crowdsec/health', t('crowdsec-tab-health')],
-    ] as const
-  ).map(([to, title]) => (
+/** The page of an attack has them too, and it is none of these. */
+export function AttacksTabs({ page }: { page?: Page }) {
+  const { t } = useI18n()
+  const { data: overview } = useQuery(overviewQuery)
+  const pages = [
+    ['/attacks', t('attacks-tab-overview')],
+    ['/attacks/list', t('attacks-tab-attacks')],
+    ['/attacks/addresses', t('attacks-tab-addresses')],
+    // Only CrowdSec can say how it is.
+    ...(page === '/attacks/health' || has(overview, 'crowdsec')
+      ? ([['/attacks/health', t('attacks-tab-health')]] as const)
+      : []),
+  ] as const
+  return pages.map(([to, title]) => (
     <Link key={to} to={to} search={page ? (before) => ({ ...before, blocked: undefined }) : {}} {...tab(to === page)}>
       {title}
     </Link>
   ))
+}
 
-function CrowdsecArea(props: {
+function AttacksArea(props: {
   page: Page
   children: (data: Data, days: number, filter: AttackFilter) => ReactNode
 }) {
@@ -55,18 +61,18 @@ function CrowdsecArea(props: {
   const { days = 1, blocked, ...filter } = route.useSearch()
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
-  const { data, isError, isPlaceholderData } = useQuery(crowdsecQuery(days, filter, blocked))
-  const missing = overview && !modulesOf(overview).some(({ kind }) => kind === 'crowdsec')
+  const { data, isError, isPlaceholderData } = useQuery(attacksQuery(days, filter, blocked))
+  const missing = overview && !modulesOf(overview).some(({ id }) => id === 'attacks')
   const asked = Object.entries(filter) as [keyof AttackFilter, string][]
   return (
     <Area
-      title="CrowdSec"
-      tabs={crowdsecTabs(props.page, t)}
+      title={t('attacks-title')}
+      tabs={<AttacksTabs page={props.page} />}
       actions={
         // Those blocked now are the same whatever the days.
         !blocked && (
           <Range
-            options={CROWDSEC_RANGES.map(({ days, key }) => ({ days, label: t(key) }))}
+            options={ATTACKS_RANGES.map(({ days, key }) => ({ days, label: t(key) }))}
             value={days}
             onChange={(days) =>
               navigate({ to: '.', search: (before) => ({ ...before, days: days === 1 ? undefined : days }) })
@@ -82,14 +88,15 @@ function CrowdsecArea(props: {
               <Link
                 to="."
                 search={(before) => ({ ...before, [name]: undefined })}
-                title={t('crowdsec-remove-filter')}
+                title={t('attacks-remove-filter')}
                 className="flex items-center gap-1.5 rounded-sm bg-foreground py-1 pr-2 pl-2.5 text-background"
               >
                 <span className="opacity-75">{attackFilterLabel(name, t)}</span>
                 <span className="truncate font-medium">
                   {name === 'country' && <Country code={value} />}
                   {name === 'outcome' && outcomeLabel(value as Outcome, t)}
-                  {!['country', 'outcome'].includes(name) && value}
+                  {name === 'tool' && TOOLS[value as Tool]}
+                  {!['country', 'outcome', 'tool'].includes(name) && value}
                 </span>
                 <X className="size-3.5 shrink-0" aria-hidden />
               </Link>
@@ -110,7 +117,7 @@ function CrowdsecArea(props: {
       )}
       {missing ? (
         <Empty>
-          {t('crowdsec-empty-config-before')} <code>kind = "crowdsec"</code> {t('crowdsec-empty-config-after')}
+          {t('attacks-empty-config-before')} <code>crowdsec</code>, <code>fail2ban</code> {t('attacks-empty-config-after')}
         </Empty>
       ) : data ? (
         <div className={isPlaceholderData ? 'opacity-60' : undefined} aria-busy={isPlaceholderData}>
@@ -124,31 +131,33 @@ function CrowdsecArea(props: {
 }
 
 const nobody = (days: number, filter: AttackFilter, t: Translate) =>
-  t(Object.keys(filter).length ? 'crowdsec-no-attacks-filtered' : 'crowdsec-no-attacks-period', { days })
+  t(Object.keys(filter).length ? 'attacks-no-attacks-filtered' : 'attacks-no-attacks-period', { days })
 
-export function CrowdsecOverview() {
+export function AttacksOverview() {
   const { locale, t } = useI18n()
+  const { data: overview } = useQuery(overviewQuery)
   const series = seriesFor(t)
   return (
-    <CrowdsecArea page="/crowdsec">
+    <AttacksArea page="/attacks">
       {(data, days, filter) => {
         const total = totalOf(data.counts)
-        const ranking = (title: string, name: 'rule' | 'target' | 'network', shares: Data['rules']) => (
-          <Ranking title={title} name={name} shares={shares} selected={filter[name]} empty={t('crowdsec-not-known')} />
+        const both = has(overview, 'crowdsec') && has(overview, 'fail2ban')
+        const ranking = (title: string, name: 'rule' | 'target' | 'network' | 'tool', shares: Data['rules']) => (
+          <Ranking title={title} name={name} shares={shares} selected={filter[name]} empty={t('attacks-not-known')} />
         )
-        const attacksText = t('crowdsec-attack-count', { count: total })
-        const addressesText = t('crowdsec-address-count', { count: data.addresses })
+        const attacksText = t('attacks-attack-count', { count: total })
+        const addressesText = t('attacks-address-count', { count: data.addresses })
         return (
           <>
             <p className="headline">
               {total === 0
-                ? t('crowdsec-headline-none')
-                : t('crowdsec-headline-summary', { attacks: attacksText, addresses: addressesText })}
+                ? t('attacks-headline-none')
+                : t('attacks-headline-summary', { attacks: attacksText, addresses: addressesText })}
             </p>
             <p className="mt-2 mb-8 text-muted-foreground">
               {data.blocked_now > 0 ? (
                 <Link
-                  to="/crowdsec/addresses"
+                  to="/attacks/addresses"
                   search={(before) => ({ ...before, blocked: true })}
                   className="underline underline-offset-4"
                 >
@@ -159,7 +168,7 @@ export function CrowdsecOverview() {
               )}
               .
               {data.counts.simulated > 0 &&
-                ` ${t('crowdsec-simulated-note', { count: data.counts.simulated })}`}
+                ` ${t('attacks-simulated-note', { count: data.counts.simulated })}`}
             </p>
             <NotWorking />
             {total === 0 ? (
@@ -167,34 +176,40 @@ export function CrowdsecOverview() {
             ) : (
               <div className="grid gap-14">
                 <Panel
-                  title={t('crowdsec-over-time')}
+                  title={t('attacks-over-time')}
                   more={<OutcomeLegend counts={data.counts} selected={filter.outcome} />}
                 >
                   <TimeBars
                     {...overTime(data, days, locale, t)}
                     series={series}
-                    nothing={t('crowdsec-headline-none')}
+                    nothing={t('attacks-headline-none')}
                     since={sinceOf(data)}
                   />
                 </Panel>
                 <Findings findings={data.findings} />
                 <Ranking
-                  title={t('crowdsec-where-from')}
+                  title={t('attacks-where-from')}
                   name="country"
                   shares={data.countries}
                   selected={filter.country}
-                  empty={t('crowdsec-not-known')}
+                  empty={t('attacks-not-known')}
                   beside={<WorldMap shares={data.countries} selected={filter.country} />}
                 />
-                <div className="grid items-start gap-x-12 gap-y-14 md:grid-cols-2 xl:grid-cols-3">
-                  {ranking(t('crowdsec-how'), 'rule', data.rules)}
-                  {ranking(t('crowdsec-targets'), 'target', data.targets)}
-                  {ranking(t('crowdsec-networks'), 'network', data.networks)}
+                <div
+                  className={cn(
+                    'grid items-start gap-x-12 gap-y-14 md:grid-cols-2',
+                    both ? 'xl:grid-cols-4' : 'xl:grid-cols-3',
+                  )}
+                >
+                  {both && ranking(t('attacks-source'), 'tool', data.tools)}
+                  {ranking(t('attacks-how'), 'rule', data.rules)}
+                  {ranking(t('attacks-targets'), 'target', data.targets)}
+                  {ranking(t('attacks-networks'), 'network', data.networks)}
                 </div>
-                <Panel title={t('crowdsec-top-attackers')} more={<More to="/crowdsec/addresses">{t('crowdsec-all-addresses')}</More>}>
+                <Panel title={t('attacks-top-attackers')} more={<More to="/attacks/addresses">{t('attacks-all-addresses')}</More>}>
                   <Attackers rows={data.attackers.slice(0, FEW)} />
                 </Panel>
-                <Panel title={t('crowdsec-latest-attacks')} more={<More to="/crowdsec/attacks">{t('crowdsec-all-attacks')}</More>}>
+                <Panel title={t('attacks-latest-attacks')} more={<More to="/attacks/list">{t('attacks-all-attacks')}</More>}>
                   <Attacks rows={data.attacks.slice(0, FEW)} />
                 </Panel>
               </div>
@@ -202,7 +217,7 @@ export function CrowdsecOverview() {
           </>
         )
       }}
-    </CrowdsecArea>
+    </AttacksArea>
   )
 }
 
@@ -219,16 +234,16 @@ function NotWorking() {
   return (
     <p className="mb-8 bg-(--paper-warning) px-4 py-2.5 text-(--on-warning)">
       {wrong.length > 1
-        ? t('crowdsec-unhealthy-more', { title: wrong[0].title, count: wrong.length - 1 })
+        ? t('attacks-unhealthy-more', { title: wrong[0].title, count: wrong.length - 1 })
         : `${wrong[0].title}.`}{' '}
-      <Link to="/crowdsec/health" className="font-medium underline underline-offset-4">
-        {t('crowdsec-see-what-to-do')}
+      <Link to="/attacks/health" className="font-medium underline underline-offset-4">
+        {t('attacks-see-what-to-do')}
       </Link>
     </p>
   )
 }
 
-function More({ to, children }: { to: '/crowdsec/attacks' | '/crowdsec/addresses'; children: ReactNode }) {
+function More({ to, children }: { to: '/attacks/list' | '/attacks/addresses'; children: ReactNode }) {
   return (
     <Link to={to} search={(before) => before} className="underline underline-offset-4">
       {children}
@@ -244,18 +259,18 @@ function Listed(props: { shown: number; total: number; kind: 'latest' | 'active'
     <>
       <p className="mb-3 text-muted-foreground">
         {props.shown < props.total
-          ? t(`crowdsec-listed-${props.kind}`, { shown, total })
-          : t('crowdsec-listed-all', { total })}
+          ? t(`attacks-listed-${props.kind}`, { shown, total })
+          : t('attacks-listed-all', { total })}
       </p>
       {props.children}
     </>
   )
 }
 
-export function CrowdsecAttacks() {
+export function AttacksList() {
   const { t } = useI18n()
   return (
-    <CrowdsecArea page="/crowdsec/attacks">
+    <AttacksArea page="/attacks/list">
       {(data, days, filter) =>
         data.attacks.length === 0 ? (
           <Empty>{nobody(days, filter, t)}</Empty>
@@ -271,18 +286,18 @@ export function CrowdsecAttacks() {
           </>
         )
       }
-    </CrowdsecArea>
+    </AttacksArea>
   )
 }
 
-export function CrowdsecAddresses() {
+export function AttacksAddresses() {
   const { locale, t } = useI18n()
   const { blocked } = route.useSearch()
   return (
-    <CrowdsecArea page="/crowdsec/addresses">
+    <AttacksArea page="/attacks/addresses">
       {(data, days, filter) => (
         <>
-          <ul aria-label={t('crowdsec-which-ones')} className="narrow mb-4 -ml-2.5 flex">
+          <ul aria-label={t('attacks-which-ones')} className="narrow mb-4 -ml-2.5 flex">
             {([undefined, true] as const).map((which) => (
               <li key={String(which)}>
                 <Link
@@ -296,21 +311,26 @@ export function CrowdsecAddresses() {
                   )}
                 >
                   {which
-                    ? t('crowdsec-blocked-tab', { count: formatNumber(locale, data.blocked_now) })
-                    : t('crowdsec-attacked-in', { days })}
+                    ? t('attacks-blocked-tab', { count: formatNumber(locale, data.blocked_now) })
+                    : t('attacks-attacked-in', { days })}
                 </Link>
               </li>
             ))}
           </ul>
           {data.attackers.length === 0 ? (
-            <Empty>{blocked ? t('crowdsec-none-blocked') : nobody(days, filter, t)}</Empty>
+            <Empty>{blocked ? t('attacks-none-blocked') : nobody(days, filter, t)}</Empty>
           ) : (
             <Listed shown={data.attackers.length} total={data.addresses} kind="active">
               <Attackers rows={data.attackers} blocked={blocked} />
             </Listed>
           )}
+          {blocked && data.known_since && (
+            <p className="mt-4 text-sm text-muted-foreground">
+              {t('attacks-blocks-known-since', { at: short(data.known_since, locale) })}
+            </p>
+          )}
         </>
       )}
-    </CrowdsecArea>
+    </AttacksArea>
   )
 }
