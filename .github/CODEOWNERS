@@ -1,0 +1,15 @@
+# Default owner
+* @LeonAlvarez
+
+# CI, workflows, and supply-chain configuration
+/.github/ @LeonAlvarez
+/deny.toml @LeonAlvarez
+/renovate.json @LeonAlvarez
+/SECURITY.md @LeonAlvarez
+
+# Workspace manifests and lockfile
+/Cargo.toml @LeonAlvarez
+/Cargo.lock @LeonAlvarez
+
+# Public SDK (Apache-2.0, must stay free of copyleft dependencies)
+/crates/alertfold-sdk/ @LeonAlvarez
