@@ -1542,6 +1542,11 @@ mod tests {
     fn no_template_goes_on_for_ever_or_takes_all_the_memory() {
         let email = &crate::channels::email::DIALECT;
         let twice = "{% set x = x + x %}".repeat(60);
+        // For all of them together, so that the checks do not end before they say which.
+        let (start, patience) = (
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(120),
+        );
         let pairs = "{% set x = [x, x] %}".repeat(60);
         let hidden = format!("{{# {{{{ ' #}}{{% raw %}}{{{{ \" {{% endraw %}}{pairs}{{{{ x }}}}");
         let bare = "{% set x = x, x %}".repeat(60);
@@ -1598,7 +1603,7 @@ mod tests {
                 .stack_size(2 * 1024 * 1024)
                 .spawn(move || tell.send(templates(dialect).preview(&incident(), Some(&own))))
                 .unwrap();
-            let result = told.recv_timeout(std::time::Duration::from_secs(20));
+            let result = told.recv_timeout(patience.saturating_sub(start.elapsed()));
             let result = result.unwrap_or_else(|_| panic!("it did not end: {source}"));
             assert!(
                 result.is_err(),
