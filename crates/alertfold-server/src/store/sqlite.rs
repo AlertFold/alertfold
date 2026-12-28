@@ -1007,8 +1007,10 @@ fn share(
                 "SELECT id FROM shared_messages s
                  WHERE destination = ?1 AND nature = ?2 AND key = ?3
                    AND (NOT sent OR (joined_at >= ?4 AND created_at >= ?5))
-                   AND (SELECT count(*) FROM deliveries WHERE shared_id = s.id) < ?6
-                 ORDER BY id DESC LIMIT 1",
+                   -- One that comes back takes the place that it had.
+                   AND (SELECT count(*) FROM deliveries
+                        WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
+                 ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
                 params![
                     destination,
                     incident.nature.as_str(),
@@ -1016,6 +1018,8 @@ fn share(
                     now - i64::from(rules.window_seconds) * 1_000,
                     now - i64::from(rules.max_minutes) * 60_000,
                     rules.max_alerts,
+                    before.as_ref().map(|before| before.incident),
+                    before.as_ref().and_then(|before| before.shared),
                 ],
                 |row| row.get(0),
             )
@@ -1053,7 +1057,11 @@ fn share(
              WHERE incident_id = ?1 AND destination = ?2",
             params![incident.id, destination, id],
         )?;
-        if urgent && there_is.is_some() {
+        // One that was as urgent the last time, and could not be sent, is no news.
+        let known = before.as_ref().is_some_and(|before| {
+            before.shared == Some(id) && before.failed && rules.tell_from.includes(before.severity)
+        });
+        if urgent && !known && there_is.is_some() {
             try_early(t, id, now)?;
         }
         if let Some(before) = before
@@ -1106,6 +1114,9 @@ struct Previous {
     nature: Option<Nature>,
     heard: Option<Severity>,
     knows: bool,
+    severity: Severity,
+    /// Whether the destination still does not know all of it, after some attempt.
+    failed: bool,
 }
 
 fn previous(
@@ -1117,7 +1128,7 @@ fn previous(
         return Ok(None);
     }
     Ok(t.query_row(
-        "SELECT p.id, d.shared_id, d.heard, d.knows, s.nature
+        "SELECT p.id, p.severity, d.shared_id, d.heard, d.knows, d.attempts > 0 AS failed, s.nature
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
              LEFT JOIN shared_messages s ON s.id = d.shared_id AND s.sent
@@ -1126,9 +1137,11 @@ fn previous(
         params![incident.id, destination],
         |row| {
             Ok(Previous {
-                incident: row.get(0)?,
-                shared: row.get(1)?,
+                incident: row.get("id")?,
+                shared: row.get("shared_id")?,
                 knows: row.get("knows")?,
+                severity: required(row, "severity", parse)?,
+                failed: row.get("failed")?,
                 heard: optional(row, "heard", parse)?,
                 nature: optional(row, "nature", parse)?,
             })

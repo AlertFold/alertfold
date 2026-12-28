@@ -63,6 +63,8 @@ macro_rules! store_suite {
             an_urgent_one_gets_one_early_attempt_for_its_group,
             what_happens_to_an_urgent_one_gives_no_other_early_attempt,
             one_that_comes_back_was_still_not_delivered,
+            one_that_comes_back_does_not_use_the_early_attempt,
+            one_that_comes_back_has_a_place_in_a_full_group,
             only_what_waits_after_a_failure_uses_the_early_attempt,
             another_try_by_hand_gives_another_early_attempt,
             a_button_of_a_group_is_for_the_ones_it_shows,
@@ -1213,6 +1215,85 @@ pub async fn one_that_comes_back_was_still_not_delivered<S: Store>(new: impl Asy
     assert_eq!(health.last_error.as_deref(), Some("offline"));
     let group = next_group(&store, 900).await.unwrap();
     assert_eq!((group.members.len(), group.members[0].attempts), (1, 1));
+}
+
+pub async fn one_that_comes_back_does_not_use_the_early_attempt<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let firing = |key, severity| Event::Firing(details(key, severity));
+    let (warning, critical) = (Severity::Warning, Severity::Critical);
+    // If it is urgent only now, it is news.
+    for (before, early) in [(critical, false), (warning, true)] {
+        let store = new().await;
+        send(&store, firing("a", before), 0).await;
+        share(&store, "", 0).await;
+        let id = next_group(&store, 0).await.unwrap().members[0].incident.id;
+        let failed = store.failed("ops", vec![id], "no".into(), at(900));
+        failed.await.unwrap();
+        send(&store, Event::resolved("a"), 5).await;
+        send(&store, firing("a", critical), 6).await;
+        share(&store, "", 6).await;
+        let next = store.next_attempt("ops").await.unwrap();
+        assert_eq!(next, Some(at(if early { 6 } else { 900 })), "{before:?}");
+        // What it did not use is for the next one.
+        if !early {
+            send(&store, firing("b", critical), 7).await;
+            share(&store, "", 7).await;
+            assert_eq!(keys(&store, 7).await.len(), 2);
+        }
+    }
+
+    // It is news too if the destination knew that it had ended.
+    let store = new().await;
+    send(&store, firing("a", critical), 0).await;
+    share(&store, "", 0).await;
+    keys(&store, 0).await;
+    send(&store, Event::resolved("a"), 1).await;
+    keys(&store, 1).await;
+    send(&store, firing("b", warning), 2).await;
+    share(&store, "", 2).await;
+    let group = next_group(&store, 2).await.unwrap();
+    let waiting = group.members.iter().filter(|member| member.waits());
+    let ids = waiting.map(|member| member.incident.id).collect();
+    let failed = store.failed("ops", ids, "no".into(), at(900));
+    failed.await.unwrap();
+    send(&store, firing("a", critical), 3).await;
+    share(&store, "", 3).await;
+    assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(3)));
+}
+
+pub async fn one_that_comes_back_has_a_place_in_a_full_group<S: Store>(new: impl AsyncFn() -> S) {
+    let config = "max_alerts = 2";
+    let warning = |key| Event::Firing(details(key, Severity::Warning));
+    // With "c" there is a newer group, which is not the one of "a".
+    for another in [false, true] {
+        let store = new().await;
+        for key in ["a", "b"] {
+            send(&store, warning(key), 0).await;
+        }
+        share(&store, config, 0).await;
+        let group = next_group(&store, 0).await.unwrap();
+        let ids = group.members.iter().map(|m| m.incident.id).collect();
+        let failed = store.failed("ops", ids, "no".into(), at(900));
+        failed.await.unwrap();
+        if another {
+            send(&store, warning("c"), 1).await;
+            share(&store, config, 1).await;
+            assert_eq!(keys(&store, 1).await, ["c is down"]);
+        }
+        send(&store, Event::resolved("a"), 1).await;
+        send(&store, warning("a"), 2).await;
+        share(&store, config, 2).await;
+        assert_eq!(store.next_attempt("ops").await.unwrap(), Some(at(900)));
+        let group = next_group(&store, 900).await.unwrap();
+        assert_eq!(group.members.len(), 2);
+        assert!(
+            group
+                .members
+                .iter()
+                .all(|m| m.incident.status == Status::Open)
+        );
+    }
 }
 
 pub async fn only_what_waits_after_a_failure_uses_the_early_attempt<S: Store>(
