@@ -1,5 +1,6 @@
 import { cn } from 'cn'
-import { SEVERITIES } from '@/lib/filter'
+import { SEVERITIES, severityLabel } from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import type { Severity } from '@/lib/types'
 
 export const FILL: Record<Severity, string> = {
@@ -25,12 +26,13 @@ export function Mark({ severity, ended }: { severity: Severity; ended?: boolean 
 }
 
 export function Legend() {
+  const { t } = useI18n()
   return (
     <ul className="flex gap-4 text-sm text-muted-foreground">
       {(Object.keys(SEVERITIES) as Severity[]).map((severity) => (
         <li key={severity} className="flex items-end gap-1.5">
           <Mark severity={severity} />
-          <span className="leading-none">{SEVERITIES[severity]}</span>
+          <span className="leading-none">{severityLabel(severity, t)}</span>
         </li>
       ))}
     </ul>

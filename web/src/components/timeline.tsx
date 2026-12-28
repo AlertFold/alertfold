@@ -1,7 +1,9 @@
 import { Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { type CSSProperties, type PointerEvent, useMemo, useRef, useState } from 'react'
-import { keys, NATURES, NOUNS, SEVERITIES } from '@/lib/filter'
+import { keys, natureLabel, naturePluralLabel, NATURES, severityLabel } from '@/lib/filter'
+import type { Locale, Translate } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { endOf, type Problem, problems, type Run, runs } from '@/lib/spans'
 import { listed, shortDigests } from '@/lib/text'
 import { type Cells, cells, duration, short, ticks } from '@/lib/time'
@@ -26,6 +28,7 @@ interface Axis {
 
 /** What went wrong, a row for each problem, and below what was only told. */
 export function Timeline({ history }: { history: History }) {
+  const { locale, t } = useI18n()
   const [all, setAll] = useState(false)
   const { axis, rows, notices, never } = useMemo(() => {
     const [from, to] = [Date.parse(history.from), Date.parse(history.to)]
@@ -33,7 +36,7 @@ export function Timeline({ history }: { history: History }) {
     const place = (at: number) => ((at - grid.from) / (grid.to - grid.from)) * 100
     const told = history.spans.filter((span) => span.status === 'notice')
     return {
-      axis: { now: to, cells: grid, place, marks: ticks(grid.from, to) },
+      axis: { now: to, cells: grid, place, marks: ticks(grid.from, to, locale) },
       rows: problems(history.spans, from, to),
       notices: keys(NATURES).flatMap((nature) => {
         const spans = told.filter((span) => span.nature === nature)
@@ -41,11 +44,11 @@ export function Timeline({ history }: { history: History }) {
       }),
       never: keys(NATURES).filter((nature) => !history.spans.some((span) => span.nature === nature)),
     }
-  }, [history])
+  }, [history, locale])
   const { track, cursor, follow } = useCursor()
 
   if (history.spans.length === 0) {
-    return <p className="text-muted-foreground">No alerts.</p>
+    return <p className="text-muted-foreground">{t('timeline-no-alerts')}</p>
   }
   const shown = rows.slice(0, all ? MANY : FEW)
   return (
@@ -53,7 +56,7 @@ export function Timeline({ history }: { history: History }) {
       <div className={ROW}>
         <div ref={track} className="relative h-7 text-xs text-muted-foreground max-sm:col-span-2 sm:col-start-2">
           {/* The last one would be under it. */}
-          <span className="absolute top-1.5 right-0 font-semibold text-foreground">Now</span>
+          <span className="absolute top-1.5 right-0 font-semibold text-foreground">{t('common-now')}</span>
           {axis.marks.filter(({ at }) => axis.place(at) < 88).map(({ at, label }) => (
             <span
               key={at}
@@ -68,19 +71,19 @@ export function Timeline({ history }: { history: History }) {
               className="pointer-events-none absolute top-0.5 z-10 -translate-x-1/2 rounded bg-foreground px-1.5 py-0.5 whitespace-nowrap text-background"
               style={{ left: `${Math.min(93, Math.max(7, cursor))}%` }}
             >
-              {short(axis.cells.from + ((axis.cells.to - axis.cells.from) * cursor) / 100)}
+              {short(axis.cells.from + ((axis.cells.to - axis.cells.from) * cursor) / 100, locale)}
             </span>
           )}
         </div>
       </div>
       {rows.length > 0 ? (
-        <ul aria-label="What went wrong">
+        <ul aria-label={t('timeline-what-went-wrong')}>
           {shown.map((problem) => (
             <ProblemRow key={problem.key} problem={problem} axis={axis} cursor={cursor} />
           ))}
         </ul>
       ) : (
-        <p className="py-3 text-muted-foreground">Nothing went wrong.</p>
+        <p className="py-3 text-muted-foreground">{t('timeline-nothing-went-wrong')}</p>
       )}
       {rows.length > FEW && (
         <p className="flex gap-4 py-2">
@@ -90,15 +93,15 @@ export function Timeline({ history }: { history: History }) {
             onClick={() => setAll(!all)}
             className="cursor-pointer rounded underline underline-offset-4"
           >
-            {all ? 'Show fewer' : `Show ${Math.min(rows.length, MANY) - FEW} more`}
+            {all ? t('timeline-show-fewer') : t('timeline-show-more', { count: Math.min(rows.length, MANY) - FEW })}
           </button>
           {all && rows.length > MANY && (
-            <span className="text-muted-foreground">{rows.length - MANY} are not here</span>
+            <span className="text-muted-foreground">{t('timeline-not-shown', { count: rows.length - MANY })}</span>
           )}
         </p>
       )}
       {notices.length > 0 && (
-        <ul aria-label="Notices" className="mt-5">
+        <ul aria-label={t('timeline-notices')} className="mt-5">
           {notices.map(({ nature, spans }) => (
             <li key={nature} className={cn(ROW, 'narrow')}>
               <Link
@@ -106,7 +109,7 @@ export function Timeline({ history }: { history: History }) {
                 search={{ nature, status: 'notice' }}
                 className="w-fit truncate rounded text-muted-foreground hover:text-foreground hover:underline"
               >
-                {NATURES[nature]}
+                {natureLabel(nature, t)}
               </Link>
               <Track axis={axis} cursor={cursor} spans={spans} />
               <span className="text-right text-muted-foreground tabular-nums">{spans.length}</span>
@@ -116,7 +119,9 @@ export function Timeline({ history }: { history: History }) {
       )}
       {never.length > 0 && (
         <p className="narrow pt-4 text-muted-foreground">
-          No {listed(never.map((nature) => NOUNS[nature][1])).replace(/ and ([^,]*)$/, ' or $1')}.
+          {t('timeline-none-of', {
+            items: listed(never.map((nature) => naturePluralLabel(nature, t)), locale, 'disjunction'),
+          })}
         </p>
       )}
     </div>
@@ -158,6 +163,7 @@ function Track({ axis, cursor, spans }: { axis: Axis; cursor?: number; spans: Sp
 const cut = (count: number) => ({ '--cells': count }) as CSSProperties
 
 function ProblemRow({ problem, axis, cursor }: { problem: Problem; axis: Axis; cursor?: number }) {
+  const { t } = useI18n()
   const { title, service, source, nature, severity, spans, open, lasted } = problem
   const last = spans.at(-1)!
   const now = spans.find((span) => span.status === 'open')
@@ -172,28 +178,29 @@ function ProblemRow({ problem, axis, cursor }: { problem: Problem; axis: Axis; c
           <Link
             to="/alerts/$id"
             params={{ id: String((now ?? last).id) }}
-            title={`${title} (${nature})`}
+            title={`${title} (${natureLabel(nature, t)})`}
             className={cn('truncate hover:underline', now ? 'font-semibold' : 'font-medium')}
           >
             {shortDigests(title)}
           </Link>
-          <span className="sr-only">, {SEVERITIES[severity]}</span>
+          <span className="sr-only">, {severityLabel(severity, t)}</span>
           <span className="min-w-8 shrink-[3] truncate text-muted-foreground">{shortDigests(where)}</span>
         </p>
       </div>
       <Track axis={axis} cursor={cursor} spans={spans} />
       <p
         className={cn('narrow text-right whitespace-nowrap tabular-nums', now && 'font-semibold')}
-        title={now ? 'It is still open' : undefined}
+        title={now ? t('timeline-still-open') : undefined}
       >
         {spans.length > 1 && <span className="font-normal text-muted-foreground">{spans.length}×&ensp;</span>}
-        {duration(now ? axis.now - Date.parse(now.start) : lasted)}
+        {duration(now ? axis.now - Date.parse(now.start) : lasted, t)}
       </p>
     </li>
   )
 }
 
 function Filled({ run, axis }: { run: Run; axis: Axis }) {
+  const { locale, t } = useI18n()
   const { first, last, severity, spans } = run
   const span = spans.at(-1)!
   const several = spans.length > 1
@@ -201,7 +208,9 @@ function Filled({ run, axis }: { run: Run; axis: Axis }) {
     several && span.status === 'notice'
       ? ({ to: '/alerts', search: { nature: span.nature, status: 'notice' } } as const)
       : ({ to: '/alerts/$id', params: { id: String(span.id) } } as const)
-  const label = several ? `${spans.length} from ${short(spans[0].start)}` : `${span.title}, ${when(span, axis.now)}`
+  const label = several
+    ? t('timeline-run-several', { count: spans.length, start: short(spans[0].start, locale) })
+    : `${span.title}, ${when(span, axis.now, locale, t)}`
   return (
     <Tooltip disableHoverableContent>
       <TooltipTrigger asChild>
@@ -226,19 +235,24 @@ function Filled({ run, axis }: { run: Run; axis: Axis }) {
             <p className="truncate font-medium">
               {span.status === 'notice'
                 ? shortDigests(span.title)
-                : `${SEVERITIES[span.severity]} for ${duration(endOf(span, axis.now) - Date.parse(span.start))}`}
+                : t('timeline-severity-for', {
+                    severity: severityLabel(span.severity, t),
+                    duration: duration(endOf(span, axis.now) - Date.parse(span.start), t),
+                  })}
             </p>
-            <p className="opacity-75">{when(span, axis.now)}</p>
-            {span.quiet && <p className="opacity-75">Nobody said that it ended</p>}
+            <p className="opacity-75">{when(span, axis.now, locale, t)}</p>
+            {span.quiet && <p className="opacity-75">{t('timeline-quiet')}</p>}
           </div>
         ))}
-        {spans.length > 5 && <p className="mt-1.5">and {spans.length - 5} more</p>}
+        {spans.length > 5 && <p className="mt-1.5">{t('common-more-count', { count: spans.length - 5 })}</p>}
       </TooltipContent>
     </Tooltip>
   )
 }
 
-function when(span: Span, now: number) {
-  if (span.status === 'notice') return short(span.start)
-  return `${short(span.start)} to ${span.status === 'open' ? 'now' : short(endOf(span, now))}`
+function when(span: Span, now: number, locale: Locale, t: Translate) {
+  const start = short(span.start, locale)
+  if (span.status === 'notice') return start
+  if (span.status === 'open') return t('time-range-to-now', { start })
+  return t('time-range-to', { start, end: short(endOf(span, now), locale) })
 }

@@ -4,7 +4,8 @@ import { cn } from 'cn'
 import { useEffect, useRef } from 'react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { incidentsQuery } from '@/lib/api'
-import { type Filter, SEVERITIES } from '@/lib/filter'
+import { type Filter, severityLabel } from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import { useSteps } from '@/lib/steps'
 import { shortDigests } from '@/lib/text'
 import { ago } from '@/lib/time'
@@ -17,6 +18,7 @@ const MOST = 500
 /** The alerts next to the one that is open, to go from one to another. */
 export function AlertList(props: { status: Status; filter: Filter; current: Incident }) {
   const { status, filter, current } = props
+  const { t } = useI18n()
   const open = status === 'open'
   const { data } = useQuery(incidentsQuery(open, { ...filter, status }, open ? MOST : FEW))
   const box = useRef<HTMLElement>(null)
@@ -29,7 +31,7 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
   return (
     <nav
       ref={box}
-      aria-label="Other alerts"
+      aria-label={t('alert-other-list')}
       className="narrow sticky top-14 -ml-3 max-h-[calc(100dvh-3.5rem)] self-start overflow-y-auto pt-1 pb-6 max-lg:hidden"
     >
       {!data && <Skeleton className="ml-3 h-80" />}
@@ -55,15 +57,15 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 font-medium wrap-anywhere">{shortDigests(incident.title)}</span>
-                  <span className="sr-only">, {SEVERITIES[incident.severity]}</span>
+                  <span className="sr-only">, {severityLabel(incident.severity, t)}</span>
                   <span className="flex justify-between gap-3 text-sm opacity-75">
                     <span className="truncate">
                       {incident.acknowledged_by
-                        ? `${incident.acknowledged_by} is on it`
+                        ? t('state-acknowledged-by', { who: incident.acknowledged_by })
                         : (incident.service ?? incident.source)}
                     </span>
                     <span className="shrink-0 tabular-nums">
-                      {ago(open ? incident.first_seen : (incident.resolved_at ?? incident.last_seen))}
+                      {ago(open ? incident.first_seen : (incident.resolved_at ?? incident.last_seen), undefined, t)}
                     </span>
                   </span>
                 </span>
@@ -74,7 +76,7 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
       </ul>
       {data && data.length > 1 && (
         <p className="px-3 pt-3 text-sm text-muted-foreground">
-          <Key>J</Key> and <Key>K</Key> go to the next and the one before
+          <Key>J</Key> {t('alert-shortcuts-and')} <Key>K</Key> {t('alert-shortcuts-after')}
         </p>
       )}
     </nav>

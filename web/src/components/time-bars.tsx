@@ -1,6 +1,9 @@
 import { cn } from 'cn'
+import { useMemo } from 'react'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { formatNumber } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { type Slot, slotOf } from '@/lib/time'
 
 export interface Series<K extends string> {
@@ -15,8 +18,6 @@ function ceiling(most: number) {
   return Math.max(4, [1, 2, 4, 6, 8, 10].map((n) => n * size).find((n) => n >= most) ?? most)
 }
 
-const SHORT = new Intl.NumberFormat(undefined, { notation: 'compact' })
-
 /** How many of each in each slot of time, one over the other. The first is the lowest. */
 export function TimeBars<K extends string>(props: {
   slots: Slot[]
@@ -26,6 +27,8 @@ export function TimeBars<K extends string>(props: {
   /** Before this nothing is known, which is not the same as nothing. */
   since?: number
 }) {
+  const { locale, t } = useI18n()
+  const compact = useMemo(() => new Intl.NumberFormat(locale, { notation: 'compact' }), [locale])
   const { slots, counts, series } = props
   const total = (index: number) => series.reduce((sum, { key }) => sum + counts[index][key], 0)
   const top = ceiling(Math.max(...slots.map((_, index) => total(index))))
@@ -43,7 +46,7 @@ export function TimeBars<K extends string>(props: {
             style={{ bottom: `${(value / top) * 100}%` }}
           >
             <span className="absolute -left-8 w-6 -translate-y-1/2 text-right text-xs text-muted-foreground tabular-nums">
-              {SHORT.format(value)}
+              {compact.format(value)}
             </span>
           </div>
         ))}
@@ -52,7 +55,7 @@ export function TimeBars<K extends string>(props: {
             className="absolute inset-y-0 left-0 grid place-items-center overflow-hidden border-r border-dashed bg-muted/50 text-center text-sm text-muted-foreground"
             style={{ width: `${unknown * 100}%` }}
           >
-            {unknown > 0.25 && <span className="rounded bg-background px-2 py-0.5">Not known yet</span>}
+            {unknown > 0.25 && <span className="rounded bg-background px-2 py-0.5">{t('chart-not-known-yet')}</span>}
           </p>
         )}
         <div className="absolute inset-0 flex">
@@ -76,7 +79,7 @@ export function TimeBars<K extends string>(props: {
                 {some(index).map(({ key, title, fill }) => (
                   <p key={key} className="flex items-center gap-2">
                     <span className={cn('size-2 rounded-xs', fill)} aria-hidden />
-                    {counts[index][key].toLocaleString()} {title.toLowerCase()}
+                    {formatNumber(locale, counts[index][key])} {title.toLowerCase()}
                   </p>
                 ))}
               </TooltipContent>
@@ -103,12 +106,12 @@ export function TimeBars<K extends string>(props: {
         ))}
       </div>
       <details className="mt-2 text-sm">
-        <summary className="w-fit cursor-pointer rounded text-muted-foreground">Show as a table</summary>
+        <summary className="w-fit cursor-pointer rounded text-muted-foreground">{t('table-show')}</summary>
         <div className="mt-2 max-h-80 overflow-y-auto">
           <Table className="w-auto">
             <TableHeader>
               <TableRow>
-                {['When', ...series.map(({ title }) => title), 'All'].map((title) => (
+                {[t('table-when'), ...series.map(({ title }) => title), t('table-all')].map((title) => (
                   <TableHead key={title}>{title}</TableHead>
                 ))}
               </TableRow>

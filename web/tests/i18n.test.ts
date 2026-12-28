@@ -1,0 +1,190 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { FluentBundle, FluentResource } from '@fluent/bundle'
+import { countryName } from '../src/lib/crowdsec'
+import { adviceOf, originName } from '../src/lib/health'
+import { createTranslator, LOCALES, matchLocale, resolveLocale } from '../src/lib/i18n'
+import { blockedNow, listed, natureCount, silencedText, state } from '../src/lib/text'
+import { ago, duration, HOUR, slots } from '../src/lib/time'
+import type { Incident } from '../src/lib/types'
+
+const LOCALES_DIR = resolve(import.meta.dir, '../../locales')
+const FILES = ['common.ftl', 'web.ftl'] as const
+
+function loadLocaleSources(locale: string): string[] {
+  return FILES.map((file) => readFileSync(resolve(LOCALES_DIR, locale, file), 'utf8'))
+}
+
+function messageIds(sources: string[]): Set<string> {
+  const ids = new Set<string>()
+  for (const source of sources) {
+    const resource = new FluentResource(source)
+    for (const entry of resource.body) {
+      if (entry.id) ids.add(entry.id)
+    }
+  }
+  return ids
+}
+
+function variablesById(sources: string[]): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>()
+  for (const source of sources) {
+    const resource = new FluentResource(source)
+    for (const entry of resource.body) {
+      if (!entry.id) continue
+      const vars = new Set<string>()
+      const walk = (node: unknown): void => {
+        if (!node || typeof node !== 'object') return
+        if (Array.isArray(node)) {
+          node.forEach(walk)
+          return
+        }
+        const record = node as Record<string, unknown>
+        if (record.type === 'var' && typeof record.name === 'string') {
+          vars.add(record.name)
+        }
+        for (const value of Object.values(record)) {
+          walk(value)
+        }
+      }
+      walk(entry.value)
+      map.set(entry.id, vars)
+    }
+  }
+  return map
+}
+
+describe('locale catalogs', () => {
+  const enSources = loadLocaleSources('en')
+  const enIds = messageIds(enSources)
+  const enVars = variablesById(enSources)
+
+  for (const locale of LOCALES) {
+    test(`${locale} parses cleanly`, () => {
+      const bundle = new FluentBundle(locale, { useIsolating: false })
+      for (const source of loadLocaleSources(locale)) {
+        const errors = bundle.addResource(new FluentResource(source))
+        expect(errors).toEqual([])
+      }
+    })
+  }
+
+  for (const locale of LOCALES.filter((code) => code !== 'en')) {
+    test(`${locale} matches en keys and placeholders`, () => {
+      const sources = loadLocaleSources(locale)
+      const ids = messageIds(sources)
+      const missing = [...enIds].filter((id) => !ids.has(id))
+      const extra = [...ids].filter((id) => !enIds.has(id))
+      expect(missing).toEqual([])
+      expect(extra).toEqual([])
+
+      const vars = variablesById(sources)
+      for (const [id, expected] of enVars) {
+        const actual = vars.get(id) ?? new Set<string>()
+        expect([...actual].sort(), `variables for ${id}`).toEqual([...expected].sort())
+      }
+    })
+  }
+})
+
+describe('locale resolution', () => {
+  test('matches base tags and falls back to en', () => {
+    expect(matchLocale('es-ES')).toBe('es')
+    expect(matchLocale('ES_419')).toBeUndefined()
+    expect(matchLocale('es-419')).toBe('es')
+    expect(matchLocale('fr-FR')).toBeUndefined()
+    expect(resolveLocale(undefined, ['fr-FR', 'es-MX', 'en-US'])).toBe('es')
+    expect(resolveLocale('en', ['es-ES'])).toBe('en')
+    expect(resolveLocale('de', ['fr'])).toBe('en')
+  })
+})
+
+describe('localized formatting', () => {
+  const en = createTranslator('en', loadLocaleSources('en'))
+  const es = createTranslator('es', loadLocaleSources('es'), loadLocaleSources('en'))
+  const T0 = Date.UTC(2030, 0, 10)
+  const at = (hours: number) => new Date(T0 + hours * HOUR).toISOString()
+
+  const base: Incident = {
+    id: 1,
+    source: 'gatus',
+    status: 'open',
+    nature: 'outage',
+    severity: 'critical',
+    title: 'Down',
+    summary: '',
+    service: null,
+    labels: {},
+    links: [],
+    count: 1,
+    first_seen: at(0),
+    last_seen: at(2),
+    resolved_at: null,
+    acknowledged_by: null,
+    silenced: null,
+    episode: 1,
+    recurring_since: at(0),
+    returned_as: null,
+  }
+
+  test('formats durations, relative time, lists and states in Spanish', () => {
+    expect(duration(2 * HOUR + 5 * 60_000, es)).toBe('2 h 5 min')
+    expect(ago(at(0), T0 + 3 * HOUR, es)).toBe('hace 3 h 0 min')
+    expect(state(base, T0 + 3 * HOUR, es)).toBe('Abierta desde hace 3 h 0 min')
+    expect(state({ ...base, status: 'resolved', resolved_at: at(2) }, T0 + 3 * HOUR, es)).toBe(
+      'Resuelta tras 2 h 0 min',
+    )
+    expect(
+      state(
+        { ...base, status: 'resolved', severity: 'warning', resolved_at: at(2), returned_as: 'critical' },
+        T0 + 3 * HOUR,
+        es,
+      ),
+    ).toBe('Escalada: volvió como crítica')
+    expect(silencedText({ by: 'Mira', until: null }, es, 'es')).toBe(
+      'Silenciada por Mira hasta que termine',
+    )
+    expect(blockedNow(0, es, 'es')).toBe('Ninguna dirección bloqueada ahora')
+    expect(blockedNow(1, es, 'es')).toBe('1 dirección bloqueada ahora')
+    expect(natureCount('update', 1, es, 'es')).toBe('1 actualización')
+    expect(natureCount('update', 2, es, 'es')).toBe('2 actualizaciones')
+    expect(listed(['a', 'b', 'c'], 'es', 'conjunction')).toBe('a, b y c')
+    expect(listed(['a', 'b', 'c'], 'es', 'disjunction')).toBe('a, b o c')
+    expect(countryName('FR', 'es')).toBe('Francia')
+    expect(countryName('FR', 'en')).toBe('France')
+  })
+
+  test('formats advice and origins in Spanish', () => {
+    const found = adviceOf(
+      { problems: [{ kind: 'no_servers' }, { kind: 'untold', rule: 'ssh-bf', alerts: 2 }] },
+      es,
+      'es',
+    )
+    expect(found[0].title).toBe('Nada bloquea lo que decide')
+    expect(found[1].title).toBe('2 alertas solo están en CrowdSec')
+    expect(originName('CAPI', es)).toBe('Lista comunitaria')
+    expect(originName('CAPI', en)).toBe('Community blocklist')
+  })
+
+  test('formats chart slots with locale labels', () => {
+    const esSlots = slots(7, T0, 'es', es)
+    expect(esSlots[0].title).toContain(' a ')
+    const enSlots = slots(7, T0, 'en', en)
+    expect(enSlots[0].title).toContain(' to ')
+  })
+
+  test('uses natural Spanish gender for 24 horas vs 7 días', () => {
+    expect(es('dashboard-last-period', { days: 1 })).toBe('Últimas 24 horas')
+    expect(es('dashboard-last-period', { days: 7 })).toBe('Últimos 7 días')
+    expect(es('dashboard-story-quiet', { days: 1 })).toBe('No pasó nada en las últimas 24 horas.')
+    expect(es('dashboard-story-quiet', { days: 7 })).toBe('No pasó nada en los últimos 7 días.')
+    expect(es('crowdsec-no-attacks-period', { days: 1 })).toBe('Sin ataques en las últimas 24 horas.')
+  })
+
+  test('fallback returns English when a key is missing in the primary bundle', () => {
+    const partial = createTranslator('es', ['status-open = Abiertas'], loadLocaleSources('en'))
+    expect(partial('status-open')).toBe('Abiertas')
+    expect(partial('status-resolved')).toBe('Resolved')
+  })
+})

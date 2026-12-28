@@ -1,12 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { Moon, Sun } from 'lucide-react'
+import { Check, Languages, Moon, Sun } from 'lucide-react'
+import { DropdownMenu } from 'radix-ui'
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
 import { summary } from '@/lib/filter'
 import { failing as notWorking } from '@/lib/health'
+import { LOCALE_NAMES, LOCALES, type Locale, type Translate } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { kindOf, modulesOf } from '@/lib/modules'
 import { ago, exact } from '@/lib/time'
 import type { Overview, Severity } from '@/lib/types'
@@ -15,6 +18,7 @@ import { Mark } from './severity'
 
 /** The bar with the areas, and the page that is open. */
 export function Shell() {
+  const { locale, t, setLocale } = useI18n()
   const { data, isError, dataUpdatedAt } = useQuery(overviewQuery)
   const { pathname } = useLocation()
   const { open, worst } = summary(data?.tallies ?? [], {})
@@ -42,17 +46,17 @@ export function Shell() {
             <Logo className="h-6 w-auto" />
           </Link>
           <nav
-            aria-label="Areas"
+            aria-label={t('nav-areas')}
             className="order-last -mx-2 flex w-[calc(100%+1rem)] overflow-x-auto lg:order-none lg:w-auto"
           >
-            <Item to="/" title="Now" active={pathname === '/'} />
+            <Item to="/" title={t('nav-now')} active={pathname === '/'} />
             <Item
               to="/alerts"
-              title="Alerts"
+              title={t('nav-alerts')}
               active={inside(area, '/alerts')}
-              notice={worst && { severity: worst, count: open, text: `${open} open` }}
+              notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
             />
-            <Item to="/trends" title="Trends" active={pathname === '/trends'} />
+            <Item to="/trends" title={t('nav-trends')} active={pathname === '/trends'} />
             {modules.map(({ kind, title, to }) => (
               <Item
                 key={kind}
@@ -60,22 +64,23 @@ export function Shell() {
                 title={title}
                 active={inside(area, to)}
                 notice={
-                  notWorking(engines).length > 0
-                    ? { severity: 'warning', text: 'It does not work well' }
+                  notWorking(engines, t, locale).length > 0
+                    ? { severity: 'warning', text: t('nav-module-unhealthy') }
                     : undefined
                 }
               />
             ))}
-            <Item to="/config" title="Setup" active={inside(pathname, '/config')} />
+            <Item to="/config" title={t('nav-setup')} active={inside(pathname, '/config')} />
           </nav>
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-            {data && !isError && <Hearing overview={data} />}
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+            {data && !isError && <Hearing overview={data} locale={locale} t={t} />}
+            <LanguageMenu locale={locale} label={t('shell-language')} onChange={setLocale} />
             {/* `theme.js` of the server does it, there and in the playground. */}
             <button
               type="button"
               data-switch-theme
-              aria-label="Switch between light and dark"
-              title="Switch between light and dark"
+              aria-label={t('shell-theme-toggle')}
+              title={t('shell-theme-toggle')}
               className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
             >
               <Moon className="size-4.5 dark:hidden" aria-hidden />
@@ -87,8 +92,7 @@ export function Shell() {
       {data?.demo && (
         <p className="border-b bg-card">
           <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-            This is a demo: the alerts are invented, nothing is sent, and it
-             starts over every 30 minutes.
+            {t('shell-demo-banner')}
           </span>
         </p>
       )}
@@ -96,11 +100,11 @@ export function Shell() {
         <div role="alert" className="bg-critical text-white">
           <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
             <p className="flex-1">
-              Alertfold does not answer, or your session is over.
-              {data && ` This is how things were on ${exact(dataUpdatedAt)}.`}
+              {t('shell-offline-banner')}
+              {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
             </p>
             <Button size="sm" onClick={() => location.reload()}>
-              Reload
+              {t('shell-reload')}
             </Button>
           </div>
         </div>
@@ -108,9 +112,11 @@ export function Shell() {
       {failing.length > 0 && (
         <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
           <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
-            Alerts may not be reaching {failing.map((destination) => destination.name).join(', ')}.{' '}
+            {t('shell-failing-destinations', {
+              destinations: failing.map((destination) => destination.name).join(', '),
+            })}{' '}
             <Link to="/config" className="font-medium underline underline-offset-4">
-              See why
+              {t('shell-see-why')}
             </Link>
           </span>
         </p>
@@ -120,21 +126,66 @@ export function Shell() {
   )
 }
 
+function LanguageMenu({
+  locale,
+  label,
+  onChange,
+}: {
+  locale: Locale
+  label: string
+  onChange: (next: Locale) => void
+}) {
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+        >
+          <Languages className="size-4.5" aria-hidden />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={6}
+          className="z-50 min-w-36 rounded-sm bg-foreground p-1 text-background"
+        >
+          {LOCALES.map((code) => (
+            <DropdownMenu.Item
+              key={code}
+              onSelect={() => onChange(code)}
+              className="flex cursor-pointer items-center justify-between gap-3 rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
+            >
+              <span>{LOCALE_NAMES[code]}</span>
+              {code === locale && <Check className="size-3.5" aria-hidden />}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  )
+}
+
 const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
 /** That nothing is wrong and that nobody says anything look the same, so this tells them apart. */
-function Hearing({ overview }: { overview: Overview }) {
+function Hearing({ overview, t }: { overview: Overview; locale: Locale; t: Translate }) {
   const last = overview.sources
     .filter(({ kind, last_event_at }) => kind && last_event_at)
     .toSorted((a, b) => Date.parse(b.last_event_at!) - Date.parse(a.last_event_at!))[0]
   return (
     <Link
       to="/config/sources"
-      title="When each source last sent something"
-      className="narrow min-w-0 truncate py-3 text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
+      title={t('shell-hearing-title')}
+      className="narrow mr-1 min-w-0 truncate py-3 text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
     >
-      {last ? `Heard from ${last.name} ${ago(last.last_event_at!)}` : 'No source has sent anything yet'}
+      {last
+        ? t('shell-heard-from', { source: last.name, ago: ago(last.last_event_at!, undefined, t) })
+        : t('shell-heard-none')}
     </Link>
   )
 }

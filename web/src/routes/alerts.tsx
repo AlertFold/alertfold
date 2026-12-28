@@ -9,17 +9,23 @@ import { Mark } from '@/components/severity'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { incidentsQuery, overviewQuery } from '@/lib/api'
-import { type Filter, keys, NATURES, SEVERITIES, STATUSES, summary } from '@/lib/filter'
+import {
+  type Filter,
+  keys,
+  natureLabel,
+  NATURES,
+  SEVERITIES,
+  severityLabel,
+  STATUSES,
+  statusLabel,
+  summary,
+} from '@/lib/filter'
+import { useI18n } from '@/lib/i18n-react'
 import { counted, modulesOf } from '@/lib/modules'
 import type { Status } from '@/lib/types'
 
 const FEW = 50
 const MOST = 500
-const EMPTY: Record<Status, string> = {
-  open: 'Nothing is open',
-  resolved: 'Nothing has been resolved yet',
-  notice: 'There are no notices',
-}
 
 const route = getRouteApi('/alerts')
 
@@ -28,10 +34,11 @@ export function AlertsArea({ status, filter = {}, children }: {
   filter?: Filter
   children: ReactNode
 }) {
+  const { t } = useI18n()
   const { data: overview } = useQuery(overviewQuery)
   return (
     <Area
-      title="Alerts"
+      title={t('nav-alerts')}
       tabs={keys(STATUSES).map((value) => (
         <Link
           key={value}
@@ -39,7 +46,7 @@ export function AlertsArea({ status, filter = {}, children }: {
           search={{ ...filter, status: value === 'open' ? undefined : value }}
           {...tab(value === status)}
         >
-          {STATUSES[value]}
+          {statusLabel(value, t)}
           {overview && (
             <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
               {summary(counted(overview, filter), { ...filter, status: value }).count}
@@ -66,6 +73,7 @@ export function Alerts() {
 }
 
 function Filters({ status, filter }: { status: Status; filter: Filter }) {
+  const { t } = useI18n()
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
   const count = (asked: Filter) =>
@@ -102,42 +110,42 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
   }
   const flag = (value: string) => value === 'true'
   return (
-    <div role="group" aria-label="Filters" className="mb-4 flex flex-wrap items-center gap-2">
+    <div role="group" aria-label={t('filters-label')} className="mb-4 flex flex-wrap items-center gap-2">
       {choose(
         'nature',
-        'All categories',
-        keys(NATURES).map((key) => ({ value: key, label: NATURES[key] })),
+        t('alerts-filter-nature'),
+        keys(NATURES).map((key) => ({ value: key, label: natureLabel(key, t) })),
         (value) => value as Filter['nature'],
       )}
       {choose(
         'severity',
-        'All severities',
+        t('alerts-filter-severity'),
         keys(SEVERITIES).map((key) => ({
           value: key,
-          label: SEVERITIES[key],
+          label: severityLabel(key, t),
           icon: <Mark severity={key} />,
         })),
         (value) => value as Filter['severity'],
       )}
       {choose(
         'source',
-        'All sources',
+        t('alerts-filter-source'),
         (overview?.sources ?? []).map(({ name }) => ({ value: name, label: name })),
         (value) => value,
         true,
       )}
       {choose(
         'acknowledged',
-        'Handled or not',
+        t('alerts-filter-handled'),
         [
           {
             value: 'false',
-            label: 'Nobody is on it',
+            label: t('alerts-filter-unhandled'),
             icon: <CircleDashed aria-hidden className="size-3.5 shrink-0 opacity-75" />,
           },
           {
             value: 'true',
-            label: 'Someone is on it',
+            label: t('alerts-filter-acknowledged'),
             icon: <UserCheck aria-hidden className="size-3.5 shrink-0 opacity-75" />,
           },
         ],
@@ -145,16 +153,16 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
       )}
       {choose(
         'silenced',
-        'Silenced or not',
+        t('alerts-filter-silenced'),
         [
           {
             value: 'false',
-            label: 'Not silenced',
+            label: t('alerts-filter-not-silenced'),
             icon: <Bell aria-hidden className="size-3.5 shrink-0 opacity-75" />,
           },
           {
             value: 'true',
-            label: 'Silenced',
+            label: t('alerts-filter-muted'),
             icon: <BellOff aria-hidden className="size-3.5 shrink-0 opacity-75" />,
           },
         ],
@@ -163,7 +171,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
       {Object.keys(filter).length > 0 && (
         <Button variant="ghost" size="sm" asChild>
           <Link to="/alerts" search={{ status: status === 'open' ? undefined : status }}>
-            Clear filters
+            {t('filters-clear')}
           </Link>
         </Button>
       )}
@@ -172,6 +180,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
 }
 
 function List({ status, filter }: { status: Status; filter: Filter }) {
+  const { t } = useI18n()
   const open = status === 'open'
   const [limit, setLimit] = useState(open ? MOST : FEW)
   const { data: overview } = useQuery(overviewQuery)
@@ -182,33 +191,27 @@ function List({ status, filter }: { status: Status; filter: Filter }) {
   const total = overview && summary(counted(overview, filter), { ...filter, status }).count
   const cut = total !== undefined && incidents.length < total && incidents.length >= limit
   const apart = filter.source ? [] : modulesOf(overview)
+  const filtered = Object.keys(filter).length > 0
   return (
     <section aria-busy={isPlaceholderData} className={isPlaceholderData ? 'opacity-60' : undefined}>
       {incidents.length === 0 ? (
-        <Empty>
-          {EMPTY[status]}
-          {Object.keys(filter).length > 0 && ' with these filters'}.
-        </Empty>
+        <Empty>{t(`alerts-empty-${status}${filtered ? '-filtered' : ''}`)}</Empty>
       ) : (
-        <AlertTable incidents={incidents} label={STATUSES[status]} filter={filter} />
+        <AlertTable incidents={incidents} label={statusLabel(status, t)} filter={filter} />
       )}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
-        {cut && (
-          <span>
-            The latest {incidents.length} of {total}
-          </span>
-        )}
+        {cut && <span>{t('alerts-latest-of', { shown: incidents.length, total })}</span>}
         {cut && limit < MOST && (
           <Button variant="outline" size="sm" onClick={() => setLimit(Math.min(MOST, limit * 3))}>
-            Show more
+            {t('alerts-show-more')}
           </Button>
         )}
         {status === 'notice' &&
           apart.map(({ kind, title, to }) => (
             <span key={kind}>
-              What {title} sends is in{' '}
+              {t('alerts-own-page-prefix', { source: title })}{' '}
               <Link to={to} className="underline underline-offset-4">
-                its own page
+                {t('alerts-own-page-link')}
               </Link>
               .
             </span>

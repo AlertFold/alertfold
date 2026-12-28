@@ -1,4 +1,5 @@
 import { countryName } from '@/lib/crowdsec'
+import { useI18n } from '@/lib/i18n-react'
 
 /** By code. Their files are only read when they are shown. */
 const FLAGS = Object.fromEntries(
@@ -13,6 +14,7 @@ const FLAGS = Object.fromEntries(
 
 /** Its flag and its name, which is never missing: not everybody knows every flag. */
 export function Country({ code }: { code: string }) {
+  const { locale } = useI18n()
   const flag = FLAGS[code.toUpperCase()]
   return (
     <>
@@ -26,7 +28,7 @@ export function Country({ code }: { code: string }) {
           className="mr-1.5 inline-block h-3 w-4.5 rounded-xs align-[-0.08em] outline outline-foreground/20"
         />
       )}
-      {countryName(code)}
+      {countryName(code, locale)}
     </>
   )
 }

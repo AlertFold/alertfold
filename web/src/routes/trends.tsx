@@ -7,42 +7,45 @@ import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { historyQuery, overviewQuery } from '@/lib/api'
-import { keys, NATURES, SEVERITIES } from '@/lib/filter'
+import { keys, natureLabel, SEVERITIES, severityLabel } from '@/lib/filter'
+import { formatNumber } from '@/lib/i18n'
+import { useI18n } from '@/lib/i18n-react'
 import { modulesOf } from '@/lib/modules'
 import { byNature, loudest, perDay } from '@/lib/spans'
-import { many } from '@/lib/text'
 import { date, days as lastDays, duration } from '@/lib/time'
 import type { History } from '@/lib/types'
 
 export const TRENDS_RANGES = [
-  { days: 7, label: '7 days' },
-  { days: 30, label: '30 days' },
-  { days: 90, label: '90 days' },
+  { days: 7, key: 'range-7d' },
+  { days: 30, key: 'range-30d' },
+  { days: 90, key: 'range-90d' },
 ] as const
-const SERIES = keys(SEVERITIES).map((key) => ({ key, title: SEVERITIES[key], fill: FILL[key] }))
 const NONE = {}
 const route = getRouteApi('/trends')
 
 export function Trends() {
+  const { t } = useI18n()
   const { days = 30 } = route.useSearch()
   const navigate = route.useNavigate()
   const { data: history, isError } = useQuery(historyQuery(days, NONE))
   const range = (
     <Range
-      options={TRENDS_RANGES}
+      options={TRENDS_RANGES.map(({ days, key }) => ({ days, label: t(key) }))}
       value={days}
       onChange={(days) => navigate({ search: { days: days === 30 ? undefined : days } })}
     />
   )
   return (
-    <Area title="Trends" actions={range}>
+    <Area title={t('nav-trends')} actions={range}>
       {history ? <Found days={days} history={history} /> : !isError && <Skeleton className="h-96" />}
     </Area>
   )
 }
 
 function Found({ days, history }: { days: number; history: History }) {
+  const { locale, t } = useI18n()
   const { data: overview } = useQuery(overviewQuery)
+  const series = keys(SEVERITIES).map((key) => ({ key, title: severityLabel(key, t), fill: FILL[key] }))
   const kept = overview?.retention_days ?? Infinity
   const starts = lastDays(days, Date.parse(history.to))
   const began = history.spans.filter((span) => Date.parse(span.start) >= starts[0])
@@ -52,61 +55,63 @@ function Found({ days, history }: { days: number; history: History }) {
   const step = Math.ceil(starts.length / 8)
   const slots = starts.map((start, index) => ({
     start,
-    title: date(start),
-    label: (starts.length - 1 - index) % step === 0 ? date(start) : undefined,
+    title: date(start, locale),
+    label: (starts.length - 1 - index) % step === 0 ? date(start, locale) : undefined,
   }))
   return (
     <div className="grid gap-14">
       <div>
         <p className="headline">
-          {many(began.length, 'alert')} in {days} days
+          {t('trends-headline', {
+            count: began.length,
+            formatted: formatNumber(locale, began.length),
+            days,
+          })}
         </p>
         <p className="mt-1 text-muted-foreground empty:hidden">
-          {history.truncated && 'There are too many to count, and the oldest are missing. '}
-          {!history.truncated &&
-            kept < days &&
-            `Alerts that ended more than ${kept} days ago are deleted, so they are missing here. `}
+          {history.truncated && `${t('trends-truncated')} `}
+          {!history.truncated && kept < days && `${t('trends-retention', { days: kept })} `}
           {modulesOf(overview).map(({ kind, title, to }) => (
             <span key={kind}>
-              Without {title}, which has{' '}
+              {t('trends-without-module-before', { source: title })}{' '}
               <Link to={to} className="underline underline-offset-4">
-                its own page
+                {t('trends-without-module-link')}
               </Link>
               .
             </span>
           ))}
         </p>
       </div>
-      <Panel title="New alerts per day" more={<Legend />}>
+      <Panel title={t('trends-per-day')} more={<Legend />}>
         <TimeBars
           slots={slots}
           counts={found.map((day) => day.counts)}
-          series={SERIES}
-          nothing="No new alerts"
+          series={series}
+          nothing={t('trends-no-new')}
         />
       </Panel>
       {began.length > 0 && (
         <div className="grid items-start gap-x-16 gap-y-14 lg:grid-cols-2">
-          <Panel title="Time to resolve">
+          <Panel title={t('trends-time-to-resolve')}>
             <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="font-normal">Category</TableHead>
-                    <TableHead className="text-right font-normal">Alerts</TableHead>
-                    <TableHead className="text-right font-normal">Resolved</TableHead>
-                    <TableHead className="text-right font-normal">Median</TableHead>
-                    <TableHead className="text-right font-normal">Longest</TableHead>
+                    <TableHead className="font-normal">{t('trends-col-category')}</TableHead>
+                    <TableHead className="text-right font-normal">{t('trends-col-alerts')}</TableHead>
+                    <TableHead className="text-right font-normal">{t('trends-col-resolved')}</TableHead>
+                    <TableHead className="text-right font-normal">{t('trends-col-median')}</TableHead>
+                    <TableHead className="text-right font-normal">{t('trends-col-longest')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {natures.map((row) => (
                     <TableRow key={row.nature}>
-                      <TableCell>{NATURES[row.nature]}</TableCell>
+                      <TableCell>{natureLabel(row.nature, t)}</TableCell>
                       {[
                         row.alerts,
                         row.resolved,
-                        row.median === undefined ? '–' : duration(row.median),
-                        row.longest === undefined ? '–' : duration(row.longest),
+                        row.median === undefined ? '–' : duration(row.median, t),
+                        row.longest === undefined ? '–' : duration(row.longest, t),
                       ].map((value, index) => (
                         <TableCell key={index} className="text-right tabular-nums">
                           {value}
@@ -117,7 +122,7 @@ function Found({ days, history }: { days: number; history: History }) {
                 </TableBody>
             </Table>
           </Panel>
-          <Panel title="What alerts the most">
+          <Panel title={t('trends-loudest')}>
             <ol className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
               {loud.map((row) => (
                 <li key={row.source + row.name}>
@@ -130,11 +135,14 @@ function Found({ days, history }: { days: number; history: History }) {
                           search={{ source: row.source, status: 'resolved' }}
                           className="text-muted-foreground hover:underline"
                         >
-                          from {row.source}
+                          {t('trends-from-source', { source: row.source })}
                         </Link>
                       )}
                     </span>
-                    <span className="shrink-0 tabular-nums" title={`Reported ${row.reports} times`}>
+                    <span
+                      className="shrink-0 tabular-nums"
+                      title={t('trends-reported-times', { count: row.reports })}
+                    >
                       {row.alerts}
                     </span>
                   </div>
