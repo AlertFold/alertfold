@@ -142,7 +142,9 @@ struct Values {
     links: Option<Vec<Link>>,
     about: Option<Vec<Subject>>,
     count: Option<i64>,
+    episode: Option<i64>,
     // Text, to be able to say which one is wrong.
+    recurring_since: Option<String>,
     first_seen: Option<String>,
     last_seen: Option<String>,
     resolved_at: Option<String>,
@@ -188,6 +190,12 @@ impl Values {
         }
         if let Some(count) = self.count {
             incident.count = count;
+        }
+        if let Some(episode) = self.episode {
+            incident.episode = episode;
+        }
+        if let Some(text) = self.recurring_since {
+            incident.recurring_since = time("recurring_since", &text)?;
         }
         if let Some(text) = self.first_seen {
             incident.first_seen = time("first_seen", &text)?;
@@ -333,6 +341,9 @@ async fn prepare(
         });
     }
     incident.status = given.status;
+    if given.status != Status::Resolved {
+        incident.returned_as = None;
+    }
     incident.resolved_at = match given.status {
         Status::Resolved => incident.resolved_at,
         Status::Open | Status::Notice => None,
@@ -384,6 +395,9 @@ fn example(nature: Nature, severity: Severity) -> Incident {
             value: "app-1".to_owned(),
         }],
         count: 3,
+        episode: 1,
+        recurring_since: first_seen,
+        returned_as: None,
         first_seen,
         last_seen: now,
         resolved_at: None,

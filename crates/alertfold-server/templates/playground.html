@@ -90,9 +90,11 @@
               <option value="service">there is a service</option>
               <option value="links">there are links</option>
               <option value="duration">it was resolved</option>
+              <option value="continuation">it ended and came back</option>
               <option value="quiet">it was closed without news</option>
               <option value="acknowledged_by">somebody is on it</option>
               <option value="silenced">it is silenced</option>
+              <option value="recurrence">it keeps coming back</option>
               <option value="count > 1">it was reported more than once</option>
               <option value="severity == 'critical'">it is critical</option>
             </select>
@@ -141,6 +143,8 @@
             <div class="values">
               <div>{% call value("source", "source") %}{% endcall %}<input data-value="source" aria-label="source"></div>
               <div>{% call value("first_seen", "first_seen") %}{% endcall %}<input data-value="first_seen" spellcheck="false" aria-label="first_seen"></div>
+              <div>{% call value("episode", "episode") %}{% endcall %}<input data-value="episode" type="number" min="1" step="1" aria-label="episode"></div>
+              <div>{% call value("recurring_since", "recurring_since") %}{% endcall %}<input data-value="recurring_since" spellcheck="false" aria-label="recurring_since"></div>
               <div>{% call value("last_seen", "last_seen") %}{% endcall %}<input data-value="last_seen" spellcheck="false" aria-label="last_seen"></div>
               <div>{% call value("resolved_at", "resolved_at") %}{% endcall %}<input data-value="resolved_at" spellcheck="false" aria-label="resolved_at"></div>
               <div>{% call value("acknowledged_by", "acknowledged_by") %}{% endcall %}<input data-value="acknowledged_by" placeholder="Nobody" aria-label="acknowledged_by"></div>
@@ -151,7 +155,7 @@
           <details>
             <summary>Worked out from the rest</summary>
             <div class="values made">
-              {% for name in ["icon", "duration", "quiet", "severity", "nature", "status", "id"] %}
+              {% for name in ["icon", "duration", "quiet", "recurrence", "continuation", "returned_as", "severity", "nature", "status", "id"] %}
               <div>{% call value(name, name) %}{% endcall %}<output data-made="{{ name }}"></output></div>
               {% endfor %}
             </div>

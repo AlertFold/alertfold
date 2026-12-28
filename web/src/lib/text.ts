@@ -1,5 +1,5 @@
 import { duration, short } from './time'
-import type { Incident, Silence, Subject, SubjectKind } from './types'
+import type { Incident, Severity, Silence, Subject, SubjectKind } from './types'
 
 /** "app@sha256:0123abcd…": nobody reads the other 56 digits. */
 export const shortDigests = (text: string) =>
@@ -40,11 +40,17 @@ export function shared(subjects: Subject[]) {
 export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =>
   status === 'open' && !acknowledged_by && !silenced
 
+const WORST: Severity[] = ['critical', 'warning', 'info']
+
 /** How it is, and for how long. */
 export function state(incident: Incident, now = Date.now()) {
   const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
   if (incident.status === 'notice') return 'Notice'
   if (!incident.resolved_at) return `Open for ${duration(now - first)}`
+  if (incident.status === 'resolved' && incident.returned_as) {
+    const worse = WORST.indexOf(incident.returned_as) < WORST.indexOf(incident.severity)
+    return `${worse ? 'Escalated' : 'Continued'}: it came back as ${incident.returned_as}`
+  }
   const end = Date.parse(incident.resolved_at)
   if (end > last) return `Closed: no news of it for ${duration(end - last)}`
   return `Resolved after ${duration(end - first)}`

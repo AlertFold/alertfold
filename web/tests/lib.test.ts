@@ -274,6 +274,9 @@ describe('an alert', () => {
     links: [],
     about: [],
     count: 1,
+    episode: 1,
+    recurring_since: at(0),
+    returned_as: null,
     first_seen: at(0),
     last_seen: at(2),
     resolved_at: null,
@@ -293,6 +296,11 @@ describe('an alert', () => {
     expect(state(alert({ status: 'resolved', resolved_at: at(2) }))).toBe('Resolved after 2h 0m')
     expect(state(alert({ status: 'resolved', resolved_at: at(5) }))).toBe('Closed: no news of it for 3h 0m')
     expect(state(alert({ status: 'notice' }))).toBe('Notice')
+    const ended = { status: 'resolved', resolved_at: at(2) } as const
+    expect(state(alert({ ...ended, returned_as: 'warning' }))).toBe('Continued: it came back as warning')
+    expect(state(alert({ ...ended, severity: 'warning', returned_as: 'critical' }))).toBe(
+      'Escalated: it came back as critical',
+    )
   })
   test('has its summary in one line', () => {
     expect(oneLine('It is down.\n\nSince 14:02\nIn app-2')).toBe('It is down. Since 14:02, In app-2')

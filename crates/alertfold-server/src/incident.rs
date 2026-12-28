@@ -47,12 +47,20 @@ pub struct Incident {
     /// Times it was reported.
     #[cfg_attr(test, ts(type = "number"))]
     pub count: i64,
+    /// Which time in a row it is, if it keeps ending and coming back.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub episode: i64,
+    /// When the first of those times began.
+    #[cfg_attr(test, ts(type = "string"))]
+    pub recurring_since: Timestamp,
     #[cfg_attr(test, ts(type = "string"))]
     pub first_seen: Timestamp,
     #[cfg_attr(test, ts(type = "string"))]
     pub last_seen: Timestamp,
     #[cfg_attr(test, ts(type = "string | null"))]
     pub resolved_at: Option<Timestamp>,
+    /// How severe it was when it came back, if it did soon after it ended.
+    pub returned_as: Option<Severity>,
     /// Who said that they are on it.
     pub acknowledged_by: Option<String>,
     pub silenced: Option<Silence>,
@@ -115,10 +123,22 @@ impl Group {
         self.incidents.iter().filter(is).count()
     }
 
+    /// Those that came back, worse or not, which another message tells.
+    fn returned(&self, worse: bool) -> usize {
+        let returned =
+            |incident: &&Incident| incident.back().is_some() && incident.escalated() == worse;
+        self.incidents.iter().filter(returned).count()
+    }
+
+    /// Those that ended, and did not come back.
+    pub fn resolved(&self) -> usize {
+        self.count(Status::Resolved) - self.returned(true) - self.returned(false)
+    }
+
     /// "3 open, 2 resolved", "all 5 resolved" or "5 new".
     pub fn state(&self) -> String {
         let total = self.incidents.len();
-        let (open, resolved) = (self.count(Status::Open), self.count(Status::Resolved));
+        let (open, resolved) = (self.count(Status::Open), self.resolved());
         let mut parts = Vec::new();
         if resolved == total {
             return format!("all {total} resolved");
@@ -126,6 +146,8 @@ impl Group {
         for (count, what) in [
             (open, "open"),
             (self.count(Status::Notice), "new"),
+            (self.returned(true), "escalated"),
+            (self.returned(false), "continued"),
             (resolved, "resolved"),
         ] {
             if count > 0 {
@@ -263,6 +285,8 @@ impl Incident {
     /// How it is, at a glance.
     pub fn icon(&self) -> &'static str {
         match (self.status, self.severity) {
+            (Status::Resolved, _) if self.escalated() => "⏫",
+            (Status::Resolved, _) if self.back().is_some() => "🔁",
             (Status::Resolved, _) if self.quiet().is_some() => "⚪",
             (Status::Resolved, _) => "✅",
             (_, Severity::Critical) => "🔴",
@@ -285,18 +309,58 @@ impl Incident {
     /// said that it ended.
     pub fn quiet(&self) -> Option<String> {
         self.resolved_at
-            .filter(|end| *end > self.last_seen)
+            .filter(|end| *end > self.last_seen && self.back().is_none())
             .map(|end| duration(end.as_second() - self.last_seen.as_second()))
+    }
+
+    /// How severe it came back, if it did. One that did not end cannot be back.
+    fn back(&self) -> Option<Severity> {
+        self.returned_as.filter(|_| self.status == Status::Resolved)
+    }
+
+    /// Whether it came back worse than it was.
+    fn escalated(&self) -> bool {
+        self.back().is_some_and(|now| now > self.severity)
+    }
+
+    /// "Escalated: it came back as critical" or "Continued: it came back as warning",
+    /// if it did.
+    pub fn continuation(&self) -> Option<String> {
+        let how = if self.escalated() {
+            "Escalated"
+        } else {
+            "Continued"
+        };
+        self.back()
+            .map(|severity| format!("{how}: it came back as {severity}"))
+    }
+
+    /// "3rd time in 20m", if it came back.
+    pub fn recurrence(&self) -> Option<String> {
+        let time = self.first_seen.as_second() - self.recurring_since.as_second();
+        (self.episode > 1).then(|| format!("{} time in {}", ordinal(self.episode), duration(time)))
     }
 
     /// How long it lasted, once resolved.
     pub fn duration(&self) -> Option<String> {
-        if self.quiet().is_some() {
+        if self.quiet().is_some() || self.back().is_some() {
             return None;
         }
         self.resolved_at
             .map(|end| duration(end.as_second() - self.first_seen.as_second()))
     }
+}
+
+/// "1st", "2nd", "11th".
+fn ordinal(number: i64) -> String {
+    let end = match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    format!("{number}{end}")
 }
 
 /// "3d 4h", "2h 5m", "12m", "40s".
@@ -312,6 +376,15 @@ pub fn duration(seconds: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinals_are_as_they_are_read() {
+        let read = [1, 2, 3, 4, 11, 12, 13, 21, 102, 111].map(super::ordinal);
+        let right = [
+            "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th",
+        ];
+        assert_eq!(read, right);
+    }
+
     #[test]
     fn durations_are_short() {
         for (seconds, text) in [

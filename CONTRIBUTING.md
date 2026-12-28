@@ -63,6 +63,26 @@ description has four headings, and none can be empty:
 A check that is needed to merge looks at both, and `scripts/pull-request.py` says
 what it wants.
 
+## Releases
+
+A tag such as `v0.0.3` publishes that version, and `scripts/release-notes.py` writes its
+notes from the pull requests merged since the last one. The title says where each goes:
+`feat` is new, `perf` and `build` are improvements, `fix` is a fix, and a `!` before the
+colon is a breaking change. `ci`, `test`, `chore`, `style` and `refactor` are left out,
+and so is `fix(ci)`.
+
+To see them before the tag: `scripts/release-notes.py v0.0.3 --at origin/main`.
+
+With `--ai`, a model reads the descriptions and writes clearer sentences. Set
+`RELEASE_AI_URL`, `RELEASE_AI_MODEL` and `RELEASE_AI_KEY` in `.env`, and read what it
+says before publishing it:
+
+```sh
+set -a; . ./.env; set +a
+scripts/release-notes.py v0.0.3 --ai > target/notes.md
+gh release edit v0.0.3 --notes-file target/notes.md
+```
+
 ## The invented network
 
 Acme sells online. It has `example.com`, the network `10.20.0.0/24` and these

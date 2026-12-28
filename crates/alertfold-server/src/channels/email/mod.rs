@@ -267,7 +267,10 @@ fn subject(incident: &Incident) -> String {
 }
 
 fn state(incident: &Incident) -> String {
-    match (incident.status, incident.severity) {
+    let state = match (incident.status, incident.severity) {
+        (Status::Resolved, _) if let Some(continuation) = incident.continuation() => {
+            format!("{} {continuation}", incident.icon())
+        }
         (Status::Resolved, _) => match (incident.quiet(), incident.duration()) {
             (Some(quiet), _) => format!("⚪ Closed: no news of it for {quiet}"),
             (None, Some(duration)) => format!("✅ Resolved after {duration}"),
@@ -276,12 +279,18 @@ fn state(incident: &Incident) -> String {
         (_, Severity::Critical) => "🔴 Critical".to_owned(),
         (_, Severity::Warning) => "🟠 Warning".to_owned(),
         (_, Severity::Info) => "🔵 Info".to_owned(),
+    };
+    match incident.recurrence() {
+        Some(recurrence) => format!("{state} · 🔁 {recurrence}"),
+        None => state,
     }
 }
 
 fn color(incident: &Incident) -> &'static str {
     match (incident.status, incident.severity) {
-        (Status::Resolved, _) if incident.quiet().is_some() => "#57606a",
+        (Status::Resolved, _) if incident.quiet().or(incident.continuation()).is_some() => {
+            "#57606a"
+        }
         (Status::Resolved, _) => "#1a7f37",
         (_, Severity::Critical) => "#cf222e",
         (_, Severity::Warning) => "#bc4c00",
@@ -326,6 +335,9 @@ mod tests {
             }],
             about: Vec::new(),
             count: 1,
+            episode: 1,
+            recurring_since: at(0),
+            returned_as: None,
             first_seen: at(0),
             last_seen: at(0),
             resolved_at: None,

@@ -31,7 +31,19 @@ about: Array<Subject>,
 /**
  * Times it was reported.
  */
-count: number, first_seen: string, last_seen: string, resolved_at: string | null, 
+count: number, 
+/**
+ * Which time in a row it is, if it keeps ending and coming back.
+ */
+episode: number, 
+/**
+ * When the first of those times began.
+ */
+recurring_since: string, first_seen: string, last_seen: string, resolved_at: string | null, 
+/**
+ * How severe it was when it came back, if it did soon after it ended.
+ */
+returned_as: Severity | null, 
 /**
  * Who said that they are on it.
  */

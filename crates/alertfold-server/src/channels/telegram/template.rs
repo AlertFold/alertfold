@@ -18,11 +18,17 @@ use crate::{
 /// The one there is without any in the configuration, and what the playground
 /// starts with.
 pub const STANDARD: &str = r#"{{ icon }} <b>{{ title }}</b>
+{%- if continuation %}
+{{ continuation }}
+{%- endif %}
 {%- if duration %}
 Resolved after {{ duration }}
 {%- endif %}
 {%- if quiet %}
 Closed: no news of it for {{ quiet }}
+{%- endif %}
+{%- if recurrence %}
+🔁 {{ recurrence }}
 {%- endif %}
 {%- if summary %}
 {{ summary }}
@@ -37,6 +43,7 @@ pub const STANDARD_GROUP: &str = r#"{{ icon }} <b>{{ title }}: {{ state }}</b>
 {%- for alert in alerts %}
 {{ alert.icon }} {% if alert.url %}<a href="{{ alert.url }}">{{ alert.title }}</a>{% else %}{{ alert.title }}{% endif %}
 {%- if alert.service %} · {{ alert.service }}{% endif %}
+{%- if alert.recurrence %} 🔁 {{ alert.recurrence }}{% endif %}
 {%- if alert.acknowledged_by %} ✋ {{ alert.acknowledged_by }}{% endif %}
 {%- if alert.silenced %} 🔕{% endif %}
 {%- endfor %}
@@ -78,6 +85,10 @@ struct Variables<'a> {
     duration: Option<String>,
     /// How long without news of it, if that is why it was closed.
     quiet: Option<String>,
+    /// Which time in a row it is, if it keeps coming back.
+    recurrence: Option<String>,
+    /// How it came back, if it did after it ended.
+    continuation: Option<String>,
 }
 
 impl<'a> Variables<'a> {
@@ -86,6 +97,8 @@ impl<'a> Variables<'a> {
             icon: incident.icon(),
             duration: incident.duration(),
             quiet: incident.quiet(),
+            recurrence: incident.recurrence(),
+            continuation: incident.continuation(),
             incident,
         }
     }
@@ -128,11 +141,13 @@ pub fn values(incident: &Incident) -> serde_json::Value {
     serde_json::to_value(Variables::new(incident)).unwrap_or_default()
 }
 
-pub const VARIABLES: [&str; 20] = [
+pub const VARIABLES: [&str; 25] = [
     "about",
     "acknowledged_by",
+    "continuation",
     "count",
     "duration",
+    "episode",
     "first_seen",
     "icon",
     "id",
@@ -141,7 +156,10 @@ pub const VARIABLES: [&str; 20] = [
     "links",
     "nature",
     "quiet",
+    "recurrence",
+    "recurring_since",
     "resolved_at",
+    "returned_as",
     "service",
     "severity",
     "silenced",
@@ -253,7 +271,7 @@ impl GroupTemplate {
                 state: group.state(),
                 total: group.incidents.len(),
                 open: group.count(Status::Open),
-                resolved: group.count(Status::Resolved),
+                resolved: group.resolved(),
                 alerts: alerts.collect(),
                 more: group.incidents.len() - named,
             });
@@ -415,12 +433,38 @@ mod tests {
             }],
             about: Vec::new(),
             count: 2,
+            episode: 1,
+            recurring_since: Timestamp::UNIX_EPOCH,
+            returned_as: None,
             first_seen: Timestamp::UNIX_EPOCH,
             last_seen: Timestamp::UNIX_EPOCH,
             resolved_at: None,
             acknowledged_by: None,
             silenced: None,
         }
+    }
+
+    #[test]
+    fn says_that_it_keeps_coming_back() {
+        let again = Incident {
+            episode: 3,
+            first_seen: Timestamp::from_second(1_200).unwrap(),
+            ..incident()
+        };
+        assert!(standard(&again).contains("\n🔁 3rd time in 20m\n"));
+        assert!(!standard(&incident()).contains("🔁"));
+        let group = Group {
+            id: 1,
+            nature: again.nature,
+            incidents: vec![again, incident()],
+            news: Severity::Warning,
+            list: 5,
+            page: None,
+        };
+        assert_eq!(
+            standard_group(&group).matches("🔁 3rd time in 20m").count(),
+            1
+        );
     }
 
     fn render(source: &str) -> Result<String, String> {

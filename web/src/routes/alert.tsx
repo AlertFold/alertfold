@@ -116,6 +116,11 @@ function Page({ incident, changes, related, address }: IncidentPage & { address?
               ))}
             <Fact name="First seen">{exact(incident.first_seen)}</Fact>
             <Fact name="Last seen">{exact(incident.last_seen)}</Fact>
+            {incident.episode > 1 && (
+              <Fact name="Came back">
+                {incident.episode} times in a row since {exact(incident.recurring_since)}
+              </Fact>
+            )}
             <Fact name="Reports">{incident.count.toLocaleString()}</Fact>
             {Object.entries(incident.labels).map(([name, value]) => (
               <Fact key={name} name={name}>
