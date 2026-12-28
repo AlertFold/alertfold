@@ -36,6 +36,7 @@ impl From<serde_json::Error> for SourceError {
 
 /// Reads what a source sent. One bad event refuses them all, so the sender
 /// finds out. `github_event` is a header that only GitHub sends.
+#[hotpath::measure]
 pub fn parse(
     source: &Source,
     github_event: Option<&str>,

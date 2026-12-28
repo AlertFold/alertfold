@@ -293,6 +293,7 @@ impl GroupTemplate {
 }
 
 /// Never fails, whatever the group.
+#[hotpath::measure]
 pub fn standard_group(group: &Group) -> String {
     GroupTemplate::try_from(STANDARD_GROUP.to_owned())
         .and_then(|template| template.render(group))
@@ -308,6 +309,7 @@ fn group_icon(group: &Group) -> &'static str {
 }
 
 /// Never fails, whatever the incident.
+#[hotpath::measure]
 pub fn standard(incident: &Incident) -> String {
     Template::try_from(STANDARD.to_owned())
         .and_then(|template| template.render(incident))

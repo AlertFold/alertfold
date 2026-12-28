@@ -1,0 +1,138 @@
+name: Benchmark
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+# The instructions depend on the system, on Valgrind and on Rust, so all three have an
+# exact version, the same in both jobs. Change them in a pull request of their own.
+jobs:
+  # What the pull requests are compared with.
+  upload:
+    name: benchmark (push)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # the upload has no other secret
+    env:
+      HOTPATH_BENCHMARK: alert-pipeline
+      HOTPATH_USER_METADATA: runner=Linux-X64,toolchain=1.100.0,profile=release,valgrind=3.26.0
+      HOTPATH_OUTPUT_FORMAT: json
+      # Callgrind needs the symbols that the release profile takes away.
+      CARGO_PROFILE_RELEASE_STRIP: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # The same for both jobs, or a pull request would never find what main saves.
+          shared-key: benchmark
+          save-if: true
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind=1:3.26.0-0ubuntu1
+          valgrind --version
+      - name: Build benchmark
+        run: |
+          cargo build -q --release --locked -p alertfold --example hotpath_benchmark \
+            --features hotpath-alloc,hotpath-cloud,hotpath-callgrind
+      - name: Run benchmark natively
+        env:
+          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/native.json
+        run: target/release/examples/hotpath_benchmark
+      # Without times or instructions hotpath fails before it uploads anything. What is
+      # looked at after it is only to be sure.
+      - name: Run benchmark under Callgrind and upload the merged report
+        env:
+          HOTPATH_UPLOAD: fail-on-error
+          HOTPATH_UPLOAD_RESPONSE_PATH: ${{ github.workspace }}/upload.json
+          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/merged.json
+          HOTPATH_MERGE_REPORT: ${{ runner.temp }}/native.json
+          HOTPATH_CALLGRIND_OUT_FILE: ${{ runner.temp }}/callgrind.out.%p
+        run: |
+          valgrind -q --tool=callgrind --instr-atstart=no \
+            --callgrind-out-file="$HOTPATH_CALLGRIND_OUT_FILE" \
+            target/release/examples/hotpath_benchmark
+          test -s "$HOTPATH_UPLOAD_RESPONSE_PATH"
+          jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0)' \
+            "$HOTPATH_OUTPUT_PATH" > /dev/null
+
+  # It runs code of the pull request, so it cannot upload: `hotpath-relay.yml` does.
+  report:
+    name: benchmark (pull request)
+    # By itself for the branches of this repository. For a fork, each time that somebody
+    # adds the label `benchmark`: to measure a later push, take it away and add it again.
+    if: >-
+      github.event_name == 'pull_request' && (
+        (github.event.action == 'labeled' && github.event.label.name == 'benchmark') ||
+        (github.event.action != 'labeled' &&
+          github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    concurrency:
+      group: benchmark-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    env:
+      HOTPATH_BENCHMARK: alert-pipeline
+      HOTPATH_USER_METADATA: runner=Linux-X64,toolchain=1.100.0,profile=release,valgrind=3.26.0
+      HOTPATH_OUTPUT_FORMAT: json
+      # Callgrind needs the symbols that the release profile takes away.
+      CARGO_PROFILE_RELEASE_STRIP: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The pull request's head commit, not the default merge commit.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # The same for both jobs, or a pull request would never find what main saves.
+          shared-key: benchmark
+          save-if: false
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind=1:3.26.0-0ubuntu1
+          valgrind --version
+      - name: Build benchmark
+        run: |
+          cargo build -q --release --locked -p alertfold --example hotpath_benchmark \
+            --features hotpath-alloc,hotpath-cloud,hotpath-callgrind
+      - name: Run benchmark natively
+        env:
+          HOTPATH_OUTPUT_PATH: ${{ runner.temp }}/native.json
+        run: target/release/examples/hotpath_benchmark
+      - name: Run benchmark under Callgrind and write the merged report
+        env:
+          HOTPATH_OUTPUT_PATH: report.json
+          HOTPATH_MERGE_REPORT: ${{ runner.temp }}/native.json
+          HOTPATH_CALLGRIND_OUT_FILE: ${{ runner.temp }}/callgrind.out.%p
+        run: |
+          valgrind -q --tool=callgrind --instr-atstart=no \
+            --callgrind-out-file="$HOTPATH_CALLGRIND_OUT_FILE" \
+            target/release/examples/hotpath_benchmark
+          test -s report.json
+          jq -e '.meta.run == "merged" and (.functions_icount.data | length > 0) and (.functions_timing.data | length > 0)' \
+            report.json > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hotpath-report
+          path: report.json
+          retention-days: 1
+          if-no-files-found: error

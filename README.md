@@ -7,6 +7,7 @@
 [![crates.io](https://img.shields.io/crates/v/alertfold)](https://crates.io/crates/alertfold)
 [![alertfold-sdk](https://img.shields.io/crates/v/alertfold-sdk?label=alertfold-sdk)](https://crates.io/crates/alertfold-sdk)
 [![License](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Apache--2.0-17268c)](#license)
+[![hotpath-cloud](https://img.shields.io/endpoint?url=https://hotpath.rs/badge-cloud.json)](https://hotpath.rs/app/repos/AlertFold/alertfold)
 
 **Every alert, folded into the right place.**
 
