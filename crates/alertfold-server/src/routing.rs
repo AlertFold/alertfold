@@ -18,7 +18,7 @@ pub fn destinations(settings: &Settings, source: &Source, details: &Details) -> 
         .filter(|name| {
             settings.routes.is_empty()
                 || settings.routes.iter().any(|route| {
-                    route.destinations.contains(name) && matches(route, source, details)
+                    matches(route, source, details) && route.destinations.contains(name)
                 })
         })
         .cloned()
