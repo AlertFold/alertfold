@@ -75,8 +75,8 @@ const MIGRATIONS: &[&str] = &[
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
          kind TEXT NOT NULL,
          value TEXT NOT NULL,
-         -- Whether it is a server that is only known because of a website.
-         implied INTEGER NOT NULL DEFAULT 0,
+         -- What was said that is this server, as a list, if it was not only its name.
+         hosts TEXT,
          PRIMARY KEY (incident_id, kind, value)
      ) STRICT, WITHOUT ROWID;
      CREATE INDEX subjects_value ON subjects (kind, value);

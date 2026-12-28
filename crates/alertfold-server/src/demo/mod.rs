@@ -199,7 +199,7 @@ async fn before(
         What::Tells(event) => {
             let destinations = Vec::new();
             let told = Routed {
-                implied: known.implied(&event),
+                hosts: known.hosts_of(&event),
                 event: known.read(event),
                 destinations,
             };

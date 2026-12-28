@@ -102,7 +102,7 @@ related to what happens there. Leave out those that run on several servers.
 
 When Alertfold starts, it also applies new names to the alerts it already has, and moves
 the alerts of a website that is now on another server. Removing a name only affects the
-alerts that are reported from then on, unless another website of the same alert has a server.
+alerts that are reported from then on.
 
 ### Related alerts
 

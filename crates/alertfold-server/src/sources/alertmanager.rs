@@ -91,7 +91,7 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
         .into_iter()
         .find_map(label)
     {
-        details = if server.contains("://") {
+        details = if server.contains("://") || is_page(server) {
             about_url(details, server)
         } else {
             details.about(SubjectKind::Server, server)
@@ -107,6 +107,21 @@ fn event(alert: Alert, default: Option<Nature>) -> Event {
     } else {
         Event::Firing(details)
     }
+}
+
+/// Whether it is the address of a page without its scheme, which a probe may leave out:
+/// "shop.example.com/health". Others may have a slash too, such as an ARN.
+fn is_page(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(site, _)| {
+        let host = match site.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => host,
+            _ => site,
+        };
+        host.contains('.')
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
+    })
 }
 
 /// Prometheus without `--web.external-url` gives the name of its own machine or
@@ -167,6 +182,11 @@ mod tests {
                 "shop.example.com/login?next=https://a.example.com",
                 vec![Site],
             ),
+            ("shop.example.com/health", vec![Site]),
+            ("shop.example.com:8443/health", vec![Site]),
+            // These are not of a page.
+            ("arn:aws:ec2:eu-west-1:1234:instance/i-1", vec![Server]),
+            ("rack-1/db-1", vec![Server]),
             ("tcp://db-1.example.com:5432", vec![Server, Site]),
             ("ICMP://db-1.example.com", vec![Server, Site]),
         ] {

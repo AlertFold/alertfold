@@ -226,7 +226,7 @@ impl App {
         let events = events
             .into_iter()
             .map(|event| {
-                let implied = self.known.implied(&event);
+                let hosts = self.known.hosts_of(&event);
                 let event = self.known.read(event);
                 let destinations = match &event {
                     Event::Firing(details) | Event::Notice(details) => {
@@ -237,7 +237,7 @@ impl App {
                 };
                 Routed {
                     event,
-                    implied,
+                    hosts,
                     destinations,
                 }
             })

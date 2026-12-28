@@ -20,7 +20,7 @@ use super::{
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
-    subjects::Known,
+    subjects::{Hosts, Known},
 };
 
 /// How many relatives of each sort are read.
@@ -99,59 +99,54 @@ impl Store for Sqlite {
     }
 
     async fn rename(&self, known: Known) -> Result<()> {
-        let others = known.others();
-        if others.is_empty() {
+        let hosts = known.hosts();
+        if hosts.is_empty() {
             return Ok(());
         }
-        let others = to_json(&others)?;
+        let (hosts, others) = (to_json(&hosts)?, to_json(&known.others())?);
         self.run(move |t| {
-            // And apart, the servers that are only known because of a website.
-            let mut all = BTreeMap::<i64, (Vec<Subject>, Vec<String>)>::new();
+            let mut all = BTreeMap::<i64, (Vec<Subject>, Hosts)>::new();
             // Only what may change, with all the rest that it is about, which counts for
             // how many it may be.
             let mut rows = t.prepare(
-                "SELECT incident_id, kind, value, implied FROM subjects WHERE incident_id IN (
+                "SELECT incident_id, kind, value, hosts FROM subjects WHERE incident_id IN (
                      SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
-                         AND value IN (SELECT value FROM json_each(?1)))",
+                         AND value IN (SELECT value FROM json_each(?1))
+                     UNION
+                     SELECT incident_id FROM subjects s WHERE hosts IS NOT NULL
+                         AND EXISTS (SELECT 1 FROM json_each(s.hosts) h
+                                     WHERE h.value IN (SELECT value FROM json_each(?2))))",
             )?;
-            let mut rows = rows.query(params![others])?;
+            let mut rows = rows.query(params![others, hosts])?;
             while let Some(row) = rows.next()? {
                 let kind = required(row, "kind", parse)?;
-                let value = row.get("value")?;
-                let about = all.entry(row.get("incident_id")?).or_default();
-                if row.get("implied")? {
-                    about.1.push(value);
-                } else {
-                    about.0.push(Subject { kind, value });
+                let value: String = row.get("value")?;
+                let (about, servers) = all.entry(row.get("incident_id")?).or_default();
+                if kind != SubjectKind::Server {
+                    about.push(Subject { kind, value });
+                    continue;
                 }
+                let hosts = match row.get::<_, Option<String>>("hosts")? {
+                    Some(hosts) => serde_json::from_str(&hosts).map_err(corrupt)?,
+                    None => [value.clone()].into(),
+                };
+                servers.insert(value, hosts);
             }
             let mut messages = BTreeMap::<i64, String>::new();
-            let server = |value: &String| Subject {
-                kind: SubjectKind::Server,
-                value: value.clone(),
-            };
-            for (id, (said, mut before)) in all {
-                before.sort();
-                let mut old = said.clone();
-                old.extend(before.iter().map(server));
+            for (id, (about, before)) in all {
+                let mut old = about.clone();
+                old.extend(before.keys().map(|name| Subject {
+                    kind: SubjectKind::Server,
+                    value: name.clone(),
+                }));
                 old.sort();
-                let (mut new, mut implied) = known.settle_with(said.clone());
-                // A website that is on no server now does not change what it was on: only
-                // what comes from now on.
-                if implied.is_empty() && !before.is_empty() {
-                    let was = known.settle(before.iter().map(server).collect());
-                    implied = was.into_iter().map(|one| one.value).collect();
-                    implied.retain(|name| !new.contains(&server(name)));
-                    implied.truncate(Details::MAX_ABOUT.saturating_sub(new.len()));
-                    new.extend(implied.iter().map(server));
-                    new.sort();
-                }
+                let (new, hosts) = known.settle_again(about, &before);
                 // Nearly always, because it is done each time that it starts.
-                if new == old && implied == before {
+                if new == old && hosts == before {
                     continue;
                 }
                 t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
-                is_about(t, id, &new, &implied)?;
+                is_about(t, id, &new, &hosts)?;
                 if new == old {
                     continue;
                 }
@@ -190,7 +185,7 @@ impl Store for Sqlite {
             )?;
             for Routed {
                 event,
-                implied,
+                hosts,
                 destinations,
             } in &events
             {
@@ -200,10 +195,10 @@ impl Store for Sqlite {
                 };
                 match event {
                     Event::Firing(details) => {
-                        at.report(t, Status::Open, details, implied, destinations)?
+                        at.report(t, Status::Open, details, hosts, destinations)?
                     }
                     Event::Notice(details) => {
-                        at.report(t, Status::Notice, details, implied, destinations)?
+                        at.report(t, Status::Notice, details, hosts, destinations)?
                     }
                     Event::Resolved { key } => at.resolve(t, key)?,
                 }
@@ -926,7 +921,7 @@ impl Place<'_> {
         t: &Transaction<'_>,
         status: Status,
         details: &Details,
-        implied: &[String],
+        hosts: &Hosts,
         destinations: &[String],
     ) -> Result<()> {
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
@@ -996,7 +991,7 @@ impl Place<'_> {
             Some(_) => ChangeKind::Repeated,
         };
         self.record(t, id, kind, None)?;
-        self.is_now_about(t, id, &details.about, implied)?;
+        self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
             added += t.execute(
@@ -1017,7 +1012,7 @@ impl Place<'_> {
         t: &Transaction<'_>,
         id: i64,
         about: &[Subject],
-        implied: &[String],
+        hosts: &Hosts,
     ) -> Result<()> {
         let mut old = t
             .prepare_cached("SELECT kind, value FROM subjects WHERE incident_id = ?1")?
@@ -1032,16 +1027,22 @@ impl Place<'_> {
         new.dedup();
         if new == old {
             // It may be said now by who knows it.
-            t.execute(
-                "UPDATE subjects SET implied = NOT implied
-                 WHERE incident_id = ?1 AND kind = 'server'
-                   AND implied <> (value IN (SELECT value FROM json_each(?2)))",
-                params![id, to_json(&implied)?],
-            )?;
+            for subject in &new {
+                t.execute(
+                    "UPDATE subjects SET hosts = ?4
+                     WHERE incident_id = ?1 AND kind = ?2 AND value = ?3 AND hosts IS NOT ?4",
+                    params![
+                        id,
+                        subject.kind.as_str(),
+                        subject.value,
+                        hosts_of(subject, hosts)?
+                    ],
+                )?;
+            }
             return Ok(());
         }
         t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
-        is_about(t, id, &new, implied)?;
+        is_about(t, id, &new, hosts)?;
         // What a message told stays in it.
         t.execute(
             "UPDATE deliveries SET moved = 1
@@ -1123,15 +1124,24 @@ impl Place<'_> {
     }
 }
 
-fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject], implied: &[String]) -> Result<()> {
+fn is_about(t: &Transaction<'_>, id: i64, about: &[Subject], hosts: &Hosts) -> Result<()> {
     let mut insert = t.prepare_cached(
-        "INSERT OR IGNORE INTO subjects (incident_id, kind, value, implied) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR IGNORE INTO subjects (incident_id, kind, value, hosts) VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for Subject { kind, value } in about {
-        let implied = *kind == SubjectKind::Server && implied.contains(value);
-        insert.execute(params![id, kind.as_str(), value, implied])?;
+    for subject in about {
+        let hosts = hosts_of(subject, hosts)?;
+        insert.execute(params![id, subject.kind.as_str(), subject.value, hosts])?;
     }
     Ok(())
+}
+
+/// Nothing if only its name was said, as of nearly all.
+fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
+    let hosts = (subject.kind == SubjectKind::Server)
+        .then(|| hosts.get(&subject.value))
+        .flatten()
+        .filter(|hosts| !hosts.iter().eq([&subject.value]));
+    Ok(hosts.map(to_json).transpose()?)
 }
 
 /// The message about the last time has to say how this one came back, in each destination

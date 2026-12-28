@@ -81,6 +81,8 @@ macro_rules! store_suite {
             a_quietly_closed_alert_stays_related_to_overlapping_ones,
             a_website_named_like_a_server_gets_its_server_on_rename,
             a_website_that_moves_takes_its_alerts_to_the_other_server,
+            a_website_that_moves_leaves_no_alert_in_both_servers,
+            each_host_of_an_alert_changes_of_server_on_its_own,
             a_website_that_moves_goes_with_the_others_of_its_server,
             one_that_changes_of_server_while_it_waits_changes_of_message,
             what_a_sent_message_did_not_tell_changes_of_message,
@@ -126,7 +128,7 @@ pub fn details(key: &str, severity: Severity) -> Details {
 
 pub async fn send(store: &dyn Store, event: Event, second: i64) {
     let events = vec![Routed {
-        implied: Vec::new(),
+        hosts: Default::default(),
         event,
         destinations: vec!["ops".into()],
     }];
@@ -375,7 +377,7 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     }
     let event = Event::Firing(details("old", Severity::Warning));
     let routed = Routed {
-        implied: Vec::new(),
+        hosts: Default::default(),
         event,
         destinations: vec!["ops".into(), "keep".into()],
     };
@@ -917,7 +919,7 @@ pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) 
         ("a", "z", 30),
     ] {
         let events = vec![Routed {
-            implied: Vec::new(),
+            hosts: Default::default(),
             event: Event::Notice(details(key, Severity::Info)),
             destinations: vec![],
         }];
@@ -1862,7 +1864,7 @@ async fn tell_as(
     }
     let event = Event::Firing(details);
     let events = vec![Routed {
-        implied: known.implied(&event),
+        hosts: known.hosts_of(&event),
         event: known.read(event),
         destinations: vec!["ops".into()],
     }];
@@ -1908,6 +1910,69 @@ pub async fn a_website_that_moves_takes_its_alerts_to_the_other_server<S: Store>
     assert_eq!(servers().await, expected);
     store.rename(on("edge-3")).await.unwrap();
     assert_eq!(servers().await[0], "a edge-3");
+}
+
+pub async fn a_website_that_moves_leaves_no_alert_in_both_servers<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let known = |edge_1: &[&str], edge_2: &[&str]| {
+        known(&[
+            ("edge-1", "10.20.0.11", edge_1),
+            ("edge-2", "10.20.0.12", edge_2),
+        ])
+    };
+    let shop = "shop.example.com";
+    for about in [
+        // As a check without a page says it, which only knows the name of the website.
+        [(Machine, shop), (Site, shop)],
+        // Somebody already said on which one it is.
+        [(Machine, "edge-2"), (Site, shop)],
+        // As Prometheus says it, without its scheme.
+        [(Machine, "shop.example.com:443"), (Machine, shop)],
+    ] {
+        let store = new().await;
+        tell_as(&store, &known(&[shop], &[]), "a", &about, 0).await;
+        for _ in 0..2 {
+            store.rename(known(&[], &[shop])).await.unwrap();
+            let all = all(&store).await;
+            let servers = all[0].about.iter().filter(|one| one.kind == Machine);
+            let servers: Vec<_> = servers.map(|one| &*one.value).collect();
+            assert_eq!(servers, ["edge-2"], "{about:?}");
+        }
+    }
+}
+
+pub async fn each_host_of_an_alert_changes_of_server_on_its_own<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    use SubjectKind::{Server as Machine, Site};
+    let known = |edge_1: &[&str], edge_2: &[&str]| {
+        known(&[
+            ("edge-1", "10.20.0.11", edge_1),
+            ("edge-2", "10.20.0.12", edge_2),
+        ])
+    };
+    let (shop, blog) = ("shop.example.com", "blog.example.com");
+    let store = new().await;
+    let about = [(Site, shop), (Site, blog), (Machine, "10.20.0.31")];
+    tell_as(&store, &known(&[shop], &[]), "a", &about, 0).await;
+    let servers = async || {
+        let all = all(&store).await;
+        let servers = all[0].about.iter().filter(|one| one.kind == Machine);
+        let servers: Vec<_> = servers.map(|one| one.value.clone()).collect();
+        servers.join("+")
+    };
+    assert_eq!(servers().await, "10.20.0.31+edge-1");
+    // One website is on no server now, and it is known where the other one is.
+    store.rename(known(&[], &[blog])).await.unwrap();
+    assert_eq!(servers().await, "10.20.0.31+edge-1+edge-2");
+    // The address was given to the wrong server, and then to the right one.
+    for name in ["db-1", "db-2"] {
+        let known = self::known(&[(name, "10.20.0.31", &[])]);
+        store.rename(known).await.unwrap();
+        assert_eq!(servers().await, format!("{name}+edge-1+edge-2"));
+    }
 }
 
 pub async fn a_website_that_moves_goes_with_the_others_of_its_server<S: Store>(

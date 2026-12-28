@@ -15,7 +15,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::{
     grouping::Grouping,
     incident::{Change, Incident, Related, Span, Status},
-    subjects::Known,
+    subjects::{Hosts, Known},
 };
 pub use sqlite::Sqlite;
 
@@ -57,8 +57,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// An event and where its incident has to be told.
 pub struct Routed {
     pub event: Event,
-    /// The servers that it is about only because of its website.
-    pub implied: Vec<String>,
+    /// Why it is about each server.
+    pub hosts: Hosts,
     pub destinations: Vec<String>,
 }
 

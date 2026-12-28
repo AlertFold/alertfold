@@ -3,13 +3,17 @@
 //! one server only if the configuration says so.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::IpAddr,
 };
 
 use alertfold_sdk::{Details, Event, Subject, SubjectKind};
 
 use crate::settings::Server;
+
+/// What was said that is each of these servers: its name, another one, or a website. If a
+/// server is not here, only its name was.
+pub type Hosts = BTreeMap<String, BTreeSet<String>>;
 
 /// Which server each name, address and website is.
 #[derive(Debug, Clone, Default)]
@@ -77,87 +81,115 @@ impl Known {
         names.chain(sites).collect()
     }
 
-    /// The servers that nobody said, and are only known because of a website. They change
-    /// with it. It has to be asked before `read`.
-    pub fn implied(&self, event: &Event) -> Vec<String> {
+    /// All that is known of some server.
+    pub fn hosts(&self) -> Vec<&str> {
+        let hosts = self.names.keys().chain(self.sites.keys());
+        hosts.map(String::as_str).collect()
+    }
+
+    /// Why it is about each server, to look again if they change. It has to be asked
+    /// before `read`.
+    pub fn hosts_of(&self, event: &Event) -> Hosts {
         match event {
             Event::Firing(details) | Event::Notice(details) => {
-                self.settle_with(details.about.clone()).1
+                fit(self.look(details.about.clone())).1
             }
-            Event::Resolved { .. } => Vec::new(),
+            Event::Resolved { .. } => Hosts::new(),
         }
     }
 
     /// Each one once. What says nothing, such as "localhost", is left out.
     pub fn settle(&self, about: Vec<Subject>) -> Vec<Subject> {
-        self.settle_with(about).0
+        fit(self.look(about)).0
     }
 
-    /// The same, with the servers that are only known because of a website.
-    pub fn settle_with(&self, about: Vec<Subject>) -> (Vec<Subject>, Vec<String>) {
+    /// With the servers of now. A host that is of none stays in the one where it was.
+    pub fn settle_again(&self, about: Vec<Subject>, hosts: &Hosts) -> (Vec<Subject>, Hosts) {
+        let (settled, mut now) = self.look(about);
+        for (server, hosts) in hosts {
+            for host in hosts {
+                let name = match self.server_of(host) {
+                    Some(name) => name.clone(),
+                    None => self.server(server.clone()),
+                };
+                now.entry(name).or_default().insert(host.clone());
+            }
+        }
+        fit((settled, now))
+    }
+
+    /// The servers go apart.
+    fn look(&self, about: Vec<Subject>) -> (Vec<Subject>, Hosts) {
         let mut settled = Vec::new();
-        let mut implied = Vec::new();
+        let mut hosts = Hosts::new();
         for Subject { kind, value } in about {
-            let mut add = |kind, value: Option<String>| {
-                settled.extend(value.map(|value| Subject { kind, value }));
+            let mut is_on = |server, host| {
+                hosts.entry(server).or_default().insert(host);
             };
-            match kind {
-                SubjectKind::Server => add(kind, host(&value).map(|host| self.server(host))),
+            let value = match kind {
+                SubjectKind::Server => {
+                    if let Some(host) = host(&value) {
+                        is_on(self.server(host.clone()), host);
+                    }
+                    None
+                }
                 SubjectKind::Site => {
                     let Some(host) = site(&value) else {
                         continue;
                     };
                     // An address, or a name that is only known inside.
                     if is_address(&host) || !host.contains('.') {
-                        add(SubjectKind::Server, Some(self.server(host)));
+                        is_on(self.server(host.clone()), host);
                         continue;
                     }
-                    let server = self.sites.get(&host).or_else(|| self.names.get(&host));
-                    implied.extend(server.cloned());
-                    add(kind, Some(host));
+                    if let Some(server) = self.server_of(&host) {
+                        is_on(server.clone(), host.clone());
+                    }
+                    Some(host)
                 }
-                SubjectKind::Image => add(kind, image(&value)),
-                SubjectKind::Repository => add(kind, repository(&value)),
+                SubjectKind::Image => image(&value),
+                SubjectKind::Repository => repository(&value),
                 SubjectKind::Address => {
                     let address = value.trim().parse::<IpAddr>().ok();
-                    add(kind, address.map(|ip| ip.to_canonical().to_string()));
+                    address.map(|ip| ip.to_canonical().to_string())
                 }
-                SubjectKind::Advisory => add(kind, advisory(&value)),
-            }
+                SubjectKind::Advisory => advisory(&value),
+            };
+            settled.extend(value.map(|value| Subject { kind, value }));
         }
-        implied.sort();
-        implied.dedup();
-        let kind = SubjectKind::Server;
-        implied.retain(|name| {
-            !settled
-                .iter()
-                .any(|one| one.kind == kind && one.value == *name)
-        });
-        settled.extend(implied.iter().map(|name| Subject {
-            kind,
-            value: name.clone(),
-        }));
-        settled.sort();
-        settled.dedup();
-        // A website may have added its server.
-        if settled.len() > Details::MAX_ABOUT {
-            // Without its address, an attack would not be known as one.
-            settled.sort_by_key(|subject| subject.kind != SubjectKind::Address);
-            settled.truncate(Details::MAX_ABOUT);
-            settled.sort();
-            implied.retain(|name| {
-                settled
-                    .iter()
-                    .any(|one| one.kind == kind && one.value == *name)
-            });
-        }
-        (settled, implied)
+        (settled, hosts)
+    }
+
+    // A host cannot be the name of one and a website of another.
+    fn server_of(&self, host: &str) -> Option<&String> {
+        self.names.get(host).or_else(|| self.sites.get(host))
     }
 
     fn server(&self, host: String) -> String {
-        let known = self.names.get(&host).or_else(|| self.sites.get(&host));
-        known.cloned().unwrap_or(host)
+        self.server_of(&host).cloned().unwrap_or(host)
     }
+}
+
+/// All together, in order, and as many as there may be.
+fn fit((mut settled, mut hosts): (Vec<Subject>, Hosts)) -> (Vec<Subject>, Hosts) {
+    let kind = SubjectKind::Server;
+    settled.extend(hosts.keys().map(|name| Subject {
+        kind,
+        value: name.clone(),
+    }));
+    settled.sort();
+    settled.dedup();
+    // A website may have added its server.
+    if settled.len() > Details::MAX_ABOUT {
+        // Without its address, an attack would not be known as one.
+        settled.sort_by_key(|subject| subject.kind != SubjectKind::Address);
+        settled.truncate(Details::MAX_ABOUT);
+        settled.sort();
+        let kept = settled.iter().filter(|one| one.kind == kind);
+        let kept: HashSet<_> = kept.map(|one| &one.value).collect();
+        hosts.retain(|name, _| kept.contains(name));
+    }
+    (settled, hosts)
 }
 
 /// Whether it is the name of only one server, and not what each calls itself.
@@ -462,15 +494,15 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_a_place_is_not_known_because_of_its_website() {
+    fn a_server_without_a_place_has_no_hosts() {
         let known = Known::new(&[server("web-1", &[], &["shop.example.com"])]).unwrap();
-        for (others, expected) in [(99, vec!["web-1"]), (100, vec![])] {
+        for (others, expected) in [(99, true), (100, false)] {
             let others = (0..others).map(|n| (Machine, format!("app-{n:03}")));
             let about = others.chain([(Site, "shop.example.com".to_owned())]);
             let about = about.map(|(kind, value)| Subject { kind, value }).collect();
-            let (about, implied) = known.settle_with(about);
+            let (about, hosts) = fit(known.look(about));
             assert_eq!(about.len(), Details::MAX_ABOUT);
-            assert_eq!(implied, expected);
+            assert_eq!(hosts.contains_key("web-1"), expected);
         }
     }
 
