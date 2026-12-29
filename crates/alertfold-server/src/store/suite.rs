@@ -21,7 +21,7 @@ use super::{
     Target, Tells,
 };
 use crate::{
-    checks::{Check, Minutes, Reading},
+    checks::{Check, Condition, Minutes, Reading},
     grouping::GroupingConfig,
     incident::{ChangeKind, Incident, Related, Relatives, Status},
     settings::Server,
@@ -104,6 +104,7 @@ macro_rules! store_suite {
             this_hour_goes_on_without_new_checks,
             it_is_up_for_as_long_as_the_check_that_says_so,
             two_checks_do_not_say_that_it_is_checked_seldom,
+            what_it_met_never_says_the_opposite,
             one_that_is_checked_each_day_is_known,
             what_was_known_stays_when_a_late_check_comes_after_pruning,
             nobody_knows_how_it_was_while_nobody_checked_it,
@@ -3729,6 +3730,28 @@ pub async fn it_is_up_for_as_long_as_the_check_that_says_so<S: Store>(new: impl 
     assert_eq!((last.at, last.until), (minute_of(4), minute_of(5)));
     let is_fresh = |minute: i64| last.is_fresh(minute_of(minute), std::time::Duration::ZERO);
     assert!(is_fresh(5) && !is_fresh(6));
+}
+
+pub async fn what_it_met_never_says_the_opposite<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let keep = async |checks: &[(i64, &'static str, bool)], ok, now| {
+        let mut read = reading(checks.iter().copied());
+        read.conditions = vec![Condition {
+            text: "[STATUS] == 200".into(),
+            ok,
+        }];
+        let kept = store.keep_checks("eu", vec![read], minute_of(now));
+        kept.await.unwrap();
+        let seen = store.sites().await.unwrap().remove(0);
+        let met: Vec<_> = seen.conditions.iter().map(|one| one.ok).collect();
+        (seen.last.unwrap().ok, met)
+    };
+    // The one that reached it did so before the other one.
+    let new = keep(&[(0, "a", true), (1, "b", false)], false, 1).await;
+    assert_eq!(new, (true, vec![]));
+    assert_eq!(keep(&[(2, "a", true)], true, 2).await, (true, vec![true]));
+    // What was known stays while it is the same.
+    assert_eq!(keep(&[(3, "b", false)], false, 3).await, (true, vec![true]));
 }
 
 pub async fn two_checks_do_not_say_that_it_is_checked_seldom<S: Store>(new: impl AsyncFn() -> S) {

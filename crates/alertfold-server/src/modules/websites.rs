@@ -386,8 +386,9 @@ fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> 
         let its = all.iter().filter(|seen| seen.source == watcher.source);
         // The last time that all of it was read: it is kept some websites at a time, and a
         // copy that does not answer may have others. But not for ever: only what was still
-        // there a day before the last time.
+        // there a day before the last time, also if by then it says that there are none.
         let day = its.clone().map(|seen| seen.read_at).max();
+        let day = day.max(watcher.read_at);
         let day = day.and_then(|last| last.checked_sub(SignedDuration::from_hours(24)).ok());
         let last = watcher.whole_at.max(day);
         // The store only keeps milliseconds.
@@ -548,4 +549,42 @@ pub fn types(config: &ts_rs::Config) -> Vec<String> {
         Failed::decl(config),
         WebsitePage::decl(config),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_no_program_checks_any_more_is_gone_in_a_day() {
+        let at = |hour: i64| Timestamp::from_second(hour * 3600).unwrap();
+        let seen = |hour| Seen {
+            site: "a".into(),
+            source: "eu".into(),
+            name: "a".into(),
+            team: String::new(),
+            read_at: at(hour),
+            last: None,
+            conditions: Vec::new(),
+            certificate_until: None,
+        };
+        let is_there = |read_at, whole_at| {
+            let watcher = Watcher {
+                source: "eu".into(),
+                place: "eu".into(),
+                open: None,
+                read_at,
+                whole_at,
+                copies: 1,
+                problems: Vec::new(),
+            };
+            !current(&[watcher], vec![seen(10)]).is_empty()
+        };
+        // It answers, and says that there is nothing.
+        assert!(is_there(Some(at(34)), Some(at(10))));
+        assert!(!is_there(Some(at(35)), Some(at(10))));
+        // Nobody answers, or nobody has been asked yet.
+        assert!(is_there(Some(at(10)), Some(at(10))));
+        assert!(is_there(None, None));
+    }
 }

@@ -274,7 +274,11 @@ impl Reader {
                     .into_iter()
                     .flatten()
                     .flat_map(|more| more.read(&copy.name).checks);
-                reading.checks.extend(old);
+                // The last ones are in both.
+                let said: BTreeSet<_> = reading.checks.iter().map(|check| check.at).collect();
+                reading
+                    .checks
+                    .extend(old.filter(|check| !said.contains(&check.at)));
                 reading.certificate_until = certificate;
                 if reading.checks.iter().any(|check| check.at > ahead) {
                     // Those that seem to be from now are old.
@@ -298,7 +302,7 @@ impl Reader {
             if is_whole {
                 memory.waits.remove(&site);
             } else {
-                memory.waits.insert(site.clone(), waits + 1);
+                memory.waits.insert(site.clone(), MAX_WAITS.min(waits + 1));
                 if !is_known && waits < MAX_WAITS {
                     new.retain(|(of, _), _| *of != site);
                     if let Some(reading) = readings.last_mut() {
@@ -458,7 +462,17 @@ fn join(one: &mut Reading, other: Reading) {
         let last = |reading: &Reading| reading.checks.iter().map(|check| check.at).max();
         last(a) > last(b)
     };
-    if is_newer(&other, one) {
+    // One that reaches it is enough.
+    let is_well = |reading: &Reading| {
+        let all = &reading.conditions;
+        !all.is_empty() && all.iter().all(|condition| condition.ok)
+    };
+    let is_better = match (is_well(&other), is_well(one)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => is_newer(&other, one),
+    };
+    if is_better {
         one.conditions = other.conditions;
     }
     let until = [one.certificate_until, other.certificate_until];
@@ -752,6 +766,41 @@ mod tests {
         assert!(reader.state().problems.is_empty());
         assert!(checks().await >= 100);
         assert!(memory.unwrap().waits.is_empty());
+    }
+
+    #[test]
+    fn copies_together_say_what_the_one_that_reaches_it_does() {
+        let of = |minute: i64, conditions: &[bool]| Reading {
+            site: "a".into(),
+            name: "a".into(),
+            team: String::new(),
+            checks: vec![crate::checks::Check {
+                at: Timestamp::from_second(minute * 60).unwrap(),
+                copy: String::new(),
+                ok: true,
+                took: 1,
+                why: String::new(),
+            }],
+            conditions: conditions
+                .iter()
+                .map(|ok| crate::checks::Condition {
+                    text: "[STATUS] == 200".into(),
+                    ok: *ok,
+                })
+                .collect(),
+            certificate_until: None,
+        };
+        let said = |mut one: Reading, other: Reading| {
+            join(&mut one, other);
+            let all = one.conditions.iter().map(|condition| condition.ok);
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!(said(of(0, &[true]), of(1, &[false])), [true]);
+        assert_eq!(said(of(1, &[false]), of(0, &[true])), [true]);
+        assert_eq!(said(of(0, &[false]), of(1, &[true, true])), [true, true]);
+        // One that has checked nothing yet does not say that it is well.
+        assert_eq!(said(of(0, &[false]), of(1, &[])), [] as [bool; 0]);
+        assert_eq!(said(of(1, &[false]), of(0, &[])), [false]);
     }
 
     #[tokio::test]

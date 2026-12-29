@@ -439,6 +439,7 @@ function Line(props: {
   const state = view?.up === undefined || view.up === null ? 'unknown' : view.up ? 'up' : 'down'
   const follow = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
+    if (box.width === 0 || count === 0) return
     const at = Math.floor(((event.clientX - box.left) / box.width) * count)
     props.onCursor(Math.min(count - 1, Math.max(0, at)))
   }

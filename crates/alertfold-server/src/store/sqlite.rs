@@ -3029,9 +3029,11 @@ fn keep_seen(
     let same = last.filter(|last| last.ok == ok);
     // Those of a copy that does not say the same as the website.
     let agrees = reading.conditions.iter().all(|condition| condition.ok) == ok;
-    let conditions = match &before {
-        Some(before) if same.is_some() && !agrees => &before.conditions,
-        _ => &reading.conditions,
+    let conditions: &[_] = match &before {
+        _ if agrees => &reading.conditions,
+        Some(before) if same.is_some() => &before.conditions,
+        // Better none than those that say the opposite.
+        _ => &[],
     };
     // It may have been up between two times that it was read.
     let reached: Option<i64> = t
@@ -3071,7 +3073,7 @@ fn keep_seen(
         reached,
         took.filter(|_| ok),
         why,
-        to_json(conditions)?,
+        to_json(&conditions)?,
         reading.certificate_until.map(Timestamp::as_millisecond),
     ])?;
     Ok(())
