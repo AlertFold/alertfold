@@ -476,6 +476,10 @@ map-attack-tooltip = { $count ->
     [one] { $count } attack
    *[other] { $count } attacks
 }
+map-lights = { $hours ->
+    [one] The lights are the attacks of the last hour: the larger and brighter, the more. The one with a ring is the latest.
+   *[other] The lights are the attacks of the last { $hours } hours: the larger and brighter, the more. The one with a ring is the latest.
+}
 map-your-servers = Your servers
 map-server-silent = does not ask what to block
 map-pin-servers-count = { $count ->

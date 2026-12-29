@@ -6,8 +6,8 @@ import { healthQuery, overviewQuery } from '@/lib/api'
 import { totalOf } from '@/lib/attacks'
 import { listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { type Pin, pins } from '@/lib/map'
-import type { Place, Share } from '@/lib/types'
+import { glows, newest, type Pin, pins } from '@/lib/map'
+import type { Lights, Place, Share } from '@/lib/types'
 import world from '@/lib/world.json'
 import { Country } from './country'
 import { Mark } from './severity'
@@ -17,6 +17,8 @@ const DOTS = Object.entries(world.dots) as [string, [number, number]][]
 
 /** In pixels. Those that are nearer than this would be over each other. */
 const NEAR = 20
+/** The same for the lights, which are smaller and can touch. */
+const CLOSE = 7
 
 /** How wide it is on the screen. */
 function useWidth(ref: RefObject<HTMLElement | null>) {
@@ -38,7 +40,7 @@ const shade = (count: number, most: number) =>
   `color-mix(in oklab, var(--critical) ${Math.round(100 * Math.sqrt(count / most))}%, var(--few))`
 
 /** Where the attacks come from, and where the servers are. Lists beside it say the same. */
-export function WorldMap({ shares, selected }: { shares: Share[]; selected?: string }) {
+export function WorldMap({ shares, lights, selected }: { shares: Share[]; lights: Lights; selected?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [over, setOver] = useState<{ code: string; x: number; y: number }>()
@@ -53,6 +55,10 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
   // What has the same size on every screen is drawn as large as this makes it.
   const pixel = world.width / width
   const found = pins(places, NEAR * pixel)
+  const lit = glows(lights.places, CLOSE * pixel)
+  const latest = newest(lit)
+  // A little smaller on a phone, or they would hide the countries.
+  const bulb = pixel * Math.min(1, Math.max(0.65, width / 800))
   const pointed = found.find(({ places }) => places.some(({ name }) => name === near))
   const wrong = (place: Place) => place.servers.some((name) => silent.has(name))
   const counts = new Map(shares.map((share) => [share.name, totalOf(share.counts)]))
@@ -100,6 +106,39 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
           {DOTS.filter(([code]) => counts.has(code)).map(([code, [cx, cy]]) => (
             <circle key={code} cx={cx} cy={cy} r={Math.max(6, 4 * pixel)} strokeWidth={1.5} {...mark(code)} />
           ))}
+          <defs>
+            <radialGradient id="glow">
+              <stop offset="0.2" stopColor="var(--glow)" />
+              <stop offset="1" stopColor="var(--glow)" stopOpacity="0" />
+            </radialGradient>
+          </defs>
+          {/* What is below them can still be pointed at. No glow is over the point of another. */}
+          <g className="pointer-events-none" stroke="none">
+            {lit.map(({ x, y, strength }) => (
+              <circle
+                key={`${x} ${y}`}
+                cx={x}
+                cy={y}
+                r={(6 + 12 * strength) * bulb}
+                fill="url(#glow)"
+                opacity={0.6 + 0.4 * strength}
+              />
+            ))}
+            {lit.map(({ x, y, strength }) => (
+              <circle key={`${x} ${y}`} cx={x} cy={y} r={(1.5 + 1.75 * strength) * bulb} fill="var(--lamp)" />
+            ))}
+            {latest && (
+              <g transform={`translate(${latest.x} ${latest.y}) scale(${pixel})`}>
+                <circle
+                  r={7}
+                  fill="none"
+                  stroke="var(--lamp)"
+                  strokeWidth={1.5}
+                  className="animate-ping motion-reduce:animate-none"
+                />
+              </g>
+            )}
+          </g>
           {found.map((pin) => {
             const { x, y, places } = pin
             const failing = places.some(wrong)
@@ -143,6 +182,9 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
         )}
         {pointed && <PinName pin={pointed} />}
       </div>
+      {lit.length > 0 && (
+        <p className="narrow pt-3 text-muted-foreground">{t('map-lights', { hours: lights.hours })}</p>
+      )}
       {places.length > 0 && (
         <div className="narrow pt-3">
           <p id="places" className="mb-1.5 text-muted-foreground">

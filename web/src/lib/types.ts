@@ -226,6 +226,22 @@ export type Hour = { at: string, counts: Counts, };
 
 export type Share = { name: string, counts: Counts, };
 
+export type Light = { 
+/**
+ * The latitude and the longitude. Without them, only the country is known.
+ */
+at: [number, number] | null, country: string | null, attacks: number, last: string, };
+
+export type Lights = { 
+/**
+ * Of how many hours they are. The more attacks, the fewer.
+ */
+hours: number, 
+/**
+ * Those with the most attacks first.
+ */
+places: Array<Light>, };
+
 export type Attacker = { address: string, country: string | null, network: string | null, counts: Counts, 
 /**
  * Who saw it.
@@ -278,7 +294,7 @@ blocked_now: number, findings: Array<Finding>,
 /**
  * Only those with something, in order.
  */
-hours: Array<Hour>, tools: Array<Share>, rules: Array<Share>, targets: Array<Share>, countries: Array<Share>, networks: Array<Share>, 
+hours: Array<Hour>, tools: Array<Share>, rules: Array<Share>, targets: Array<Share>, countries: Array<Share>, networks: Array<Share>, lights: Lights, 
 /**
  * Not all of them, if there are many.
  */

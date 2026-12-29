@@ -31,6 +31,9 @@
   /* Where few attacks come from. Mixed with the land instead, the red would turn grey.
      It is darker than the land, or lighter if the page is dark, for who does not see the red. */
   --few: light-dark(#e8917c, #7f3d5c);
+  /* What shines around the newest attacks, and the point in it. They are seen on the land and on the reds. */
+  --glow: light-dark(#fff8d6, #ffb08f);
+  --lamp: light-dark(#8a0f06, #fff6e8);
   /* Marks. They tell each other apart without red and green too. */
   --critical: light-dark(#cf3522, #de4331);
   --warning: light-dark(#d98e08, #cc921f);

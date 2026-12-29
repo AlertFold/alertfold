@@ -91,7 +91,16 @@ const area = (points: number[][]) =>
   ) / 2
 
 const shapes: Record<string, string> = {}
-const dots: Record<string, [number, number]> = {}
+const dots: Record<string, Point> = {}
+/** The middle of the largest piece of each one, which is not in the sea. */
+const middles: Record<string, Point> = {}
+const middle = ({ geometry }: (typeof found)[number]) => {
+  const pieces = geometry.type === 'MultiPolygon' ? geometry.coordinates : geometry.type === 'Polygon' ? [geometry.coordinates] : []
+  const [largest] = pieces
+    .map((coordinates) => ({ type: 'Polygon' as const, coordinates }))
+    .sort((a, b) => path.area(b) - path.area(a))
+  return path.centroid(largest).map(Math.round) as Point
+}
 let rest = ''
 for (const country of found) {
   const code = country.id === undefined ? undefined : countries.numericToAlpha2(country.id)
@@ -100,7 +109,11 @@ for (const country of found) {
   else if (path.area(country) < SMALL) {
     const [x, y] = path.centroid(country)
     dots[code] = [Math.round(x), Math.round(y)]
-  } else shapes[code] = (shapes[code] ?? '') + d
+  } else {
+    // An island with the same code comes after its country, or before it.
+    if (!shapes[code] || d.length > shapes[code].length) middles[code] = middle(country)
+    shapes[code] = (shapes[code] ?? '') + d
+  }
 }
 // Some islands have the code of a country that is somewhere else.
 for (const code of Object.keys(shapes)) delete dots[code]
@@ -110,6 +123,6 @@ const [x, y] = projection.translate()
 const placed = { scale: projection.scale(), x, y }
 await Bun.write(
   file,
-  `${JSON.stringify({ width: WIDTH, height: HEIGHT, projection: placed, shapes, dots, rest })}\n`,
+  `${JSON.stringify({ width: WIDTH, height: HEIGHT, projection: placed, shapes, middles, dots, rest })}\n`,
 )
 console.log(Object.keys(shapes).length, 'shapes,', Object.keys(dots).length, 'dots,', Bun.file(file).size, 'bytes')

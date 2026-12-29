@@ -2,7 +2,7 @@ import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { countryName, readAttackFilter } from '../src/lib/attacks'
-import { pins, project } from '../src/lib/map'
+import { glows, newest, pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
 import { counted, hasSoftware, kindsOf, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
@@ -213,6 +213,30 @@ test('places that are too close share a pin', () => {
     ['Lisbon', 'Porto'],
     ['Tokyo'],
   ])
+})
+
+describe('the lights of the map', () => {
+  const light = (at: [number, number] | null, attacks: number, hour: number, country: string | null = 'FR') =>
+    ({ at, country, attacks, last: new Date(T0 + hour * HOUR).toISOString() })
+  const paris: [number, number] = [48.9, 2.4]
+
+  test('those that are too close are one, as bright as all of them', () => {
+    const lit = glows([light(paris, 3, 1), light([48.8, 2.3], 1, 5), light([1.4, 103.8], 1, 2, 'SG')], 7)
+    expect(lit.map(({ attacks, strength }) => [attacks, strength])).toEqual([[4, 1], [1, 0.5]])
+    expect(lit[0]).toMatchObject(project(...paris))
+    expect(newest(lit)).toBe(lit[0])
+  })
+
+  test('without a place they are in their country, if it is known', () => {
+    const lit = glows([light(null, 1, 1), light(null, 1, 2, 'SG'), light(null, 1, 3, null), light(null, 1, 3, 'XX')], 7)
+    expect(lit.map(({ x, y }) => [x, y])).toEqual([world.middles.FR, world.dots.SG])
+    expect(Math.hypot(lit[0].x - project(46.6, 2.4).x, lit[0].y - project(46.6, 2.4).y)).toBeLessThan(5)
+  })
+
+  test('there may be none', () => {
+    expect(glows([], 7)).toEqual([])
+    expect(newest([])).toBeUndefined()
+  })
 })
 
 describe('the trends', () => {

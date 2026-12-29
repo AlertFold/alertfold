@@ -34,6 +34,46 @@ struct Origin {
     /// The country, in two letters.
     cn: Option<String>,
     as_name: Option<String>,
+    /// Only if it knows them.
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+}
+
+/// Where an address is, in tenths of a degree: nobody knows it better than that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Spot {
+    latitude: i16,
+    longitude: i16,
+}
+
+impl Spot {
+    fn new(latitude: f64, longitude: f64) -> Option<Self> {
+        // In the sea, south of Ghana, is what has no place.
+        let known = (latitude, longitude) != (0.0, 0.0);
+        let real = (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude);
+        let tenths = |degrees: f64| (degrees * 10.0).round() as i16;
+        (known && real).then(|| Self {
+            latitude: tenths(latitude),
+            longitude: tenths(longitude),
+        })
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let (latitude, longitude) = text.split_once(", ")?;
+        Self::new(latitude.parse().ok()?, longitude.parse().ok()?)
+    }
+
+    /// The latitude and the longitude.
+    pub fn degrees(self) -> [f64; 2] {
+        [self.latitude, self.longitude].map(|tenths| f64::from(tenths) / 10.0)
+    }
+}
+
+impl std::fmt::Display for Spot {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let [latitude, longitude] = self.degrees();
+        write!(f, "{latitude}, {longitude}")
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,6 +148,11 @@ impl Alert {
             if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
                 known.push((name, value.clone()));
             }
+        }
+        if let (Some(latitude), Some(longitude)) = (source.latitude, source.longitude)
+            && let Some(spot) = Spot::new(latitude, longitude)
+        {
+            known.push(("coordinates", spot.to_string()));
         }
         let from: Vec<_> = [source.cn, source.as_name]
             .into_iter()
@@ -257,6 +302,7 @@ pub struct Attack {
     pub rule: String,
     pub country: Option<String>,
     pub network: Option<String>,
+    pub spot: Option<Spot>,
     /// The website, or the service and its server.
     pub target: Option<String>,
     pub outcome: Outcome,
@@ -315,6 +361,7 @@ impl Attack {
             rule: rule(&label("scenario").unwrap_or_default()).to_owned(),
             country: label("country").or(country),
             network: label("network").or(network),
+            spot: label("coordinates").and_then(|text| Spot::read(&text)),
             target,
             outcome,
             events: label("events")
@@ -427,6 +474,27 @@ mod tests {
             details.links[0].url,
             "https://app.crowdsec.net/cti/198.51.100.23"
         );
+    }
+
+    #[test]
+    fn keeps_where_it_is_from() {
+        let coordinates = |latitude: Value, longitude: Value| {
+            let source = json!({"scope": "Ip", "value": "198.51.100.23",
+                                "latitude": latitude, "longitude": longitude});
+            let details = with(json!({"source": source}));
+            details.labels.get("coordinates").cloned()
+        };
+        let kept = coordinates(json!(48.8582), json!(-2.3387)).unwrap();
+        assert_eq!(kept, "48.9, -2.3");
+        assert_eq!(Spot::read(&kept).unwrap().degrees(), [48.9, -2.3]);
+        for (latitude, longitude) in [
+            (json!(0), json!(0)),
+            (json!(91), json!(0)),
+            (json!(null), json!(2)),
+        ] {
+            assert_eq!(coordinates(latitude, longitude), None);
+        }
+        assert_eq!(Spot::read("somewhere"), None);
     }
 
     #[test]
