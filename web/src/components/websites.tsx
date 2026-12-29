@@ -28,12 +28,15 @@ export function when(parts: string[], index: number, locale: Locale, t: Translat
   return t('time-range-to', { start: short(start, locale), end: until(end, locale) })
 }
 
-/** What there is to say of a part of the time. */
-export function said(part: WebsitePart, locale: Locale, t: Translate) {
+/** What there is to say of a part of the time, of one website or of several together. */
+export function said(part: WebsitePart, locale: Locale, t: Translate, down?: number) {
   const { look: how } = look(part)
   if (how === 'unknown') return [t('websites-no-checks')]
   const lines = []
-  if (part.known > part.up) {
+  if (down !== undefined) {
+    // Their times are not one after the other, so the sum of them says nothing.
+    if (down > 0) lines.push(t('websites-part-down-some', { count: down }))
+  } else if (part.known > part.up) {
     lines.push(t('websites-part-down', { duration: duration((part.known - part.up) * 60_000, t) }))
   }
   if (part.checks > part.ok) {
@@ -65,14 +68,25 @@ export function Outdated({ at }: { at: number }) {
  * There are too many to stop at each one with a keyboard: the label says the last that failed,
  * and the page of the website has them all in a table.
  */
-export function Uptime({ parts, starts, className }: { parts: WebsitePart[]; starts: string[]; className?: string }) {
+export function Uptime({
+  parts,
+  starts,
+  down,
+  className,
+}: {
+  parts: WebsitePart[]
+  starts: string[]
+  /** If they are of several websites, how many of them were down in each part. */
+  down?: number[]
+  className?: string
+}) {
   const { locale, t } = useI18n()
   const isFailed = (part: WebsitePart) => ['down', 'partial'].includes(look(part).look)
   const failed = parts.filter(isFailed).length
   const last = parts.findLastIndex(isFailed)
   const label = [t('websites-bars', { failed, count: parts.length })]
   if (last >= 0) {
-    const what = listFormat(locale, said(parts[last], locale, t))
+    const what = listFormat(locale, said(parts[last], locale, t, down?.[last]))
     label.push(t('websites-bars-last', { when: when(starts, last, locale, t), what }))
   }
   return (
@@ -105,7 +119,7 @@ export function Uptime({ parts, starts, className }: { parts: WebsitePart[]; sta
             </TooltipTrigger>
             <TooltipContent className="text-sm">
               <p className="opacity-75">{when(starts, index, locale, t)}</p>
-              {said(part, locale, t).map((line) => (
+              {said(part, locale, t, down?.[index]).map((line) => (
                 <p key={line}>{line}</p>
               ))}
             </TooltipContent>
@@ -195,6 +209,7 @@ export function WebsitesBand({ days }: { days: number }) {
       NONE,
     )
   const parts = data.websites[0].parts.map((_, index) => sum(data.websites.map((website) => website.parts[index])))
+  const down = parts.map((_, index) => data.websites.filter(({ parts }) => parts[index].known > parts[index].up).length)
   const total = sum(data.websites.map((website) => website.total))
   return (
     <Panel
@@ -241,7 +256,7 @@ export function WebsitesBand({ days }: { days: number }) {
             </Link>
           )}
         </div>
-        <Uptime parts={parts} starts={data.parts} className="h-12" />
+        <Uptime parts={parts} starts={data.parts} down={down} className="h-12" />
       </div>
     </Panel>
   )

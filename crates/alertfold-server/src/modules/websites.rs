@@ -221,6 +221,13 @@ async fn read_all(app: &App, days: u32, now: Timestamp) -> Result<WebsitesPage, 
     let span = Span::new(BARS, days, now);
     // First, so that what they have read is in the rest.
     let watchers = watchers(app);
+    if watchers.is_empty() {
+        return Ok(WebsitesPage {
+            parts: span.starts(),
+            watchers,
+            websites: Vec::new(),
+        });
+    }
     let parts = app
         .store
         .site_parts(None, span.from, span.hours, span.count);
@@ -256,6 +263,9 @@ async fn read_one(
     now: Timestamp,
 ) -> Result<Option<WebsitePage>, StoreError> {
     let watchers = watchers(app);
+    if watchers.is_empty() {
+        return Ok(None);
+    }
     let mut all = current(&watchers, app.store.sites().await?);
     let Some(seen) = all.remove(&site) else {
         return Ok(None);

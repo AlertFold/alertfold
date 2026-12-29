@@ -99,6 +99,8 @@ macro_rules! store_suite {
             one_that_comes_back_while_it_is_down_does_not_say_since_when,
             one_check_after_a_long_stop_is_not_true_for_days,
             each_copy_is_true_for_as_long_as_it_usually_is,
+            it_is_down_since_a_copy_that_seldom_checks_is_too_old,
+            what_was_known_stays_when_a_late_check_comes_after_pruning,
             nobody_knows_how_it_was_while_nobody_checked_it,
             old_checks_that_are_far_apart_count_until_nothing_is_known,
             a_website_is_up_if_some_copy_or_place_reaches_it,
@@ -3650,6 +3652,43 @@ pub async fn each_copy_is_true_for_as_long_as_it_usually_is<S: Store>(new: impl 
     let kept = store.keep_checks("eu", vec![reading([])], minute_of(66));
     kept.await.unwrap();
     assert!(!store.sites().await.unwrap()[0].last.as_ref().unwrap().ok);
+}
+
+pub async fn it_is_down_since_a_copy_that_seldom_checks_is_too_old<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let seldom = [0, 6 * 60, 12 * 60].map(|minute| (minute, "a", true));
+    let end = 15 * 60;
+    let often = (12 * 60 - 30..end).map(|minute| (minute, "b", minute < 12 * 60 + 10));
+    let read = reading(seldom.into_iter().chain(often));
+    let kept = store.keep_checks("eu", vec![read], minute_of(end));
+    kept.await.unwrap();
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    assert_eq!((last.ok, last.since), (false, minute_of(14 * 60)));
+}
+
+pub async fn what_was_known_stays_when_a_late_check_comes_after_pruning<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let day = 24 * 60;
+    // One that is checked every 20 minutes, 50 minutes and six hours.
+    for every in [20, 50, 6 * 60] {
+        let store = new().await;
+        let now = minute_of(4 * day);
+        let checks = (0..=4 * day / every).map(|n| (n * every, "a", true));
+        let kept = store.keep_checks("eu", vec![reading(checks)], now);
+        kept.await.unwrap();
+        store.prune_checks(minute_of(-day), now).await.unwrap();
+        // The first hours that are still taken.
+        for hour in [48, 49, 53] {
+            let whole = Minutes { known: 60, up: 60 };
+            assert_eq!(hour_of(&store, hour).await.0, whole);
+            let late = reading([(hour * 60 + 59, "b", true)]);
+            store.keep_checks("eu", vec![late], now).await.unwrap();
+            assert_eq!(hour_of(&store, hour).await.0, whole, "{every} {hour}");
+        }
+    }
 }
 
 pub async fn nobody_knows_how_it_was_while_nobody_checked_it<S: Store>(new: impl AsyncFn() -> S) {

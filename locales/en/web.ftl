@@ -610,6 +610,10 @@ websites-untold-short = no alert
 websites-untold = No alert came for this. Check that its source sends them here.
 websites-no-checks = No checks
 websites-part-down = Down for { $duration }
+websites-part-down-some = { $count ->
+    [one] { $count } website was down
+   *[other] { $count } websites were down
+}
 websites-part-failed = { $failed } of { $count } checks failed
 websites-part-well = All checks went well
 websites-part-took = { $time } on average

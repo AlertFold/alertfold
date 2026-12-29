@@ -1127,10 +1127,22 @@ impl Store for Sqlite {
 
     async fn prune_checks(&self, before: Timestamp, now: Timestamp) -> Result<()> {
         self.run(move |t| {
-            // An hour more than what is taken, so that no hour is counted again with only
-            // a part of its checks.
-            let kept = whole_from(now) - HOUR;
-            t.execute("DELETE FROM checks WHERE at < ?1", params![kept * 1_000])?;
+            // More than what is taken, so that no hour is counted again with only a part of
+            // the checks that say how it was: those just before it, and of a copy that has
+            // few of them, for as long as they are looked for.
+            let from = whole_from(now);
+            t.execute(
+                "DELETE FROM checks WHERE at < ?1",
+                params![(from - KEPT.as_millis() as i64) * 1_000],
+            )?;
+            t.execute(
+                "DELETE FROM checks AS old WHERE at < ?1 AND EXISTS (
+                     SELECT 1 FROM checks
+                     WHERE site = old.site AND source = old.source AND copy = old.copy
+                         AND at > old.at AND at < old.at + ?2
+                     LIMIT 1 OFFSET 1)",
+                params![(from - checks::BEFORE) * 1_000, checks::BEFORE * 1_000],
+            )?;
             let before = before.as_millisecond();
             t.execute("DELETE FROM check_hours WHERE hour < ?1", params![before])?;
             t.execute("DELETE FROM site_hours WHERE hour < ?1", params![before])?;
@@ -2904,22 +2916,13 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     let mut gaps = BTreeMap::new();
     let mut newest: Vec<(String, (Moment, i64, String))> = Vec::new();
     for (copy, mut line) in recent {
-        let mut moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
-        if let [only] = moments[..] {
+        let moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
+        let gap = match moments[..] {
             // It may be checked every few hours.
-            // Some of them, as it may also have just come back.
-            let mut before = t.prepare_cached(
-                "SELECT at FROM checks
-                 WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4
-                 ORDER BY at DESC LIMIT 4",
-            )?;
-            let mut rows = before.query(params![site, source, copy, only.at * 1_000])?;
-            while let Some(row) = rows.next()? {
-                let at = row.get::<_, i64>(0)?.div_euclid(1_000);
-                moments.insert(0, Moment { at, ..only });
-            }
-        }
-        gaps.insert(copy.clone(), checks::gap(&moments));
+            [_] => last_gap(t, source, site, &copy)?,
+            _ => checks::gap(&moments),
+        };
+        gaps.insert(copy.clone(), gap);
         newest.extend(line.pop().map(|last| (copy, last)));
     }
     let last_at = newest.iter().map(|(_, (moment, ..))| moment.at).max();
@@ -2996,6 +2999,24 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     Ok(())
 }
 
+/// The usual time between the last checks of a copy. Some of them, as it may also have just
+/// come back.
+fn last_gap(t: &Transaction<'_>, source: &str, site: &str, copy: &str) -> Result<i64> {
+    let mut statement = t.prepare_cached(
+        "SELECT at / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND copy = ?3
+         ORDER BY at DESC LIMIT 5",
+    )?;
+    let moments = statement.query_map(params![site, source, copy], |row| {
+        Ok(Moment {
+            at: row.get(0)?,
+            ok: true,
+        })
+    })?;
+    let mut moments: Vec<_> = moments.collect::<std::result::Result<_, _>>()?;
+    moments.reverse();
+    Ok(checks::gap(&moments))
+}
+
 /// Since when it is up: since the first of these copies reached it.
 fn up_since(
     t: &Transaction<'_>,
@@ -3046,8 +3067,12 @@ fn down_since(
     for copy in copies {
         match copy? {
             (Some(reached), failed, copy) => {
-                let gap = gaps.get(&copy).copied().unwrap_or_default();
-                let until = reached + checks::lasts(gap);
+                let lasts = match gaps.get(&copy) {
+                    Some(gap) => checks::lasts(*gap),
+                    // It stopped, and what it said is not looked at for longer than this.
+                    None => checks::lasts(last_gap(t, source, site, &copy)?).min(checks::BEFORE),
+                };
+                let until = reached + lasts;
                 last = last.max(Some(failed.map_or(until, |failed| failed.min(until))));
             }
             (None, failed, _) => first = [first, failed].into_iter().flatten().min(),

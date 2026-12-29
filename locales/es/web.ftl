@@ -619,6 +619,10 @@ websites-untold-short = sin alerta
 websites-untold = No ha llegado ninguna alerta de esto. Comprueba que su fuente las envía aquí.
 websites-no-checks = Sin comprobaciones
 websites-part-down = Caída durante { $duration }
+websites-part-down-some = { $count ->
+    [one] { $count } web estuvo caída
+   *[other] { $count } webs estuvieron caídas
+}
 websites-part-failed = Fallaron { $failed } de { $count } comprobaciones
 websites-part-well = Todas las comprobaciones fueron bien
 websites-part-took = { $time } de media

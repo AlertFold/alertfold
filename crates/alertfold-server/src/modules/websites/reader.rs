@@ -221,16 +221,27 @@ impl Reader {
         let mut new = Known::new();
         let mut silent = BTreeSet::new();
         let ahead = now.checked_add(AHEAD).unwrap_or(Timestamp::MAX);
+        let kept = now.checked_sub(KEPT).ok();
+        // Those that are gone, and not only for a moment, are forgotten.
+        if answered == copies.len() && is_all {
+            memory.waits.retain(|site, _| sites.contains_key(site));
+        }
+        memory.known.retain(|(site, name), last| {
+            let mut said = sites.get(site).into_iter().flatten();
+            Some(*last) >= kept || said.any(|(copy, ..)| copy.name == *name)
+        });
+        memory
+            .certificates
+            .retain(|name, _| copies.iter().any(|copy| copy.name == *name));
         for (site, all) in sites {
             let is_known = known_sites.contains(&site);
             let mut is_whole = true;
             let waits = memory.waits.get(&site).copied().unwrap_or_default();
             for (copy, endpoint, certificate) in all {
                 let which = (site.clone(), copy.name.clone());
-                let from = memory.known.get(&which).copied().or_else(|| {
-                    let kept = now.checked_sub(KEPT).ok();
-                    kept.filter(|_| is_known)
-                });
+                // Nothing older is taken once some of its checks are kept.
+                let from = memory.known.get(&which).copied();
+                let from = from.max(kept.filter(|_| is_known || waits >= MAX_WAITS));
                 // Once it does not answer, the others do not wait for it again for each website.
                 let more = if copy.has_all(&endpoint, from) {
                     Some(Vec::new())
@@ -273,7 +284,9 @@ impl Reader {
                         .entry(copy.name.clone())
                         .or_insert_with(|| error.to_owned());
                 }
-                if let Some(last) = reading.checks.iter().map(|check| check.at).max() {
+                // What is missing is asked for again, also when it no longer waits.
+                let last = reading.checks.iter().map(|check| check.at).max();
+                if let Some(last) = last.filter(|_| !is_missing) {
                     new.insert(which, last);
                 }
                 // The checks of all the copies have to be there before any is old.
@@ -695,6 +708,73 @@ mod tests {
         reader.read(&store, &mut memory).await;
         assert_eq!(reader.state().whole_at, whole_at);
         assert!(reader.state().read_at > whole_at);
+    }
+
+    #[tokio::test]
+    async fn a_history_that_was_missing_is_taken_when_it_is_back() {
+        let bad = gatus(FEW as i64, true).await;
+        let (reader, store) = (reader(vec![bad.uri()]), store());
+        let mut memory = None;
+        let checks = async || {
+            let from = Timestamp::now() - KEPT;
+            let parts = store.site_parts(None, from, 24, 3).await.unwrap();
+            parts.checks.values().map(|one| one.checks).sum::<i64>()
+        };
+        for _ in 0..MAX_WAITS + 3 {
+            reader.read(&store, &mut memory).await;
+        }
+        // It no longer waits, but it still says that something is missing.
+        assert!((20..=21).contains(&checks().await));
+        assert!(
+            reader.state().problems[0]
+                .error
+                .contains("the history of _shop")
+        );
+        bad.reset().await;
+        let answer = |request: &Request| {
+            let now = Timestamp::now().as_second();
+            let results = (0..100).map(|ago| {
+                let at = Timestamp::from_second(now - ago * 60).unwrap();
+                json!({"timestamp": at, "duration": 1_000_000, "success": true})
+            });
+            let results: Vec<_> = results.collect();
+            let site = |results| json!({"name": "Shop", "key": "_shop", "results": results});
+            match request.url.path() {
+                "/api/v1/endpoints/statuses" => {
+                    ResponseTemplate::new(200).set_body_json([site(&results[..FEW])])
+                }
+                "/metrics" => ResponseTemplate::new(404),
+                _ => ResponseTemplate::new(200).set_body_json(site(&results[..])),
+            }
+        };
+        Mock::given(any()).respond_with(answer).mount(&bad).await;
+        reader.read(&store, &mut memory).await;
+        assert!(reader.state().problems.is_empty());
+        assert!(checks().await >= 100);
+        assert!(memory.unwrap().waits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_is_gone_is_forgotten() {
+        let server = MockServer::start().await;
+        let answer = say(&[("a", 0..5)]);
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let (reader, store) = (reader(vec![server.uri()]), store());
+        let mut memory = Memory::new("near", &*store).await.unwrap();
+        let ago = |hours: i64| Timestamp::now() - jiff::SignedDuration::from_hours(hours);
+        for (copy, hours) in [("old", 50), ("late", 1)] {
+            let which = ("a".to_owned(), copy.to_owned());
+            memory.known.insert(which, ago(hours));
+        }
+        memory.waits.insert("b".to_owned(), 2);
+        memory.certificates.insert("old".to_owned(), HashMap::new());
+        let mut memory = Some(memory);
+        reader.read(&store, &mut memory).await;
+        let memory = memory.unwrap();
+        let copies: BTreeSet<_> = memory.known.keys().map(|(_, copy)| copy.as_str()).collect();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.contains("late") && !copies.contains("old"));
+        assert!(memory.waits.is_empty() && !memory.certificates.contains_key("old"));
     }
 
     #[tokio::test]
