@@ -366,8 +366,8 @@ pub trait Store: Send + Sync {
         count: usize,
     ) -> Result<Parts>;
 
-    /// The latest checks of a website that went wrong, the last one first.
-    async fn failures(&self, site: &str, limit: u32) -> Result<Vec<Failure>>;
+    /// The latest checks of a website that went wrong, of these sources, the last one first.
+    async fn failures(&self, site: &str, sources: &[String], limit: u32) -> Result<Vec<Failure>>;
 
     /// The last check that is kept of each website and copy of a source.
     async fn last_checks(&self, source: &str) -> Result<Vec<(String, String, Timestamp)>>;

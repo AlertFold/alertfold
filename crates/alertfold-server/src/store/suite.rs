@@ -93,6 +93,8 @@ macro_rules! store_suite {
             a_website_is_up_if_some_copy_or_place_reaches_it,
             a_copy_that_stops_leaves_no_gap,
             a_website_that_is_checked_seldom_is_still_known,
+            an_hour_is_counted_again_once_it_is_over,
+            it_is_down_since_the_last_copy_stopped_reaching_it,
             old_checks_are_only_of_new_websites,
             checks_become_hours_and_hours_end,
             only_what_waits_after_a_failure_uses_the_early_attempt,
@@ -3401,7 +3403,10 @@ pub async fn the_same_check_is_kept_once<S: Store>(new: impl AsyncFn() -> S) {
     }
     let (minutes, checks) = hour_of(&store, 0).await;
     assert_eq!((minutes, checks), (Minutes { known: 60, up: 59 }, 60));
-    let failures = store.failures("apps_shop", 10).await.unwrap();
+    let failures = store
+        .failures("apps_shop", &["eu".to_owned()], 10)
+        .await
+        .unwrap();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].at, minute_of(50));
     assert_eq!(failures[0].why, "refused");
@@ -3476,6 +3481,39 @@ pub async fn a_website_that_is_checked_seldom_is_still_known<S: Store>(new: impl
     assert_eq!(last.gap, 6 * 3_600_000);
     assert!(last.is_fresh(minute_of(24 * 60), every));
     assert!(!last.is_fresh(minute_of(3 * 24 * 60), every));
+    // Also in the hours without any check.
+    let whole = Minutes { known: 60, up: 60 };
+    assert_eq!(hour_of(&store, 12).await, (whole, 1));
+    assert_eq!(hour_of(&store, 14).await, (whole, 0));
+}
+
+pub async fn an_hour_is_counted_again_once_it_is_over<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let now = |seconds: i64| minute_of(59) + jiff::SignedDuration::from_secs(seconds);
+    let first = reading((0..60).map(|minute| (minute, "a", minute < 59)));
+    store.keep_checks("eu", vec![first], now(5)).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.0, Minutes { known: 59, up: 59 });
+    let next = reading([(60, "a", false)]);
+    store.keep_checks("eu", vec![next], now(65)).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.0, Minutes { known: 60, up: 59 });
+}
+
+pub async fn it_is_down_since_the_last_copy_stopped_reaching_it<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let checks = reading([
+        (0, "a", true),
+        (5, "b", true),
+        (10, "a", false),
+        (15, "b", false),
+    ]);
+    store
+        .keep_checks("eu", vec![checks], minute_of(16))
+        .await
+        .unwrap();
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    assert_eq!((last.ok, last.since), (false, minute_of(15)));
 }
 
 pub async fn old_checks_are_only_of_new_websites<S: Store>(new: impl AsyncFn() -> S) {
@@ -3505,7 +3543,10 @@ pub async fn checks_become_hours_and_hours_end<S: Store>(new: impl AsyncFn() -> 
         .await
         .unwrap();
     store.prune_checks(minute_of(-day), now).await.unwrap();
-    let failures = store.failures("apps_shop", 100).await.unwrap();
+    let failures = store
+        .failures("apps_shop", &["eu".to_owned()], 100)
+        .await
+        .unwrap();
     assert_eq!(failures.len(), 6, "only those of the last days");
     let whole = (Minutes { known: 60, up: 54 }, 60);
     assert_eq!(hour_of(&store, 0).await, whole);

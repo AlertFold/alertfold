@@ -271,6 +271,35 @@ async fn a_copy_that_does_not_answer_does_not_stop_the_other() {
 }
 
 #[tokio::test]
+async fn what_only_a_copy_that_fails_checks_does_not_leave_the_page() {
+    let gatus = Gatus::new(10, 5, |_| true);
+    let (one, other) = (serve(&gatus).await, MockServer::start().await);
+    let mail = json!([{"name": "Mail", "group": "Apps", "key": "apps_mail", "results": []}]);
+    let answer = ResponseTemplate::new(200).set_body_json(mail);
+    let mail = Mock::given(any()).respond_with(answer);
+    let mail = mail.mount_as_scoped(&other).await;
+    let read = format!(
+        "urls = [\"{}\", \"{}\"]\nevery = \"10s\"",
+        one.uri(),
+        other.uri()
+    );
+    let running = start(&store(), &[("near", Some(read))], "").await;
+    let count = |page: &Value| page["websites"].as_array().unwrap().len();
+    assert_eq!(count(&running.page(1).await), 2);
+    // From now on it answers that there is nothing there.
+    drop(mail);
+    for _ in 0..300 {
+        let page = running.page(1).await;
+        assert_eq!(count(&page), 2);
+        if page["watchers"][0]["problems"] != json!([]) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("it was not read again")
+}
+
+#[tokio::test]
 async fn a_website_is_there_even_if_its_history_cannot_be_read() {
     let gatus = Gatus::new(30, 5, |_| true);
     gatus.fails.store(true, Ordering::Relaxed);

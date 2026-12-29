@@ -40,6 +40,8 @@ pub struct Reader {
 #[derive(Default)]
 struct Seen {
     read_at: Option<Timestamp>,
+    /// When all of them last did.
+    whole_at: Option<Timestamp>,
     /// How many copies there were the last time.
     copies: usize,
     problems: BTreeMap<String, Problem>,
@@ -60,6 +62,8 @@ pub struct Problem {
 pub struct State {
     /// When one of its copies last answered.
     pub read_at: Option<Timestamp>,
+    /// When all of them last did. What was not said then is no longer checked.
+    pub whole_at: Option<Timestamp>,
     pub copies: usize,
     pub problems: Vec<Problem>,
 }
@@ -103,6 +107,7 @@ impl Reader {
         let seen = self.lock();
         State {
             read_at: seen.read_at,
+            whole_at: seen.whole_at,
             copies: seen.copies,
             problems: seen.problems.values().cloned().collect(),
         }
@@ -185,7 +190,9 @@ impl Reader {
                     kept.filter(|_| is_known)
                 });
                 // Once it fails, the others do not wait for it again for each website.
-                let more = if problems.contains_key(&copy.name) {
+                let more = if copy.has_all(&endpoint, from) {
+                    Some(Vec::new())
+                } else if problems.contains_key(&copy.name) {
                     None
                 } else {
                     let more = copy.before(&endpoint, from).await;
@@ -328,6 +335,9 @@ impl Reader {
         seen.copies = copies;
         if answered > 0 {
             seen.read_at = Some(now);
+            if answered == copies {
+                seen.whole_at = Some(now);
+            }
         }
     }
 
@@ -348,6 +358,12 @@ impl Memory {
     }
 }
 
+/// Whether its checks go back to `from`.
+fn reaches(some: &Endpoint, from: Option<Timestamp>) -> bool {
+    some.oldest()
+        .is_none_or(|oldest| from.is_some_and(|from| oldest <= from))
+}
+
 fn is_same(one: &Reading, other: &Reading) -> bool {
     one.site == other.site
 }
@@ -361,7 +377,8 @@ fn join(one: &mut Reading, other: Reading) {
     if is_newer(&other, one) {
         one.conditions = other.conditions;
     }
-    one.certificate_until = one.certificate_until.or(other.certificate_until);
+    let until = [one.certificate_until, other.certificate_until];
+    one.certificate_until = until.into_iter().flatten().min();
     one.checks.extend(other.checks);
 }
 
@@ -380,6 +397,11 @@ impl Copy {
         Ok(all.collect())
     }
 
+    /// Whether there is nothing before what was said that is not known.
+    fn has_all(&self, endpoint: &Endpoint, from: Option<Timestamp>) -> bool {
+        endpoint.count() < FEW || reaches(endpoint, from)
+    }
+
     /// The checks that there were between `from` and those of `endpoint`, or all that
     /// there were.
     async fn before(
@@ -387,19 +409,12 @@ impl Copy {
         endpoint: &Endpoint,
         from: Option<Timestamp>,
     ) -> Result<Vec<Endpoint>, String> {
-        let reaches = |some: &Endpoint| {
-            some.oldest()
-                .is_none_or(|oldest| from.is_some_and(|from| oldest <= from))
-        };
         let mut found = Vec::new();
-        if endpoint.count() < FEW || reaches(endpoint) {
-            return Ok(found);
-        }
         let key: String = form_urlencoded::byte_serialize(endpoint.key.as_bytes()).collect();
         for page in 1..=MAX_PAGES {
             let path = format!("/api/v1/endpoints/{key}/statuses?page={page}&pageSize={MANY}");
             let some: Endpoint = self.json(&path).await?;
-            let is_last = some.count() < MANY || reaches(&some);
+            let is_last = some.count() < MANY || reaches(&some, from);
             found.push(some);
             if is_last {
                 break;

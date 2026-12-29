@@ -299,6 +299,9 @@ Alertfold only reads. The first time it takes the history that Gatus has, up to 
 one check each minute, and then only what is new. To show certificates, set `metrics: true`
 in Gatus.
 
+With `username` and `password`, use an `https://` address unless Gatus is in the same private
+network: over `http://` they can be read on the way.
+
 ### Several copies and several places
 
 If you run several copies of the same Gatus, each one has its own history. List them in one

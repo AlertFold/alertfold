@@ -142,7 +142,14 @@ export function headline(page: Pick<WebsitesPage, 'websites'>, t: Translate) {
 /** For the first page: what is wrong, and one bar for all of them. */
 export function WebsitesBand({ days }: { days: number }) {
   const { locale, t } = useI18n()
-  const { data } = useQuery(websitesQuery(days))
+  const { data, isError } = useQuery(websitesQuery(days))
+  if (!data && isError) {
+    return (
+      <Panel title={t('websites-title')}>
+        <p className="text-muted-foreground">{t('shell-offline-banner')}</p>
+      </Panel>
+    )
+  }
   if (!data) return <Skeleton className="h-32" />
   if (data.websites.length === 0) return null
   const wrong = data.websites.filter(isWrong)

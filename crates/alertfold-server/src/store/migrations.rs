@@ -172,7 +172,8 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (site, source)
      ) STRICT, WITHOUT ROWID;
      -- Each check of the last days. In microseconds, so that the same one read twice is
-     -- one, and those of two copies are two.
+     -- one, and those of two copies are two. The copy is not in the key: one that comes
+     -- back with another address says the same checks again.
      CREATE TABLE checks (
          site TEXT NOT NULL,
          at INTEGER NOT NULL,

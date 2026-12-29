@@ -52,6 +52,8 @@ struct Watcher {
     open: Option<String>,
     #[cfg_attr(test, ts(type = "string | null"))]
     read_at: Option<Timestamp>,
+    #[serde(skip)]
+    whole_at: Option<Timestamp>,
     /// How many programs answer for it.
     copies: usize,
     problems: Vec<Problem>,
@@ -264,7 +266,8 @@ async fn read_one(
         .site_parts(Some(site.clone()), span.from, span.hours, span.count)
         .await?;
     let incidents = app.store.current(names(app), span.from).await?;
-    let failures = app.store.failures(&site, MAX_FAILURES).await?;
+    let sources: Vec<_> = seen.iter().map(|one| one.source.clone()).collect();
+    let failures = app.store.failures(&site, &sources, MAX_FAILURES).await?;
     let sum = Sum {
         app,
         parts: &parts,
@@ -294,14 +297,13 @@ async fn read_one(
         from: incident.first_seen,
         to: incident.resolved_at,
     });
-    let known = |source: &String| seen.iter().any(|one| one.source == *source);
-    let failures = failures.into_iter().filter(|one| known(&one.source));
     Ok(Some(WebsitePage {
         parts: span.starts(),
         watchers,
         lines: lines.collect(),
         alerts: alerts.collect(),
         failures: failures
+            .into_iter()
             .map(|one| Failed {
                 at: one.at,
                 source: one.source,
@@ -357,6 +359,7 @@ fn watchers(app: &App) -> Vec<Watcher> {
             place: reader.place().to_owned(),
             open: reader.settings.open.clone(),
             read_at: state.read_at,
+            whole_at: state.whole_at,
             copies: state.copies,
             problems: state.problems,
         }
@@ -371,10 +374,10 @@ fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> 
     let mut found: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
     for watcher in watchers {
         let its = all.iter().filter(|seen| seen.source == watcher.source);
-        // The last time that all of it was read: it is kept some websites at a time, and
-        // the rest are still there. Until there is one, that of before the restart.
+        // The last time that all of it was read: it is kept some websites at a time, and a
+        // copy that does not answer may have others. Until there is one, that of before the restart.
         let last = watcher
-            .read_at
+            .whole_at
             .or(its.clone().map(|seen| seen.read_at).max());
         // The store only keeps milliseconds.
         let last = last.map(Timestamp::as_millisecond);
@@ -435,7 +438,11 @@ impl Sum<'_> {
         let is_down = state == WebsiteState::Down;
         let failing = views.iter().filter(|view| view.up == Some(false));
         // Until then some place reached it.
-        let since = failing.filter_map(|view| view.since).max();
+        let since = failing.filter_map(|view| view.since);
+        // Also one that no longer says how it is.
+        let reached = seen.iter().filter_map(|seen| seen.last.as_ref());
+        let reached = reached.filter(|last| last.ok).map(|last| last.at);
+        let since = since.chain(reached).max();
         let since = since.filter(|_| is_down);
 
         let (mut minutes, mut totals) = (Minutes::default(), Totals::default());

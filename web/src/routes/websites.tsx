@@ -53,7 +53,7 @@ export function Websites() {
   const { data: overview } = useQuery(overviewQuery)
   const empty = overview !== undefined && !overview.websites
   const { data, isError } = useQuery({ ...websitesQuery(days), enabled: !empty })
-  const filters = data && ONLY.some((only) => data.websites.some((website) => isIn(website, only)))
+  const filters = data && (only !== undefined || ONLY.some((only) => data.websites.some((website) => isIn(website, only))))
   return (
     <Area
       title={t('websites-title')}
@@ -71,10 +71,16 @@ export function Websites() {
       ) : data ? (
         <All data={data} only={only} />
       ) : (
-        !isError && <Skeleton className="h-96" />
+        <Waiting failed={isError} />
       )}
     </Area>
   )
+}
+
+/** It is asked for again on its own. */
+function Waiting({ failed }: { failed: boolean }) {
+  const { t } = useI18n()
+  return failed ? <Empty>{t('shell-offline-banner')}</Empty> : <Skeleton className="h-96" />
 }
 
 function Filters({ websites, only }: { websites: Website[]; only?: Only }) {
@@ -245,7 +251,7 @@ export function WebsitePage() {
       }
       actions={<Days value={days} onChange={(days) => navigate({ search: { days }, resetScroll: false })} />}
     >
-      {gone ? <Empty>{t('websites-gone')}</Empty> : data ? <Site data={data} /> : !error && <Skeleton className="h-96" />}
+      {gone ? <Empty>{t('websites-gone')}</Empty> : data ? <Site data={data} /> : <Waiting failed={error !== null} />}
     </Area>
   )
 }
@@ -347,6 +353,7 @@ function Lines({ data }: { data: One }) {
             <TableHeader>
               <TableRow>
                 <TableHead>{t('table-when')}</TableHead>
+                <TableHead>{t('websites-uptime')}</TableHead>
                 {lines.map(({ source }) => (
                   <TableHead key={source}>{names.get(source)}</TableHead>
                 ))}
@@ -358,6 +365,7 @@ function Lines({ data }: { data: One }) {
                 .map((start, index) => (
                   <TableRow key={start}>
                     <TableCell>{when(parts, index, locale, t)}</TableCell>
+                    <TableCell>{percent(website.parts[index].up, website.parts[index].known, locale) ?? '–'}</TableCell>
                     {lines.map((line) => (
                       <TableCell key={line.source}>{said(line.parts[index], locale, t).join(' · ')}</TableCell>
                     ))}

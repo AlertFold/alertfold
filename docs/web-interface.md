@@ -26,7 +26,7 @@ If a source has a [`[sources.read]`](sources.md#reading-its-checks) section, the
 
 Those that are down, or that only some places reach, come first. The page of each website
 adds its alerts, its latest failed checks and what is checked. It also warns
-you when no place has reached the website for 15 minutes and Alertfold got no alert about it,
+you when the checks of every place have failed for 15 minutes and no alert about it is open,
 which usually means that Gatus isn't sending them.
 
 Each check is kept for two days, and then the totals of each hour for as long as
