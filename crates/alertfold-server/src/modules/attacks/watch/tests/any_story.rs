@@ -77,8 +77,8 @@ struct Heard {
     /// The days that it has a message about, since it may hear of them again.
     has: HashSet<i64>,
     surge: Option<i64>,
-    /// What the last message about a surge says.
-    surge_is: Option<Status>,
+    /// What it was last told of a surge, and whether that was a new message.
+    surge_is: Option<(Status, bool)>,
     /// Since when a surge may be told again before its time.
     changed: Option<i64>,
 }
@@ -337,7 +337,7 @@ impl Teller {
         if message.summary.contains("edge-1") && !self.setup.allowed[1][which] {
             self.wrong(which, "a surge with what it may not hear");
         }
-        self.heard[which].surge_is = Some(message.status);
+        self.heard[which].surge_is = Some((message.status, message.new));
         if !message.new || message.status != Status::Open {
             return;
         }
@@ -386,12 +386,16 @@ impl Teller {
         for which in 0..NAMES.len() {
             self.send(which).await;
         }
-        // The email cannot change its message, and the end is not worth another.
-        let ends = [Status::Resolved, Status::Open];
+        // The chat changes the message that it has. The email cannot, and the end is not
+        // worth another.
+        let ends = [(Status::Resolved, false), (Status::Open, true)];
         for (which, end) in ends.into_iter().enumerate() {
             let says = self.heard[which].surge_is;
             if self.setup.hears_surges(which) && says != Some(end) {
-                self.wrong(which, &format!("the surge ended, and it says {says:?}"));
+                self.wrong(
+                    which,
+                    &format!("the surge ended, and it was last told {says:?}"),
+                );
             }
         }
     }
