@@ -47,6 +47,13 @@ export function said(part: WebsitePart, locale: Locale, t: Translate, down?: num
   return lines
 }
 
+/** There is nothing to show yet. If nothing else answers either, it is not only the websites. */
+export function NotAsked() {
+  const { t } = useI18n()
+  const { isError } = useQuery(overviewQuery)
+  return t(isError ? 'shell-offline-banner' : 'websites-not-asked')
+}
+
 /** What is shown is from before, because it could not be asked for again. */
 export function Outdated({ at }: { at: number }) {
   const { locale, t } = useI18n()
@@ -189,7 +196,9 @@ export function WebsitesBand({ days }: { days: number }) {
   if (!data && isError) {
     return (
       <Panel title={t('websites-title')}>
-        <p className="text-muted-foreground">{t('shell-offline-banner')}</p>
+        <p className="text-muted-foreground">
+          <NotAsked />
+        </p>
       </Panel>
     )
   }

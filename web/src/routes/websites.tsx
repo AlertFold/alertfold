@@ -8,7 +8,7 @@ import { Range } from '@/components/range'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { headline, Outdated, said, Spark, StateMark, stateText, Uptime, when } from '@/components/websites'
+import { headline, NotAsked, Outdated, said, Spark, StateMark, stateText, Uptime, when } from '@/components/websites'
 import { ApiError, overviewQuery, websiteQuery, websitesQuery } from '@/lib/api'
 import { severityLabel } from '@/lib/filter'
 import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
@@ -95,8 +95,7 @@ function Shown(props: { old: boolean; failed: boolean; at: number; children: Rea
 
 /** It is asked for again on its own. */
 function Waiting({ failed }: { failed: boolean }) {
-  const { t } = useI18n()
-  return failed ? <Empty>{t('shell-offline-banner')}</Empty> : <Skeleton className="h-96" />
+  return failed ? <Empty><NotAsked /></Empty> : <Skeleton className="h-96" />
 }
 
 function Filters({ websites, only }: { websites: Website[]; only?: Only }) {

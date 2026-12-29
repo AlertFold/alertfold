@@ -32,8 +32,8 @@ which usually means that Gatus isn't sending them. If the checks stop, the websi
 not checked lately instead.
 
 Each check is kept for two days, or up to four if there are few of them, and then the totals
-of each hour for as long as `retention_days` says. To change when a certificate is shown as a problem, or to hide the
-page and stop reading:
+of each hour for as long as `retention_days` says. To change when a certificate is shown as a
+problem, or to hide the page and stop reading:
 
 ```toml
 [web.pages]

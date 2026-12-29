@@ -2936,8 +2936,8 @@ fn moments(
         let which = (copy.source.clone(), copy.name.clone());
         let is_enough = lines.get(&which).is_some_and(|line| line.len() > 1);
         if !is_enough && copy.first < end && copy.last >= kept {
-            let mut line = last_moments(t, &copy.source, site, &copy.name, end)?;
-            line.retain(|moment| moment.at >= kept);
+            // All of them, or there may be too few to know how often it checks.
+            let line = last_moments(t, &copy.source, site, &copy.name, end)?;
             if !line.is_empty() {
                 lines.insert(which, line);
             }

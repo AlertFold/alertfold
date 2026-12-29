@@ -22,6 +22,8 @@ pub const SILENCE: i64 = HOUR;
 pub const BEFORE: i64 = 2 * HOUR;
 /// The usual time between two checks, if there is only one to tell from.
 const USUAL_GAP: i64 = MINUTE;
+/// The longest that is taken for usual from two checks alone.
+const LONG_GAP: i64 = HOUR;
 /// A check is true until the next one, but not for longer than this many times the usual
 /// time between them: if the tool stops, nothing is known.
 const LATE: i64 = 3;
@@ -193,8 +195,11 @@ pub fn is_true(at: i64, gap: i64, now: i64) -> bool {
 }
 
 /// The usual time between some checks, which are in order. The shorter one if there is a
-/// doubt: the other may be because it was stopped.
+/// doubt: the other may be because it was stopped. And so may the only one, if it is long.
 pub fn gap(checks: &[Moment]) -> i64 {
+    if let [one, other] = checks {
+        return (other.at - one.at).min(LONG_GAP);
+    }
     let mut gaps: Vec<_> = checks.windows(2).map(|two| two[1].at - two[0].at).collect();
     gaps.sort_unstable();
     let middle = gaps.len().saturating_sub(1) / 2;

@@ -565,6 +565,7 @@ websites-see-all = See websites
 websites-empty-config = No source says how your websites are. Let Alertfold read your Gatus:
 websites-empty-hidden = If it already does, the page is hidden with
 websites-headline-none = No websites yet
+websites-not-asked = The websites could not be asked for. It is tried again on its own.
 websites-outdated = The websites could not be asked for again.
 websites-headline-up = All websites are up
 websites-headline-some = { $count ->
