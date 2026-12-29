@@ -11,7 +11,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
     Action, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending,
@@ -1178,22 +1178,29 @@ fn act(
     Ok(true)
 }
 
+/// What was reported, and where it goes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Said {
+    details: Details,
+    hosts: Hosts,
+    destinations: Vec<String>,
+}
+
 struct Place<'a> {
     source: &'a str,
     now: i64,
 }
 
 impl Place<'_> {
-    /// Opens the incident, or updates the one there is.
+    /// Opens the incident, or updates the one there is. It `is_new` if somebody reports it now,
+    /// and not if it is what is left once another one says that it ended.
     #[hotpath::measure]
-    fn report(
-        &self,
-        t: &Transaction<'_>,
-        status: Status,
-        details: &Details,
-        hosts: &Hosts,
-        destinations: &[String],
-    ) -> Result<()> {
+    fn report(&self, t: &Transaction<'_>, status: Status, said: &Said, is_new: bool) -> Result<()> {
+        let Said {
+            details,
+            hosts,
+            destinations,
+        } = said;
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
         let before: Option<String> = t
             .query_row(
@@ -1224,7 +1231,8 @@ impl Place<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)
              ON CONFLICT (source, key, status) WHERE status IN ('open', 'notice')
              DO UPDATE SET
-                 count = count + 1, last_seen = excluded.last_seen, labels = excluded.labels,
+                 count = count + ?14, last_seen = iif(?14, excluded.last_seen, last_seen),
+                 labels = excluded.labels,
                  revision = revision + ((nature, severity, title, summary, links)
                      IS NOT (excluded.nature, excluded.severity, excluded.title,
                              excluded.summary, excluded.links)
@@ -1246,6 +1254,7 @@ impl Place<'_> {
                 self.now,
                 run.map_or(1, |(episode, _, _)| episode + 1),
                 run.map(|(_, since, _)| since),
+                is_new,
             ],
             |row| row.get(0),
         )?;
@@ -1260,7 +1269,9 @@ impl Place<'_> {
             Some(severity) if severity != details.severity.as_str() => ChangeKind::Severity,
             Some(_) => ChangeKind::Repeated,
         };
-        self.record(t, id, kind, None)?;
+        if is_new || kind != ChangeKind::Repeated {
+            self.record(t, id, kind, None)?;
+        }
         self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
@@ -1349,26 +1360,119 @@ impl Place<'_> {
     /// What was reported without a name, before anybody with one said something, is of one
     /// more copy. Before what is said now is written, or it would seem to be from now.
     fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
+        let known = t
+            .prepare_cached(
+                "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
+                   AND NOT EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id)",
+            )?
+            .query_row(params![self.source, key], |row| {
+                let details = Details {
+                    key: key.to_owned(),
+                    nature: required(row, "nature", parse)?,
+                    severity: required(row, "severity", parse)?,
+                    title: row.get("title")?,
+                    summary: row.get("summary")?,
+                    service: row.get("service")?,
+                    labels: json(row, "labels")?,
+                    links: json(row, "links")?,
+                    about: Vec::new(),
+                };
+                Ok((
+                    row.get::<_, i64>("id")?,
+                    row.get::<_, i64>("last_seen")?,
+                    details,
+                ))
+            })
+            .optional()?;
+        let Some((id, last_seen, mut details)) = known else {
+            return Ok(());
+        };
+        let mut all = Hosts::new();
+        let mut subjects = t.prepare_cached("SELECT * FROM subjects WHERE incident_id = ?1")?;
+        let mut rows = subjects.query(params![id])?;
+        while let Some(row) = rows.next()? {
+            let (kind, value) = (
+                required(row, "kind", parse)?,
+                row.get::<_, String>("value")?,
+            );
+            if row.get::<_, Option<String>>("hosts")?.is_some() {
+                all.insert(value.clone(), json(row, "hosts")?);
+            }
+            details.about.push(Subject { kind, value });
+        }
+        let destinations = t
+            .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
+            .query_map(params![id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let said = Said {
+            details,
+            hosts: all,
+            destinations,
+        };
         t.prepare_cached(
-            "INSERT INTO copies (incident_id, copy, failing, at)
-             SELECT id, '', 1, last_seen FROM incidents i
-             WHERE source = ?1 AND key = ?2 AND status = 'open'
-               AND NOT EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id)",
+            "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
         )?
-        .execute(params![self.source, key])?;
+        .execute(params![id, last_seen, to_json(&said)?])?;
         Ok(())
     }
 
-    fn is_reported_by(&self, t: &Transaction<'_>, key: &str, copy: Option<&str>) -> Result<()> {
-        // Without names there is nothing to keep apart.
+    fn has_copies(&self, t: &Transaction<'_>, key: &str) -> Result<bool> {
+        let mut statement = t.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM incidents i JOIN copies c ON c.incident_id = i.id
+                            WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open')",
+        )?;
+        Ok(statement.query_row(params![self.source, key], |row| row.get(0))?)
+    }
+
+    /// Keeps what a copy reports, if its incident is there. Empty is one without a name.
+    fn is_reported_by(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
         t.prepare_cached(
-            "INSERT INTO copies (incident_id, copy, failing, at)
-             SELECT id, coalesce(?3, ''), 1, ?4 FROM incidents i
+            "INSERT INTO copies (incident_id, copy, failing, at, said)
+             SELECT id, ?3, 1, ?4, ?5 FROM incidents
              WHERE source = ?1 AND key = ?2 AND status = 'open'
-               AND (?3 IS NOT NULL OR EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id))
-             ON CONFLICT DO UPDATE SET failing = 1, at = excluded.at",
+             ON CONFLICT DO UPDATE SET failing = 1, at = excluded.at, said = excluded.said",
         )?
-        .execute(params![self.source, key, copy, self.now])?;
+        .execute(params![
+            self.source,
+            said.details.key,
+            copy.unwrap_or_default(),
+            self.now,
+            to_json(said)?
+        ])?;
+        Ok(())
+    }
+
+    /// The worst that the copies still report, and the last one of those that are as bad.
+    /// None if none of them does.
+    fn worst(&self, t: &Transaction<'_>, key: &str) -> Result<Option<Said>> {
+        let mut statement = t.prepare_cached(
+            "SELECT c.said FROM copies c JOIN incidents i ON i.id = c.incident_id
+             WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
+               AND c.failing AND c.said IS NOT NULL
+             ORDER BY c.at, c.copy",
+        )?;
+        let all =
+            statement.query_map(params![self.source, key], |row| json::<Said>(row, "said"))?;
+        let all = all.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(all.into_iter().max_by_key(|said| said.details.severity))
+    }
+
+    /// A copy that says less than another one does not change what is known.
+    fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
+        let key = &said.details.key;
+        if copy.is_some() {
+            self.had_no_name(t, key)?;
+        } else if !self.has_copies(t, key)? {
+            // Without names there is nothing to keep apart.
+            return self.report(t, Status::Open, said, true);
+        }
+        self.is_reported_by(t, copy, said)?;
+        let worst = self.worst(t, key)?;
+        self.report(t, Status::Open, worst.as_ref().unwrap_or(said), true)?;
+        if worst.is_none() {
+            // It was not there until now.
+            self.is_reported_by(t, copy, said)?;
+        }
         Ok(())
     }
 
@@ -1499,15 +1603,14 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
             source,
             now: now.as_millisecond(),
         };
+        let said = |details: &Details| Said {
+            details: details.clone(),
+            hosts: hosts.clone(),
+            destinations: destinations.clone(),
+        };
         match event {
-            Event::Firing(details) => {
-                if copy.is_some() {
-                    at.had_no_name(t, &details.key)?;
-                }
-                at.report(t, Status::Open, details, hosts, destinations)?;
-                at.is_reported_by(t, &details.key, copy.as_deref())?;
-            }
-            Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
+            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details))?,
+            Event::Notice(details) => at.report(t, Status::Notice, &said(details), true)?,
             Event::Resolved { key } => {
                 let is_over = match copy {
                     Some(copy) => at.is_over_for(t, key, copy)?,
@@ -1515,6 +1618,8 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
                 };
                 if is_over {
                     at.resolve(t, key)?;
+                } else if let Some(worst) = at.worst(t, key)? {
+                    at.report(t, Status::Open, &worst, false)?;
                 }
             }
         }

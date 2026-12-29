@@ -159,6 +159,8 @@ const MIGRATIONS: &[&str] = &[
          failing INTEGER NOT NULL,
          -- When it last reported it, or first said that it is over.
          at INTEGER NOT NULL,
+         -- What it last reported, if it did, and where that goes.
+         said TEXT,
          PRIMARY KEY (incident_id, copy)
      ) STRICT, WITHOUT ROWID;
      -- Looked at every few minutes.

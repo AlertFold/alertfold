@@ -296,11 +296,11 @@ async fn an_alert_of_two_copies_ends_when_both_say_so() {
         assert_eq!(gatus(copy, "TRIGGERED").await, 202);
         assert_eq!(gatus(copy, "RESOLVED").await, 202);
     }
-    // An alert that is repeated takes a number too.
-    assert_eq!(status(5).await, (json!("resolved"), json!([])));
+    // An alert that is repeated, or that ends for a copy, takes a number too.
+    assert_eq!(status(6).await, (json!("resolved"), json!([])));
     // Twice in the address is no reason to lose it.
     assert_eq!(gatus("?copy=&copy=app-1&copy=x", "TRIGGERED").await, 202);
-    assert_eq!(status(6).await.1[0]["name"], "app-1");
+    assert_eq!(status(7).await.1[0]["name"], "app-1");
     let long = format!("?copy={}", "x".repeat(101));
     assert_eq!(gatus(&long, "TRIGGERED").await, 422);
 
@@ -310,9 +310,9 @@ async fn an_alert_of_two_copies_ends_when_both_say_so() {
         client.send(&failure()).await.unwrap();
     }
     one.send(&Event::resolved("backup")).await.unwrap();
-    assert_eq!(status(7).await.0, "open");
+    assert_eq!(status(8).await.0, "open");
     other.send(&Event::resolved("backup")).await.unwrap();
-    assert_eq!(status(7).await.0, "resolved");
+    assert_eq!(status(8).await.0, "resolved");
 }
 
 #[tokio::test]

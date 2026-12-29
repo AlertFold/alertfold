@@ -35,6 +35,7 @@ macro_rules! store_suite {
             what_is_not_repeated_is_closed_without_an_end,
             what_several_copies_report_ends_when_all_say_so,
             an_end_without_a_name_is_of_all_the_copies,
+            it_is_as_bad_as_the_worst_that_a_copy_still_reports,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
             what_is_over_for_nobody_does_not_wait_for_silent_copies,
@@ -318,6 +319,71 @@ pub async fn what_several_copies_report_ends_when_all_say_so<S: Store>(new: impl
     // The next time does not remember who reported the one before.
     send_from(&store, "a", down(), 10_000).await;
     send_from(&store, "a", over(), 10_001).await;
+    assert!(none_open(&store).await);
+}
+
+pub async fn it_is_as_bad_as_the_worst_that_a_copy_still_reports<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let of = |severity, title: &str| {
+        let mut details = details("db-1", severity);
+        details.title = title.to_owned();
+        details.about = vec![alertfold_sdk::Subject {
+            kind: SubjectKind::Server,
+            value: title.to_owned(),
+        }];
+        Event::Firing(details)
+    };
+    let over = || Event::resolved("db-1");
+    // The first one may have no name.
+    for first in [Some("a"), None] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, second| match copy {
+            Some(copy) => send_from(&store, copy, event, second).await,
+            None => send(&store, event, second).await,
+        };
+        let now = async || {
+            let one = all(&store).await.remove(0);
+            (
+                one.status,
+                one.severity,
+                one.title,
+                one.count,
+                one.last_seen,
+            )
+        };
+        say(first, of(Severity::Critical, "all"), 0).await;
+        say(Some("b"), of(Severity::Warning, "some"), 1).await;
+        let bad = (Status::Open, Severity::Critical, "all".to_owned());
+        let bad = (bad.0, bad.1, bad.2, 2, at(1));
+        assert_eq!(now().await, bad, "{first:?}");
+        say(Some("b"), over(), 2).await;
+        assert_eq!(now().await, bad, "{first:?}");
+    }
+
+    // It gets better when the one that said the worst does, and is told.
+    let store = new().await;
+    send_from(&store, "a", of(Severity::Critical, "all"), 0).await;
+    send_from(&store, "b", of(Severity::Warning, "some"), 1).await;
+    let told = pending(&store, 1).await.unwrap();
+    store
+        .delivered("ops", &told, vec!["m1".into()])
+        .await
+        .unwrap();
+    send_from(&store, "a", over(), 2).await;
+    let left = all(&store).await.remove(0);
+    assert_eq!(
+        (left.severity, left.title.as_str()),
+        (Severity::Warning, "some")
+    );
+    assert_eq!((left.count, left.last_seen), (2, at(1)));
+    assert_eq!(left.about[0].value, "some");
+    let told = pending(&store, 3).await.unwrap();
+    assert_eq!(told.incident.severity, Severity::Warning);
+    // And worse if that one says so.
+    send_from(&store, "b", of(Severity::Critical, "all"), 4).await;
+    assert_eq!(all(&store).await[0].severity, Severity::Critical);
+    send_from(&store, "b", over(), 5).await;
     assert!(none_open(&store).await);
 }
 
