@@ -439,15 +439,27 @@ impl Store for Sqlite {
 
     async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()> {
         self.run(move |t| {
-            for (report, destinations) in &all {
+            for (report, destinations) in all {
+                let which = params![report.incident, report.copy];
+                let said = t
+                    .prepare_cached(
+                        "SELECT said FROM copies
+                         WHERE incident_id = ?1 AND copy = ?2 AND said IS NOT NULL",
+                    )?
+                    .query_row(which, |row| json::<Said>(row, "said"))
+                    .optional()?;
+                // It may have said something else since, and that has its own.
+                let Some(mut said) = said.filter(|said| said.details == report.details) else {
+                    continue;
+                };
+                said.destinations = destinations;
                 t.prepare_cached(
-                    "UPDATE copies SET said = json_set(said, '$.destinations', json(?3))
-                     WHERE incident_id = ?1 AND copy = ?2 AND said IS NOT NULL",
+                    "UPDATE copies SET said = ?3 WHERE incident_id = ?1 AND copy = ?2",
                 )?
                 .execute(params![
                     report.incident,
                     report.copy,
-                    to_json(destinations)?
+                    to_json(&said)?
                 ])?;
             }
             Ok(())

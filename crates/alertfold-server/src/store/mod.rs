@@ -281,7 +281,7 @@ pub trait Store: Send + Sync {
     async fn reports(&self) -> Result<Vec<Report>>;
 
     /// Where each of these goes from now on, once somebody reports it again or it is what is
-    /// left of its incident.
+    /// left of its incident. Not if its copy has said something else since it was asked.
     async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()>;
 
     /// What each copy says of an open incident, if they have names.

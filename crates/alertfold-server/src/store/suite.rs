@@ -40,6 +40,7 @@ macro_rules! store_suite {
             an_alert_goes_where_the_copy_that_it_is_about_sends_it,
             the_end_of_another_time_is_not_of_this_one,
             who_has_an_alert_hears_of_it_until_it_ends,
+            what_is_said_meanwhile_keeps_its_own_destinations,
             what_the_copies_said_gets_the_new_names_too,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
@@ -500,6 +501,31 @@ pub async fn what_the_copies_said_gets_the_new_names_too<S: Store>(new: impl Asy
     store.ingest("test", vec![one], at(1)).await.unwrap();
     assert_eq!(all(&store).await[0].severity, Severity::Critical);
     assert_eq!(about().await, renamed);
+}
+
+pub async fn what_is_said_meanwhile_keeps_its_own_destinations<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let say = async |copy: Option<&str>, nature, severity, to: &str, second| {
+        let mut details = details("db-1", severity);
+        details.nature = nature;
+        let one = Routed {
+            copy: copy.map(str::to_owned),
+            event: Event::Firing(details),
+            hosts: Default::default(),
+            destinations: vec![to.to_owned()],
+        };
+        store.ingest("test", vec![one], at(second)).await.unwrap();
+    };
+    say(None, Nature::Outage, Severity::Warning, "old", 0).await;
+    let apart = store.set_apart("test", vec!["db-1".to_owned()], at(1));
+    let apart = apart.await.unwrap();
+    // It changes before anybody says where that goes.
+    say(None, Nature::Task, Severity::Critical, "tasks", 1).await;
+    let to = vec!["ops".to_owned()];
+    let all = apart.into_iter().map(|report| (report, to.clone()));
+    store.send_reports(all.collect()).await.unwrap();
+    say(Some("a"), Nature::Outage, Severity::Warning, "old", 2).await;
+    assert!(pending(&store, 2).await.is_none());
 }
 
 /// Routes say who receives it, and not who hears of what changes.
