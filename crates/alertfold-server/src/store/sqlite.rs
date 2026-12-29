@@ -1402,8 +1402,9 @@ impl Place<'_> {
 
     /// What was reported without a name, before anybody with one said something, is of one
     /// more copy. Before what is said now is written, or it would seem to be from now.
-    /// If nobody hears of it, because that was forbidden, it goes to `others`.
-    fn had_no_name(&self, t: &Transaction<'_>, key: &str, others: &[String]) -> Result<()> {
+    /// If nobody hears of it, because that was forbidden, it goes where `now` does: only if
+    /// any route of what is said now is also of this one.
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str, now: Option<&Said>) -> Result<()> {
         let known = t
             .prepare_cached(
                 "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
@@ -1448,8 +1449,11 @@ impl Place<'_> {
             .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
             .query_map(params![id], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
-        if destinations.is_empty() {
-            destinations = others.to_vec();
+        let is_as_bad = |now: &&Said| {
+            now.details.nature == details.nature && now.details.severity <= details.severity
+        };
+        if let Some(now) = now.filter(is_as_bad).filter(|_| destinations.is_empty()) {
+            destinations.clone_from(&now.destinations);
         }
         let said = Said {
             details,
@@ -1509,7 +1513,7 @@ impl Place<'_> {
     fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
         let key = &said.details.key;
         if copy.is_some() {
-            self.had_no_name(t, key, &said.destinations)?;
+            self.had_no_name(t, key, Some(said))?;
         } else if !self.has_copies(t, key)? {
             // Without names there is nothing to keep apart.
             return self.report(t, Status::Open, said, true);
@@ -1526,7 +1530,7 @@ impl Place<'_> {
 
     /// Whether no other copy still reports it, now that this one says that it ended.
     fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
-        self.had_no_name(t, key, &[])?;
+        self.had_no_name(t, key, None)?;
         // It may say it again and again, and it is over since the first time. One that never
         // reported it may speak of another time, unless it did so before it had a name.
         t.prepare_cached(
