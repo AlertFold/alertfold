@@ -416,7 +416,7 @@ impl Store for Sqlite {
                        AND EXISTS (
                            SELECT 1 FROM incidents i
                            WHERE i.id = incident_id AND i.source = ?1
-                             AND (i.status = 'open' OR i.revision > deliveries.revision
+                             AND (i.status <> 'resolved' OR i.revision > deliveries.revision
                                   OR deliveries.tell_at IS NOT NULL))",
                     params![source, to_json(&allowed)?],
                 )?;

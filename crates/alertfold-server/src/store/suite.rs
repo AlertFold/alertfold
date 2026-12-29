@@ -42,6 +42,7 @@ macro_rules! store_suite {
             removed_destinations_cannot_pass_on_old_deliveries,
             what_waits_is_only_for_who_may_hear_of_its_source,
             a_message_that_is_left_without_alerts_gets_no_new_ones,
+            a_notice_that_changes_is_only_for_who_may_hear_of_it,
             only_what_ended_is_pruned,
             what_went_quiet_is_kept_from_when_it_was_closed,
             filters_combine,
@@ -429,6 +430,30 @@ pub async fn what_waits_is_only_for_who_may_hear_of_its_source<S: Store>(new: im
     assert!(next("ops", 3).await.is_none());
     // The others go on as before.
     assert_eq!(next("keep", 3).await.unwrap().incident.title, "It is worse");
+}
+
+pub async fn a_notice_that_changes_is_only_for_who_may_hear_of_it<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let notice = |title: &str| {
+        let mut details = details("deploy", Severity::Info);
+        details.title = title.to_owned();
+        Event::Notice(details)
+    };
+    send(&store, notice("before"), 0).await;
+    let one = pending(&store, 0).await.unwrap();
+    let told = store.delivered("ops", &one, vec!["m".into()]);
+    told.await.unwrap();
+    let nobody = vec![("test".to_owned(), Vec::new())];
+    assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
+    let changed = Routed {
+        event: notice("after"),
+        hosts: Default::default(),
+        destinations: Vec::new(),
+    };
+    store.ingest("test", vec![changed], at(1)).await.unwrap();
+    assert!(pending(&store, 1).await.is_none());
 }
 
 pub async fn a_message_that_is_left_without_alerts_gets_no_new_ones<S: Store>(
