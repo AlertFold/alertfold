@@ -148,10 +148,13 @@ async fn tell(
                 name: website.name.to_owned(),
                 team: website.group.to_owned(),
                 checks,
-                conditions: vec![
-                    condition(status, ok),
-                    condition("[RESPONSE_TIME] < 5000", true),
-                ],
+                conditions: vec![(
+                    "10.20.0.51".to_owned(),
+                    vec![
+                        condition(status, ok),
+                        condition("[RESPONSE_TIME] < 5000", true),
+                    ],
+                )],
                 certificate_until: now
                     .checked_add(SignedDuration::from_hours(website.certificate * 24 + 9))
                     .ok(),

@@ -432,5 +432,12 @@ describe('the websites', () => {
     const old = view('[STATUS] (502) == 200', false, null)
     expect(conditionsOf({ views: [views[0], old] })).toEqual([{ text: '[STATUS] == 200', ok: true }])
     expect(conditionsOf({ views: [old] })).toEqual([{ text: '[STATUS] == 200', ok: null }])
+    const texts = (...all: string[]) => conditionsOf({ views: all.map((text) => view(text, false, null)) })
+    // What it was asked for may have parentheses too.
+    expect(texts('[BODY] == pat(*a (b)*)', '[BODY] (none (x)) == pat(*a (c)*)').map(({ text }) => text)).toEqual([
+      '[BODY] == pat(*a (b)*)',
+      '[BODY] == pat(*a (c)*)',
+    ])
+    expect(texts('[CERTIFICATE_EXPIRATION] > 48h', '[CERTIFICATE_EXPIRATION] (3600000) > 48h (172800000)')).toHaveLength(1)
   })
 })

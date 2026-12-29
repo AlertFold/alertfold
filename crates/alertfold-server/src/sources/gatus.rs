@@ -71,7 +71,7 @@ impl Endpoint {
         });
         Reading {
             missing: Vec::new(),
-            conditions: conditions.collect(),
+            conditions: vec![(copy.to_owned(), conditions.collect())],
             site: self.key,
             name: self.name,
             team: self.group,
@@ -207,7 +207,7 @@ mod tests {
         );
         assert_eq!((shop.checks[0].ok, shop.checks[0].took), (true, 468));
         assert_eq!(shop.checks[1].why, "[STATUS] (503) == 200");
-        let met: Vec<_> = shop.conditions.iter().map(|one| one.ok).collect();
+        let met: Vec<_> = shop.conditions[0].1.iter().map(|one| one.ok).collect();
         assert_eq!(met, [false, true]);
         assert!(new.checks.is_empty() && new.team.is_empty());
     }

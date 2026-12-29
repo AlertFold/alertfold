@@ -3793,24 +3793,36 @@ pub async fn it_is_up_for_as_long_as_the_check_that_says_so<S: Store>(new: impl 
 
 pub async fn what_it_met_never_says_the_opposite<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
-    let keep = async |checks: &[(i64, &'static str, bool)], ok, now| {
+    let keep = async |checks: &[(i64, &'static str, bool)], of: &[(&str, bool)], now| {
         let mut read = reading(checks.iter().copied());
-        read.conditions = vec![Condition {
-            text: "[STATUS] == 200".into(),
-            ok,
-        }];
+        read.conditions = of
+            .iter()
+            .map(|(copy, ok)| {
+                let text = format!("{copy} [STATUS] == 200");
+                ((*copy).to_owned(), vec![Condition { text, ok: *ok }])
+            })
+            .collect();
         let kept = store.keep_checks("eu", vec![read], minute_of(now));
         kept.await.unwrap();
         let seen = store.sites().await.unwrap().remove(0);
-        let met: Vec<_> = seen.conditions.iter().map(|one| one.ok).collect();
+        let met = seen.conditions.iter();
+        let met: Vec<_> = met.map(|one| (one.text[..1].to_owned(), one.ok)).collect();
         (seen.last.unwrap().ok, met)
     };
     // The one that reached it did so before the other one.
-    let new = keep(&[(0, "a", true), (1, "b", false)], false, 1).await;
+    let new = keep(&[(0, "a", true), (1, "b", false)], &[("b", false)], 1).await;
     assert_eq!(new, (true, vec![]));
-    assert_eq!(keep(&[(2, "a", true)], true, 2).await, (true, vec![true]));
+    let of = |copy: &str, ok| vec![(copy.to_owned(), ok)];
+    let both = [("b", false), ("a", true)];
+    let new = keep(&[(2, "a", true)], &both, 2).await;
+    assert_eq!(new, (true, of("a", true)));
     // What was known stays while it is the same.
-    assert_eq!(keep(&[(3, "b", false)], false, 3).await, (true, vec![true]));
+    let new = keep(&[(3, "b", false)], &both[..1], 3).await;
+    assert_eq!(new, (true, of("a", true)));
+    assert_eq!(keep(&[], &[], 3).await, (true, of("a", true)));
+    // One that stopped long ago still says that it was well.
+    let checks: Vec<_> = (4..30).map(|minute| (minute, "b", false)).collect();
+    assert_eq!(keep(&checks, &both, 30).await, (false, of("b", false)));
 }
 
 pub async fn two_checks_do_not_say_that_it_is_checked_seldom<S: Store>(new: impl AsyncFn() -> S) {

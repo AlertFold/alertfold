@@ -39,8 +39,8 @@ pub struct Reading {
     pub team: String,
     /// In any order. None if there is nothing new.
     pub checks: Vec<Check>,
-    /// Those of the last check.
-    pub conditions: Vec<Condition>,
+    /// What each copy met in its last check.
+    pub conditions: Vec<(String, Vec<Condition>)>,
     pub certificate_until: Option<Timestamp>,
     /// Since when the checks of a copy may be missing, or none if they are all there.
     pub missing: Vec<(String, Option<Timestamp>)>,

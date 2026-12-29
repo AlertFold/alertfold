@@ -250,6 +250,10 @@ mod tests {
                 "urls = [\"http://a\", \"https://a/\"]",
                 "the same address twice",
             ),
+            (
+                "urls = [\"http://a/b\", \"http://A:80/b/\"]",
+                "the same address twice",
+            ),
             ("urls = [\"http://a\"]\ncopies = \"dns\"", "needs one `url`"),
             (&*format!("{url}every = \"1s\""), "\"10s\""),
             (&*format!("{url}every = \"é\""), "\"10s\""),

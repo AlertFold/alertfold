@@ -96,8 +96,12 @@ export function recap({ websites }: Pick<WebsitesPage, 'websites'>) {
   return { down: count('down'), partial: count('partial'), up: count('up'), unknown: count('unknown') }
 }
 
-/** "[STATUS] (502) == 200" is what "[STATUS] == 200" says when it fails. */
-const plain = (text: string) => text.replace(/ \([^)]*\)/g, '')
+/**
+ * "[STATUS] (502) == 200" is what "[STATUS] == 200" says when it fails, and a time that is asked
+ * for has its milliseconds after it. Other parentheses are of the condition.
+ */
+const plain = (text: string) =>
+  text.replace(/^(\S+) \(.*?\)(?= (?:[=!]=|[<>]=?) )/s, '$1').replace(/ \(\d+\)$/, '')
 
 /**
  * The same ones are often asked for from every place. If none has checked it lately, how they

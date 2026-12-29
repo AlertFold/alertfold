@@ -203,7 +203,18 @@ impl<S> Read<S> {
             }
         }
         let names: BTreeSet<_> = self.addresses().map(|url| name_of(url)).collect();
-        if names.len() < self.addresses().count() {
+        // Also if it is written in another way.
+        let places = self.addresses().filter_map(|url| {
+            let url = reqwest::Url::parse(url).ok()?;
+            let path = url.path().trim_end_matches('/').to_owned();
+            Some((
+                url.host_str()?.to_owned(),
+                url.port_or_known_default(),
+                path,
+            ))
+        });
+        let places: BTreeSet<_> = places.collect();
+        if names.len().min(places.len()) < self.addresses().count() {
             return Err("`urls` has the same address twice".to_owned());
         }
         if self.copies == Copies::Dns && self.url.is_none() {

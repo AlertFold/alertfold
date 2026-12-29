@@ -29,6 +29,9 @@ const FEW: usize = 20;
 /// How many are asked for at once then, and how many times: two weeks of one each minute.
 const MANY: usize = 500;
 const MAX_PAGES: usize = 40;
+/// When it is known from when they are missing, all of them are needed: the days that each one
+/// is kept, even with one each second.
+const ALL_PAGES: usize = 400;
 /// How many times a website waits for a history that cannot be read. A new one, for that of
 /// all its copies: once some checks are kept, the old ones that come later are not.
 const MAX_WAITS: u32 = 5;
@@ -267,7 +270,7 @@ impl Reader {
                     // Not even the last ones, or nobody would know that some are missing.
                     // But it still checks the website, and this is not for ever.
                     if waits < MAX_WAITS {
-                        reading.checks.clear();
+                        leave_out(&mut reading);
                     } else if from.is_some() {
                         // Also if it starts again before it can.
                         reading.missing.push((copy.name.clone(), from));
@@ -285,7 +288,7 @@ impl Reader {
                 reading.certificate_until = certificate;
                 if reading.checks.iter().any(|check| check.at > ahead) {
                     // Those that seem to be from now are old.
-                    reading.checks.clear();
+                    leave_out(&mut reading);
                     let error = "its clock is ahead, and its checks are not kept";
                     problems
                         .entry(copy.name.clone())
@@ -311,7 +314,7 @@ impl Reader {
                 if !is_known && waits < MAX_WAITS {
                     new.retain(|(of, _), _| *of != site);
                     if let Some(reading) = readings.last_mut() {
-                        reading.checks.clear();
+                        leave_out(reading);
                     }
                 }
             }
@@ -463,27 +466,23 @@ fn is_same(one: &Reading, other: &Reading) -> bool {
 
 /// What another copy says of the same website.
 fn join(one: &mut Reading, other: Reading) {
-    let is_newer = |a: &Reading, b: &Reading| {
-        let last = |reading: &Reading| reading.checks.iter().map(|check| check.at).max();
-        last(a) > last(b)
-    };
-    // One that reaches it is enough.
-    let is_well = |reading: &Reading| {
-        let all = &reading.conditions;
-        !all.is_empty() && all.iter().all(|condition| condition.ok)
-    };
-    let is_better = match (is_well(&other), is_well(one)) {
-        (true, false) => true,
-        (false, true) => false,
-        _ => is_newer(&other, one),
-    };
-    if is_better {
-        one.conditions = other.conditions;
-    }
     let until = [one.certificate_until, other.certificate_until];
     one.certificate_until = until.into_iter().flatten().min();
+    one.conditions.extend(other.conditions);
     one.checks.extend(other.checks);
     one.missing.extend(other.missing);
+}
+
+/// What it met is of checks that are not kept either.
+fn leave_out(reading: &mut Reading) {
+    reading.checks.clear();
+    reading.conditions.clear();
+}
+
+/// And not only for now.
+fn is_refusal(status: StatusCode) -> bool {
+    let for_now = [StatusCode::REQUEST_TIMEOUT, StatusCode::TOO_MANY_REQUESTS];
+    status.is_client_error() && !for_now.contains(&status)
 }
 
 impl Copy {
@@ -498,9 +497,7 @@ impl Copy {
         let until = match self.get("/metrics").await {
             Ok(metrics) => Some(certificates(&String::from_utf8_lossy(&metrics), now)),
             // It has none, or not for us.
-            Err(failed) if failed.status.is_some_and(|status| status.is_client_error()) => {
-                Some(HashMap::new())
-            }
+            Err(failed) if failed.status.is_some_and(is_refusal) => Some(HashMap::new()),
             Err(_) => None,
         };
         Ok((all, until))
@@ -522,16 +519,24 @@ impl Copy {
         let key: String = form_urlencoded::byte_serialize(endpoint.key.as_bytes()).collect();
         // In a path, `+` is not a space.
         let key = key.replace('+', "%20");
-        for page in 1..=MAX_PAGES {
+        let pages = if from.is_some() { ALL_PAGES } else { MAX_PAGES };
+        for page in 1..=pages {
             let path = format!("/api/v1/endpoints/{key}/statuses?page={page}&pageSize={MANY}");
             let some: Endpoint = self.json(&path).await?;
             let is_last = some.count() < MANY || reaches(&some, from);
             found.push(some);
             if is_last {
-                break;
+                return Ok(found);
             }
         }
-        Ok(found)
+        match from {
+            // Of a new one, what there was before is not needed.
+            None => Ok(found),
+            Some(_) => Err(Failed {
+                error: "it has too many checks".to_owned(),
+                status: Some(StatusCode::OK),
+            }),
+        }
     }
 
     async fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failed> {
@@ -797,40 +802,41 @@ mod tests {
         assert!(memory.unwrap().waits.is_empty());
     }
 
-    #[test]
-    fn copies_together_say_what_the_one_that_reaches_it_does() {
-        let of = |minute: i64, conditions: &[bool]| Reading {
-            missing: Vec::new(),
-            site: "a".into(),
-            name: "a".into(),
-            team: String::new(),
-            checks: vec![crate::checks::Check {
-                at: Timestamp::from_second(minute * 60).unwrap(),
-                copy: String::new(),
-                ok: true,
-                took: 1,
-                why: String::new(),
-            }],
-            conditions: conditions
-                .iter()
-                .map(|ok| crate::checks::Condition {
-                    text: "[STATUS] == 200".into(),
-                    ok: *ok,
-                })
-                .collect(),
-            certificate_until: None,
+    #[tokio::test]
+    async fn all_that_is_missing_is_taken_however_often_it_checks() {
+        let server = MockServer::start().await;
+        let now = Timestamp::now().as_second();
+        let answer = move |request: &Request| {
+            let mut query = request.url.query_pairs();
+            let page = query.find(|(name, _)| name == "page").unwrap().1;
+            let skip = (page.parse::<i64>().unwrap() - 1) * MANY as i64;
+            let results: Vec<_> = (skip..skip + MANY as i64)
+                .map(|ago| Timestamp::from_second(now - ago).unwrap())
+                .map(|at| json!({"timestamp": at, "duration": 1, "success": true}))
+                .collect();
+            let site = json!({"name": "Shop", "key": "_shop", "results": results});
+            ResponseTemplate::new(200).set_body_json(site)
         };
-        let said = |mut one: Reading, other: Reading| {
-            join(&mut one, other);
-            let all = one.conditions.iter().map(|condition| condition.ok);
-            all.collect::<Vec<_>>()
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let copy = Copy {
+            name: "a".to_owned(),
+            base: server.uri(),
+            http: http_client().unwrap(),
+            sign_in: None,
         };
-        assert_eq!(said(of(0, &[true]), of(1, &[false])), [true]);
-        assert_eq!(said(of(1, &[false]), of(0, &[true])), [true]);
-        assert_eq!(said(of(0, &[false]), of(1, &[true, true])), [true, true]);
-        // One that has checked nothing yet does not say that it is well.
-        assert_eq!(said(of(0, &[false]), of(1, &[])), [] as [bool; 0]);
-        assert_eq!(said(of(1, &[false]), of(0, &[])), [false]);
+        let shop: Endpoint = copy
+            .json("/api/v1/endpoints/_shop/statuses?page=1")
+            .await
+            .map_err(String::from)
+            .unwrap();
+        // One each second, for a bit longer than what is taken of a new one.
+        let many = (MAX_PAGES * MANY) as i64;
+        let from = Timestamp::from_second(now - many - 100).unwrap();
+        for (from, count) in [(Some(from), many + MANY as i64), (None, many)] {
+            let found = copy.before(&shop, from).await.map_err(String::from);
+            let found = found.unwrap().iter().map(Endpoint::count).sum::<usize>();
+            assert_eq!(found as i64, count);
+        }
     }
 
     #[tokio::test]

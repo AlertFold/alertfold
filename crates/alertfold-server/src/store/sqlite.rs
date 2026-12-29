@@ -3120,7 +3120,7 @@ fn next_moments(
     count: usize,
 ) -> Result<Vec<Moment>> {
     let mut statement = t.prepare_cached(
-        "SELECT at / 1000, ok FROM checks
+        "SELECT at / 1000, ok FROM checks INDEXED BY checks_by_copy
          WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at >= ?4
          ORDER BY at LIMIT ?5",
     )?;
@@ -3144,7 +3144,7 @@ fn last_moments(
     end: i64,
 ) -> Result<Vec<Moment>> {
     let mut statement = t.prepare_cached(
-        "SELECT at / 1000, ok FROM checks
+        "SELECT at / 1000, ok FROM checks INDEXED BY checks_by_copy
          WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4
          ORDER BY at DESC LIMIT ?5",
     )?;
@@ -3176,7 +3176,7 @@ fn keep_seen(
         let Some(last) = moments.last() else { continue };
         let (took, why) = t
             .prepare_cached(
-                "SELECT took, why FROM checks
+                "SELECT took, why FROM checks INDEXED BY checks_by_copy
                  WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at >= ?4
                  ORDER BY at DESC LIMIT 1",
             )?
@@ -3201,6 +3201,7 @@ fn keep_seen(
     newest.retain(|one| at.is_some_and(|at| is_true(one, at)));
     let ok = newest.iter().any(|(_, (moment, ..))| moment.ok);
     newest.retain(|(_, (moment, ..))| moment.ok == ok);
+    newest.sort_by_key(|(_, (moment, ..))| moment.at);
     let copies: Vec<_> = newest.iter().map(|(copy, _)| copy.clone()).collect();
     let gap = copies.iter().map(|copy| gaps[copy]).max().unwrap_or(0);
     // Not from the last check of all: it may be of one that says something else.
@@ -3216,11 +3217,14 @@ fn keep_seen(
         .optional()?;
     let last = before.as_ref().and_then(|before| before.last.as_ref());
     let same = last.filter(|last| last.ok == ok);
-    // Those of a copy that does not say the same as the website.
-    let agrees = reading.conditions.iter().all(|condition| condition.ok) == ok;
-    let conditions: &[_] = match &before {
-        _ if agrees => &reading.conditions,
-        Some(before) if same.is_some() => &before.conditions,
+    // Those of the last copy that says the same as the website, and is not from long ago.
+    let met = reading.conditions.iter().filter(|(copy, met)| {
+        copies.contains(copy) && !met.is_empty() && met.iter().all(|one| one.ok) == ok
+    });
+    let met = met.max_by_key(|(copy, _)| copies.iter().position(|one| one == copy));
+    let conditions: &[_] = match (met, &before) {
+        (Some((_, met)), _) => met,
+        (None, Some(before)) if same.is_some() => &before.conditions,
         // Better none than those that say the opposite.
         _ => &[],
     };
