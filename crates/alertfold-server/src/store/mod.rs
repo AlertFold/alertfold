@@ -187,6 +187,7 @@ pub struct Tally {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AlertCopy"))]
 pub struct CopyState {
+    /// Empty for whoever reported it without one.
     pub name: String,
     /// It has not said that it is over.
     pub failing: bool,
@@ -241,7 +242,8 @@ pub trait Store: Send + Sync {
     async fn rename(&self, known: Known) -> Result<()>;
 
     /// Records what a source sent: all of it, or nothing. What some copies reported is over
-    /// once all of them say so, or somebody without a name does.
+    /// once all of them say so, or somebody without a name does. What was reported without a
+    /// name is of one more copy.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 
     /// Closes what a source has not repeated since `before`. When it was last
@@ -249,9 +251,9 @@ pub trait Store: Send + Sync {
     async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize>;
 
     /// Closes what is over for a copy, when the ones that still report it have been silent
-    /// since the time of its source, and it was already over for another then: they may be
-    /// there no more. As with `close_quiet`, when it was last seen stays as it was.
-    async fn close_left(&self, sources: Vec<(String, Timestamp)>, now: Timestamp) -> Result<usize>;
+    /// since then, and it was already over for another: they may be there no more. As with
+    /// `close_quiet`, when it was last seen stays as it was.
+    async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize>;
 
     /// What each copy says of an open incident, if they have names.
     async fn copies(&self, id: i64) -> Result<Vec<CopyState>>;

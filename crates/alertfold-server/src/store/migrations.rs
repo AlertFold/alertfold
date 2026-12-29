@@ -153,6 +153,7 @@ const MIGRATIONS: &[&str] = &[
     "-- Only of what is open.
      CREATE TABLE copies (
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         -- Empty for whoever has no name, only if others have one.
          copy TEXT NOT NULL,
          -- 0 once it said that it is over.
          failing INTEGER NOT NULL,
@@ -160,7 +161,7 @@ const MIGRATIONS: &[&str] = &[
          at INTEGER NOT NULL,
          PRIMARY KEY (incident_id, copy)
      ) STRICT, WITHOUT ROWID;
-     -- Looked at every few seconds.
+     -- Looked at every few minutes.
      CREATE INDEX copies_over ON copies (at) WHERE NOT failing;",
 ];
 

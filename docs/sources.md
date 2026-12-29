@@ -72,10 +72,12 @@ https://alerts.example.com/api/v1/events?copy=app-1
   page of the alert shows which ones still report it.
 - Use a name that stays the same when the copy restarts, such as that of its server, and at
   most 100 characters.
-- A copy that is removed never says that its problems ended. If the alert is over for another
-  copy, it is closed once the rest have been silent for 24 hours, or for `stale_after_hours` if
-  the source has it. If your tool can repeat its alerts, have it do so more often than that.
-- A `resolved` event without `copy` resolves the alert for all of them.
+- A copy that is removed never says that its problems ended. An alert is closed 48 hours after
+  it ended for another copy, if the ones that still reported it have said nothing in that time.
+  Have your tool repeat its active alerts at least once a day, so that a copy that still sees
+  the problem isn't taken for a removed one.
+- Reports without `copy` count as one more copy. A `resolved` event without it resolves the
+  alert for all of them.
 
 Don't name the copies of tools that already agree on what to send, such as an Alertmanager
 cluster: any of them may send the end of an alert that another one reported.

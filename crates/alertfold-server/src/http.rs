@@ -10,7 +10,6 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use serde::Deserialize;
 use tracing::{error, warn};
 
 use crate::{
@@ -66,17 +65,19 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-#[derive(Deserialize)]
-struct Sender {
-    /// Which one it is of several programs that report the same. In the address, because
-    /// it is what any tool lets people write.
-    copy: Option<String>,
+/// Which one sent it, of several programs that report the same. In the address, because it is
+/// what any tool lets people write. Without anything after the `=`, a variable of its
+/// configuration may be missing: it is better to have the alert.
+fn copy(query: &[(String, String)]) -> Option<&str> {
+    let named = query.iter().filter(|(name, _)| name == "copy");
+    let mut copies = named.map(|(_, copy)| copy.trim());
+    copies.find(|copy| !copy.is_empty())
 }
 
 /// For every kind of source: the token says which one it is, or the signature.
 async fn events(
     State(app): State<Arc<App>>,
-    Query(sender): Query<Sender>,
+    Query(query): Query<Vec<(String, String)>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -95,10 +96,8 @@ async fn events(
     let Some(source) = token.or_else(|| app.signer(signature?, &body)) else {
         return (StatusCode::UNAUTHORIZED, "unknown signature").into_response();
     };
-    // Without anything after the `=`, a variable of its configuration may be missing. It is
-    // better to have the alert.
-    let copy = sender.copy.as_deref().map(str::trim);
-    let copy = copy.filter(|copy| !copy.is_empty());
+    // Each job is one, wherever it runs.
+    let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);
     if copy.is_some_and(|copy| copy.chars().count() > MAX_COPY) {
         let error = format!("copy is longer than {MAX_COPY} characters");
         warn!(source = source.name, error, "refused");
@@ -115,7 +114,6 @@ async fn events(
             return (status, error.to_string()).into_response();
         }
     };
-    // Each job is one, wherever it runs.
     let kept = if source.kind == SourceKind::Jobs {
         app.jobs.report(&app, source, events).await
     } else {

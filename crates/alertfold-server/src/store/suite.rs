@@ -35,6 +35,7 @@ macro_rules! store_suite {
             what_is_not_repeated_is_closed_without_an_end,
             what_several_copies_report_ends_when_all_say_so,
             an_end_without_a_name_is_of_all_the_copies,
+            a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
             what_is_over_for_nobody_does_not_wait_for_silent_copies,
             a_change_and_the_end_are_delivered,
@@ -326,32 +327,55 @@ pub async fn an_end_without_a_name_is_of_all_the_copies<S: Store>(new: impl Asyn
     send_from(&store, "b", down(), 1).await;
     send(&store, Event::resolved("db-1"), 2).await;
     assert_eq!(all(&store).await[0].status, Status::Resolved);
+}
 
-    // And what somebody without a name reported is over for the first that says so.
-    send(&store, down(), 3).await;
-    send_from(&store, "a", Event::resolved("db-1"), 4).await;
-    assert!(none_open(&store).await);
+pub async fn a_report_without_a_name_is_of_one_more_copy<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let over = || Event::resolved("db-1");
+    // Before the one with a name, after it, and when that one never reported it.
+    let stories: [&[Option<&str>]; 3] = [&[None, Some("a")], &[Some("a"), None], &[None]];
+    for (story, reports) in stories.into_iter().enumerate() {
+        let start = 10_000 * i64::try_from(story).unwrap();
+        for copy in reports {
+            match copy {
+                Some(copy) => send_from(&store, copy, down(), start).await,
+                None => send(&store, down(), start).await,
+            }
+        }
+        send_from(&store, "a", over(), start + 1).await;
+        assert!(!none_open(&store).await, "{reports:?}");
+        let open = all(&store).await[0].id;
+        let copies = copies_of(&store, open).await;
+        assert_eq!(copies[0], (String::new(), true, at(start)));
+        send(&store, over(), start + 2).await;
+        assert!(none_open(&store).await, "{reports:?}");
+    }
+
+    // Without any name there is nothing to keep.
+    send(&store, down(), 50_000).await;
+    send(&store, down(), 50_001).await;
+    let open = all(&store).await[0].id;
+    assert!(copies_of(&store, open).await.is_empty());
 }
 
 pub async fn a_copy_that_is_there_no_more_does_not_keep_it_open<S: Store>(
     new: impl AsyncFn() -> S,
 ) {
     let store = new().await;
-    let close = async |source: &str, now: i64| {
-        let before = vec![(source.to_owned(), at(now - 3_600))];
-        store.close_left(before, at(now)).await.unwrap()
+    let close = async |now: i64| {
+        let closed = store.close_left(at(now - 3_600), at(now)).await;
+        closed.unwrap()
     };
     send_from(&store, "a", down(), 0).await;
     send_from(&store, "b", down(), 0).await;
     // It had failed for long without saying it again, which is no reason to close it now.
     send_from(&store, "a", Event::resolved("db-1"), 10_000).await;
-    assert_eq!(close("test", 10_060).await, 0);
+    assert_eq!(close(10_060).await, 0);
     // Saying again that it is over does not put it off.
     send_from(&store, "a", Event::resolved("db-1"), 13_000).await;
-    assert_eq!(close("test", 13_599).await, 0);
-    assert_eq!(close("other", 13_600).await, 0);
-    assert_eq!(close("test", 13_600).await, 1);
-    assert_eq!(close("test", 13_600).await, 0);
+    assert_eq!(close(13_599).await, 0);
+    assert_eq!(close(13_600).await, 1);
+    assert_eq!(close(13_600).await, 0);
     let closed = &all(&store).await[0];
     assert_eq!(closed.status, Status::Resolved);
     assert!(closed.quiet().is_some(), "nobody said that it ended");
@@ -361,8 +385,16 @@ pub async fn a_copy_that_is_there_no_more_does_not_keep_it_open<S: Store>(
     send_from(&store, "b", down(), 20_000).await;
     send_from(&store, "a", Event::resolved("db-1"), 20_001).await;
     send_from(&store, "b", down(), 23_000).await;
-    assert_eq!(close("test", 26_599).await, 0);
-    assert_eq!(close("test", 26_600).await, 1);
+    assert_eq!(close(26_599).await, 0);
+    assert_eq!(close(26_600).await, 1);
+
+    // Nor does it close what is still reported, if a copy lost its name.
+    send_from(&store, "a", down(), 40_000).await;
+    send_from(&store, "b", down(), 40_000).await;
+    send_from(&store, "a", Event::resolved("db-1"), 40_001).await;
+    send(&store, down(), 43_000).await;
+    assert_eq!(close(46_599).await, 0);
+    assert_eq!(close(46_600).await, 1);
 }
 
 pub async fn what_is_over_for_nobody_does_not_wait_for_silent_copies<S: Store>(
@@ -371,8 +403,7 @@ pub async fn what_is_over_for_nobody_does_not_wait_for_silent_copies<S: Store>(
     let store = new().await;
     send_from(&store, "a", down(), 0).await;
     send_from(&store, "b", down(), 0).await;
-    let before = vec![("test".to_owned(), at(100_000))];
-    assert_eq!(store.close_left(before, at(200_000)).await.unwrap(), 0);
+    assert_eq!(store.close_left(at(100_000), at(200_000)).await.unwrap(), 0);
     assert_eq!(all(&store).await[0].status, Status::Open);
 }
 

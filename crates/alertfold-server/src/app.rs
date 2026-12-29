@@ -51,9 +51,11 @@ use crate::{
 
 type Hash = [u8; 32];
 
-/// How long a copy that reported something can be silent once it is over for another one,
-/// if its source does not say.
-const LEFT_AFTER_HOURS: u32 = 24;
+/// How long a copy that reported something can be silent once it is over for another one.
+/// More than a day, for those that repeat what is going on once a day.
+const LEFT_AFTER: SignedDuration = SignedDuration::from_hours(48);
+/// After a start, the copies may still have to say what they could not while it was down.
+const HEARD_AFTER: Duration = Duration::from_secs(60 * 60);
 
 pub struct App {
     pub access: Access,
@@ -189,19 +191,7 @@ impl App {
             }
         }
         tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
-        let limits = settings.sources.iter().map(|source| {
-            let hours = source.stale_after_hours.unwrap_or(LEFT_AFTER_HOURS);
-            (
-                source.name.clone(),
-                SignedDuration::from_hours(hours.into()),
-            )
-        });
-        tasks.spawn(close_left(
-            store.clone(),
-            limits.collect(),
-            bells.clone(),
-            stop.clone(),
-        ));
+        tasks.spawn(close_left(store.clone(), bells.clone(), stop.clone()));
         tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
         let app = Arc::new(Self {
             access,
@@ -586,27 +576,24 @@ fn hash(secret: &str) -> Hash {
 /// Closes what only copies that are there no more still reported.
 async fn close_left(
     store: Arc<dyn Store>,
-    limits: Vec<(String, SignedDuration)>,
     bells: Vec<Arc<Notify>>,
     mut stop: watch::Receiver<bool>,
 ) {
-    while !*stop.borrow() {
+    let mut wait = HEARD_AFTER;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = stop.changed() => return,
+        }
+        wait = Duration::from_secs(10 * 60);
         let now = Timestamp::now();
-        let before = limits.iter().map(|(source, limit)| {
-            let before = now.checked_sub(*limit).unwrap_or(Timestamp::MIN);
-            (source.clone(), before)
-        });
-        match store.close_left(before.collect(), now).await {
+        match store.close_left(now - LEFT_AFTER, now).await {
             Ok(0) => {}
             Ok(closed) => {
                 info!(closed, "closed what only copies that are silent reported");
                 bells.iter().for_each(|bell| bell.notify_one());
             }
             Err(error) => warn!(%error, "cannot close what silent copies reported"),
-        }
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(60)) => {}
-            _ = stop.changed() => {}
         }
     }
 }

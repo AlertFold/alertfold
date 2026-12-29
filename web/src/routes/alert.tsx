@@ -135,9 +135,10 @@ function Page({ incident, changes, copies, related, address }: IncidentPage & { 
                 <ul>
                   {copies.map(({ name, failing, at }) => (
                     <li key={name}>
-                      {failing
-                        ? t('alert-copy-failing', { copy: name })
-                        : t('alert-copy-over', { copy: name, at: short(at, locale) })}
+                      {t(failing ? 'alert-copy-failing' : 'alert-copy-over', {
+                        copy: name || t('alert-copy-nameless'),
+                        at: short(at, locale),
+                      })}
                     </li>
                   ))}
                 </ul>

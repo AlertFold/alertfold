@@ -353,28 +353,26 @@ impl Store for Sqlite {
         .await
     }
 
-    async fn close_left(&self, sources: Vec<(String, Timestamp)>, now: Timestamp) -> Result<usize> {
+    async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize> {
         self.run(move |t| {
-            // Most of the time there is none.
-            let mut left = t.prepare_cached(
-                "SELECT i.id FROM incidents i
-                 WHERE i.id IN (SELECT incident_id FROM copies WHERE NOT failing AND at <= ?2)
-                   AND i.source = ?1 AND i.status = 'open'
-                   AND NOT EXISTS (SELECT 1 FROM copies
-                                   WHERE incident_id = i.id AND failing AND at > ?2)",
-            )?;
-            let mut closed = 0;
-            for (source, before) in &sources {
-                let ids = left
-                    .query_map(params![source, before.as_millisecond()], |row| row.get(0))?
-                    .collect::<std::result::Result<Vec<i64>, _>>()?;
+            // From the copies, which are few, and never through all the incidents.
+            let left = t
+                .prepare_cached(
+                    "SELECT DISTINCT i.id, i.source
+                     FROM copies c CROSS JOIN incidents i ON i.id = c.incident_id
+                     WHERE NOT c.failing AND c.at <= ?1 AND i.status = 'open'
+                       AND NOT EXISTS (SELECT 1 FROM copies
+                                       WHERE incident_id = i.id AND failing AND at > ?1)",
+                )?
+                .query_map(params![before.as_millisecond()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<std::result::Result<Vec<(i64, String)>, _>>()?;
+            for (id, source) in &left {
                 let now = now.as_millisecond();
-                for id in ids {
-                    Place { source, now }.close(t, id)?;
-                    closed += 1;
-                }
+                Place { source, now }.close(t, *id)?;
             }
-            Ok(closed)
+            Ok(left.len())
         })
         .await
     }
@@ -1348,11 +1346,29 @@ impl Place<'_> {
         self.ended(t, id)
     }
 
-    fn is_reported_by(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<()> {
+    /// What was reported without a name, before anybody with one said something, is of one
+    /// more copy. `reports` is how many of its reports are not that.
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str, reports: i64) -> Result<()> {
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
-             SELECT id, ?3, 1, ?4 FROM incidents
+             SELECT id, '', 1, last_seen FROM incidents i
+             WHERE source = ?1 AND key = ?2 AND status = 'open' AND count > ?3
+               AND NOT EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id)",
+        )?
+        .execute(params![self.source, key, reports])?;
+        Ok(())
+    }
+
+    fn is_reported_by(&self, t: &Transaction<'_>, key: &str, copy: Option<&str>) -> Result<()> {
+        if copy.is_some() {
+            self.had_no_name(t, key, 1)?;
+        }
+        // Without names there is nothing to keep apart.
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at)
+             SELECT id, coalesce(?3, ''), 1, ?4 FROM incidents i
              WHERE source = ?1 AND key = ?2 AND status = 'open'
+               AND (?3 IS NOT NULL OR EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id))
              ON CONFLICT DO UPDATE SET failing = 1, at = excluded.at",
         )?
         .execute(params![self.source, key, copy, self.now])?;
@@ -1361,6 +1377,7 @@ impl Place<'_> {
 
     /// Whether no other copy still reports it, now that this one says that it ended.
     fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
+        self.had_no_name(t, key, 0)?;
         // It may say it again and again, and it is over since the first time.
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
@@ -1488,9 +1505,7 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
         match event {
             Event::Firing(details) => {
                 at.report(t, Status::Open, details, hosts, destinations)?;
-                if let Some(copy) = copy {
-                    at.is_reported_by(t, &details.key, copy)?;
-                }
+                at.is_reported_by(t, &details.key, copy.as_deref())?;
             }
             Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
             Event::Resolved { key } => {

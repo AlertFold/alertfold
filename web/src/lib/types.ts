@@ -88,7 +88,11 @@ same: Relatives,
  */
 nearby: Relatives, };
 
-export type AlertCopy = { name: string, 
+export type AlertCopy = { 
+/**
+ * Empty for whoever reported it without one.
+ */
+name: string, 
 /**
  * It has not said that it is over.
  */
