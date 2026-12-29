@@ -291,7 +291,8 @@ wait_for_server = true
 - When the server is back, what runs on it has 5 minutes to start. What is still failing by
   then is sent, and what was resolved never is.
 - Nothing waits for more than 24 hours.
-- An alert only waits for the server if this destination was told that it is down. What you had
+- An alert only waits for the server if this destination was told that it is down, or is about to
+  be. If that message can't be sent, or is silenced, the alert doesn't wait for it. What you had
   already received goes on as before.
 - If an alert is about several servers, it only waits for them if all of them are down.
 
