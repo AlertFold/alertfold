@@ -1076,7 +1076,8 @@ async fn what_had_no_name_goes_where_the_configuration_says_now() {
         // The first one is there no more, and the copy says that it is over.
         ("z", ("b", "info"), Event::resolved("db")),
     ];
-    for (story, (allowed, least), event) in stories {
+    // All at once, as each one waits for what is sent.
+    let tell = async |(story, (allowed, least), event): (&str, (&str, &str), Event)| {
         let store = Arc::new(Sqlite::in_memory().unwrap());
         let say = async |allowed: &str, least: &str, copy: Option<&str>, event| {
             let config = Config::parse(&format!(
@@ -1125,7 +1126,9 @@ async fn what_had_no_name_goes_where_the_configuration_says_now() {
         who.sort_unstable();
         who.dedup();
         assert_eq!(who, ["a", "b"], "{story}");
-    }
+    };
+    let [x, y, z] = stories;
+    tokio::join!(tell(x), tell(y), tell(z));
 }
 
 #[tokio::test]
