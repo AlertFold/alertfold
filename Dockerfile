@@ -9,7 +9,7 @@ RUN bun run build
 # Compiles for the architecture of the image on the one that builds it.
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
-FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM --platform=$BUILDPLATFORM rust:1-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 # tonistiigi/xx is designed to overlay its helper binaries onto /.
 # hadolint ignore=DL3067
 COPY --from=xx / /
