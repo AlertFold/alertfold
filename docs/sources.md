@@ -293,14 +293,15 @@ place = "Lisbon"
 | `place` | name of the source | Where it checks from, as the page shows it |
 | `every` | `"60s"` | How often to read it, from `"10s"` to `"60m"` |
 | `username`, `password` | | If Gatus asks for them. `password` is a secret, such as `{ env = "GATUS_PASSWORD" }` |
+| `allow_http` | `false` | Allows `username` and `password` with an `http://` address |
 | `open` | | Address of Gatus for people, linked from the page |
 
 Alertfold only reads. The first time it takes the history that Gatus has, up to two weeks of
 one check each minute, and then only what is new. To show certificates, set `metrics: true`
 in Gatus.
 
-With `username` and `password`, use an `https://` address unless Gatus is in the same private
-network: over `http://` they can be read on the way.
+The password isn't sent to an `http://` address, where others could read it on the way. If
+Gatus is in the same private network, such as that of Docker, set `allow_http = true`.
 
 ### Several copies and several places
 

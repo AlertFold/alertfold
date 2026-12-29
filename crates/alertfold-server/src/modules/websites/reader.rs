@@ -29,6 +29,9 @@ const FEW: usize = 20;
 /// How many are asked for at once then, and how many times: two weeks of one each minute.
 const MANY: usize = 500;
 const MAX_PAGES: usize = 40;
+/// How many times a new website waits for the history of all its copies: once some checks
+/// are kept, the old ones that come later are not.
+const MAX_WAITS: u32 = 5;
 
 /// A source that is read.
 pub struct Reader {
@@ -85,6 +88,8 @@ type Known = HashMap<(String, String), Timestamp>;
 struct Memory {
     /// The last check that is kept, with all those before it.
     known: Known,
+    /// How many times each new website has waited for a history.
+    waits: HashMap<String, u32>,
     clients: HashMap<SocketAddr, reqwest::Client>,
     plain: reqwest::Client,
 }
@@ -183,6 +188,7 @@ impl Reader {
         let mut new = Known::new();
         for (site, all) in sites {
             let is_known = known_sites.contains(&site);
+            let mut is_whole = true;
             for (copy, endpoint, certificate) in all {
                 let which = (site.clone(), copy.name.clone());
                 let from = memory.known.get(&which).copied().or_else(|| {
@@ -205,6 +211,7 @@ impl Reader {
                     // Not even the last ones, or nobody would know that some are missing.
                     // But it still checks the website.
                     reading.checks.clear();
+                    is_whole = false;
                 }
                 let old = more
                     .into_iter()
@@ -219,6 +226,18 @@ impl Reader {
                 match readings.last_mut() {
                     Some(last) if is_same(last, &reading) => join(last, reading),
                     _ => readings.push(reading),
+                }
+            }
+            if is_known || is_whole {
+                memory.waits.remove(&site);
+            } else {
+                let waits = memory.waits.entry(site.clone()).or_default();
+                *waits += 1;
+                if *waits <= MAX_WAITS {
+                    new.retain(|(of, _), _| *of != site);
+                    if let Some(reading) = readings.last_mut() {
+                        reading.checks.clear();
+                    }
                 }
             }
             if readings.iter().map(|one| one.checks.len()).sum::<usize>() >= MANY {
@@ -352,6 +371,7 @@ impl Memory {
         let known = known.map_err(|error| error.to_string())?.into_iter();
         Ok(Self {
             known: known.map(|(site, copy, at)| ((site, copy), at)).collect(),
+            waits: HashMap::new(),
             clients: HashMap::new(),
             plain: http_client().map_err(|error| error.to_string())?,
         })
@@ -451,5 +471,64 @@ impl Copy {
             }
         }
         Ok(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
+
+    use super::*;
+    use crate::{settings::Every, store::Sqlite};
+
+    /// It says these checks of a website, but not its history if it `fails`.
+    async fn gatus(checks: i64, fails: bool) -> MockServer {
+        let server = MockServer::start().await;
+        let answer = move |request: &Request| {
+            let now = Timestamp::now().as_second();
+            let results = (0..checks).map(|ago| {
+                let at = Timestamp::from_second(now - ago * 60).unwrap();
+                json!({"timestamp": at, "duration": 1_000_000, "success": true})
+            });
+            let results: Vec<_> = results.collect();
+            let site = json!({"name": "Shop", "key": "_shop", "results": results});
+            match request.url.path() {
+                "/api/v1/endpoints/statuses" => ResponseTemplate::new(200).set_body_json([site]),
+                "/metrics" => ResponseTemplate::new(404),
+                _ if fails => ResponseTemplate::new(500),
+                _ => ResponseTemplate::new(200).set_body_json(site),
+            }
+        };
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        server
+    }
+
+    #[tokio::test]
+    async fn a_new_website_does_not_wait_for_ever() {
+        let (good, bad) = (gatus(5, false).await, gatus(FEW as i64, true).await);
+        let settings = Read {
+            url: None,
+            urls: vec![good.uri(), bad.uri()],
+            copies: Copies::One,
+            place: None,
+            every: Every::default(),
+            username: None,
+            password: None,
+            allow_http: false,
+            open: None,
+        };
+        let reader = Reader::new("near".to_owned(), settings);
+        let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
+        let mut memory = None;
+        for _ in 0..MAX_WAITS {
+            reader.read(&store, &mut memory).await;
+            let sites = store.sites().await.unwrap();
+            assert_eq!((sites.len(), &sites[0].last), (1, &None));
+        }
+        reader.read(&store, &mut memory).await;
+        let sites = store.sites().await.unwrap();
+        assert!(sites[0].last.as_ref().is_some_and(|last| last.ok));
+        assert_eq!(reader.state().problems.len(), 1);
     }
 }

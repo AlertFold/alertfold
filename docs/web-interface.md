@@ -27,7 +27,8 @@ If a source has a [`[sources.read]`](sources.md#reading-its-checks) section, the
 Those that are down, or that only some places reach, come first. The page of each website
 adds its alerts, its latest failed checks and what is checked. It also warns
 you when the checks of every place have failed for 15 minutes and no alert about it is open,
-which usually means that Gatus isn't sending them.
+which usually means that Gatus isn't sending them. If the checks stop, the website is shown as
+not checked lately instead.
 
 Each check is kept for two days, and then the totals of each hour for as long as
 `retention_days` says. To change when a certificate is shown as a problem, or to hide the

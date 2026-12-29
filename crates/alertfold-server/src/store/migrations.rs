@@ -172,8 +172,7 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (site, source)
      ) STRICT, WITHOUT ROWID;
      -- Each check of the last days. In microseconds, so that the same one read twice is
-     -- one, and those of two copies are two. The copy is not in the key: one that comes
-     -- back with another address says the same checks again.
+     -- one. Two copies may check at the same time.
      CREATE TABLE checks (
          site TEXT NOT NULL,
          at INTEGER NOT NULL,
@@ -183,7 +182,7 @@ const MIGRATIONS: &[&str] = &[
          ok INTEGER NOT NULL,
          took INTEGER NOT NULL,
          why TEXT NOT NULL,
-         PRIMARY KEY (site, at, source)
+         PRIMARY KEY (site, at, source, copy)
      ) STRICT, WITHOUT ROWID;
      -- The same by hour, for as long as alerts are kept.
      CREATE TABLE check_hours (
@@ -203,6 +202,9 @@ const MIGRATIONS: &[&str] = &[
          hour INTEGER NOT NULL,
          known INTEGER NOT NULL,
          up INTEGER NOT NULL,
+         -- Which ones they are, a bit for each: what another source says later is added.
+         known_in INTEGER NOT NULL,
+         up_in INTEGER NOT NULL,
          PRIMARY KEY (site, hour)
      ) STRICT, WITHOUT ROWID;",
 ];

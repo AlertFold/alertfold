@@ -230,7 +230,9 @@ mod tests {
             url,
             "urls = [\"http://a:8080\", \"https://b/gatus/\"]\nevery = \"30s\"",
             &format!("{url}copies = \"dns\"\nplace = \"Lisbon\""),
-            &format!("{url}username = \"a\"\npassword = {{ env = \"X\" }}"),
+            &format!("{url}username = \"a\"\npassword = {{ env = \"X\" }}\nallow_http = true"),
+            "url = \"https://gatus\"\nusername = \"a\"\npassword = { env = \"X\" }\n\
+             open = \"http://gatus:8080\"",
         ] {
             let settings = read("gatus", good).unwrap().settings;
             assert!(settings.sources[0].read.is_some() && settings.pages.websites);
@@ -248,6 +250,15 @@ mod tests {
             (&*format!("{url}every = \"1s\""), "\"10s\""),
             (&*format!("{url}every = \"é\""), "\"10s\""),
             (&*format!("{url}username = \"a\""), "or neither"),
+            (
+                &*format!("{url}username = \"a\"\npassword = {{ env = \"X\" }}"),
+                "allow_http",
+            ),
+            (
+                "urls = [\"https://a\", \"HTTP://b\"]\nusername = \"a\"\n\
+                 password = { env = \"X\" }",
+                "allow_http",
+            ),
             (
                 &*format!("{url}open = \"javascript:alert(1)\""),
                 "http:// or https://",

@@ -21,6 +21,7 @@ use super::{
 use crate::{
     checks::{
         self, Check, Failure, HOUR, KEPT, Last, Minutes, Moment, Parts, Reading, Seen, Totals,
+        Which,
     },
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
@@ -2737,8 +2738,13 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     let to = now.as_millisecond() + 10 * 60_000;
     let mut hours = BTreeSet::new();
     let mut insert = t.prepare_cached(
+        // A copy that comes back with another address says again all that it said.
         "INSERT INTO checks (site, at, source, copy, ok, took, why)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE NOT EXISTS (SELECT 1 FROM checks
+                           WHERE site = ?1 AND at = ?2 AND source = ?3
+                             AND ok = ?5 AND took = ?6 AND why = ?7)
+         ON CONFLICT DO NOTHING",
     )?;
     for check in &reading.checks {
         let at = check.at.as_millisecond();
@@ -2816,16 +2822,26 @@ fn count_hour(
         // It may be checked every few hours.
         lines = moments(t, site, hour, KEPT.as_millis() as i64)?;
     }
-    let Minutes { known, up } = checks::minutes(&lines, hour, now.as_millisecond());
-    // The checks of other sources in an old hour may be gone, so it is never less than
-    // what they said.
+    let mut which = checks::minutes(&lines, hour, now.as_millisecond());
+    if !is_whole {
+        // The checks of other sources in an old hour may be gone, but not what they said.
+        let before = t
+            .prepare_cached("SELECT known_in, up_in FROM site_hours WHERE site = ?1 AND hour = ?2")?
+            .query_row(params![site, hour], |row| {
+                Ok(Which {
+                    known: row.get(0)?,
+                    up: row.get(1)?,
+                })
+            })
+            .optional()?;
+        which = which.and(before.unwrap_or_default());
+    }
+    let Minutes { known, up } = which.count();
     t.prepare_cached(
-        "INSERT INTO site_hours (site, hour, known, up) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT DO UPDATE SET
-             known = iif(?5, excluded.known, max(known, excluded.known)),
-             up = iif(?5, excluded.up, max(up, excluded.up))",
+        "INSERT OR REPLACE INTO site_hours (site, hour, known, up, known_in, up_in)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
-    .execute(params![site, hour, known, up, is_whole])?;
+    .execute(params![site, hour, known, up, which.known, which.up])?;
     Ok(())
 }
 

@@ -375,10 +375,12 @@ fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> 
     for watcher in watchers {
         let its = all.iter().filter(|seen| seen.source == watcher.source);
         // The last time that all of it was read: it is kept some websites at a time, and a
-        // copy that does not answer may have others. Until there is one, that of before the restart.
-        let last = watcher
-            .whole_at
-            .or(its.clone().map(|seen| seen.read_at).max());
+        // copy that does not answer may have others. Until there is one, what was still
+        // there a day before the last time.
+        let last = watcher.whole_at.or_else(|| {
+            let last = its.clone().map(|seen| seen.read_at).max()?;
+            last.checked_sub(SignedDuration::from_hours(24)).ok()
+        });
         // The store only keeps milliseconds.
         let last = last.map(Timestamp::as_millisecond);
         for seen in its.filter(|seen| Some(seen.read_at.as_millisecond()) >= last) {

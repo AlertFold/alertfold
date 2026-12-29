@@ -14,6 +14,7 @@ use std::{
 
 use alertfold::{
     app::App,
+    checks::Reading,
     config::Config,
     http,
     settings::Secret,
@@ -112,7 +113,8 @@ async fn start(store: &Arc<dyn Store>, sources: &[(&str, Option<String>)], web: 
         );
         if let Some(read) = read {
             text += &format!(
-                "[sources.read]\n{read}\nusername = \"alertfold\"\npassword = {{ env = \"GATUS\" }}\n"
+                "[sources.read]\n{read}\nusername = \"alertfold\"\npassword = {{ env = \"GATUS\" }}\n\
+                 allow_http = true\n"
             );
         }
     }
@@ -320,6 +322,55 @@ async fn a_website_is_there_even_if_its_history_cannot_be_read() {
     let page = running.page(1).await;
     assert_eq!(page["websites"][0]["state"], "up");
     assert_eq!(page["websites"][0]["total"]["checks"], 30);
+}
+
+#[tokio::test]
+async fn a_new_website_waits_for_the_history_of_all_its_copies() {
+    let (one, other) = (
+        Gatus::new(30, 5, |_| true),
+        Gatus::new(4 * 24 * 60, 25, |_| true),
+    );
+    other.fails.store(true, Ordering::Relaxed);
+    let (a, b) = (serve(&one).await, serve(&other).await);
+    let read = || Some(format!("urls = [\"{}\", \"{}\"]", a.uri(), b.uri()));
+    let store = store();
+    let running = start(&store, &[("near", read())], "").await;
+    let page = running.page(7).await;
+    assert_eq!(page["websites"][0]["name"], "Shop");
+    assert_eq!(page["websites"][0]["total"]["checks"], 0);
+
+    // If not, the checks from before the last two days would be lost.
+    drop(running);
+    other.fails.store(false, Ordering::Relaxed);
+    let running = start(&store, &[("near", read())], "").await;
+    let page = running.page(7).await;
+    assert_eq!(page["websites"][0]["total"]["checks"], 30 + 4 * 24 * 60);
+}
+
+#[tokio::test]
+async fn after_a_restart_what_only_a_missing_copy_checks_is_still_there() {
+    let store = store();
+    let site = |id: &str| Reading {
+        site: id.to_owned(),
+        name: id.to_owned(),
+        team: String::new(),
+        checks: Vec::new(),
+        conditions: Vec::new(),
+        certificate_until: None,
+    };
+    let ago = |hours| Timestamp::now() - SignedDuration::from_hours(hours);
+    for (id, hours) in [("gone", 30), ("mail", 2)] {
+        let kept = store.keep_checks("near", vec![site(id)], ago(hours));
+        kept.await.unwrap();
+    }
+    let good = serve(&Gatus::new(10, 5, |_| true)).await;
+    let read = format!("urls = [\"http://127.0.0.1:9\", \"{}\"]", good.uri());
+    let running = start(&store, &[("near", Some(read))], "").await;
+    let page = running.page(1).await;
+    let websites = page["websites"].as_array().unwrap().iter();
+    let mut names: Vec<_> = websites.map(|one| one["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Shop", "mail"]);
 }
 
 #[tokio::test]

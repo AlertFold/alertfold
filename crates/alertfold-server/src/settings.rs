@@ -122,6 +122,9 @@ pub struct Read<S = Secret> {
     pub every: Every,
     pub username: Option<String>,
     pub password: Option<S>,
+    /// Whether the password may go without encryption, as in a private network.
+    #[serde(default)]
+    pub allow_http: bool,
     /// Where people open it.
     pub open: Option<String>,
 }
@@ -201,6 +204,16 @@ impl<S> Read<S> {
         if self.username.is_some() != self.password.is_some() {
             return Err("needs both `username` and `password`, or neither".to_owned());
         }
+        // They were parsed above, and a scheme may be in capitals.
+        let is_open =
+            |url: &String| reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "http");
+        if self.password.is_some() && !self.allow_http && self.addresses().any(is_open) {
+            return Err(
+                "would send the password in the clear: use https://, or `allow_http = true` \
+                 in a private network"
+                    .to_owned(),
+            );
+        }
         if self
             .place
             .as_ref()
@@ -220,6 +233,7 @@ impl<S> Read<S> {
             every: self.every,
             username: self.username,
             password: self.password.map(read).transpose()?,
+            allow_http: self.allow_http,
             open: self.open,
         })
     }

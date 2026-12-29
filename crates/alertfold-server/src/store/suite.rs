@@ -98,6 +98,9 @@ macro_rules! store_suite {
             a_copy_that_stops_leaves_no_gap,
             a_website_that_is_checked_seldom_is_still_known,
             an_hour_is_counted_again_once_it_is_over,
+            two_copies_can_check_at_the_same_time,
+            a_copy_with_another_address_is_not_counted_twice,
+            what_another_source_says_of_an_old_hour_is_added,
             it_is_down_since_the_last_copy_stopped_reaching_it,
             old_checks_are_only_of_new_websites,
             checks_become_hours_and_hours_end,
@@ -3627,6 +3630,53 @@ pub async fn a_website_that_is_checked_seldom_is_still_known<S: Store>(new: impl
     let whole = Minutes { known: 60, up: 60 };
     assert_eq!(hour_of(&store, 12).await, (whole, 1));
     assert_eq!(hour_of(&store, 14).await, (whole, 0));
+}
+
+pub async fn two_copies_can_check_at_the_same_time<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let both = reading((0..60).flat_map(|m| [(m, "a", false), (m, "b", true)]));
+    let kept = store.keep_checks("eu", vec![both], minute_of(60));
+    kept.await.unwrap();
+    let whole = Minutes { known: 60, up: 60 };
+    assert_eq!(hour_of(&store, 0).await, (whole, 120));
+}
+
+pub async fn a_copy_with_another_address_is_not_counted_twice<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let of = |copy, to| reading((0..to).map(move |minute| (minute, copy, minute != 7)));
+    for (reading, now) in [(of("a", 30), 30), (of("b", 60), 60)] {
+        let kept = store.keep_checks("eu", vec![reading], minute_of(now));
+        kept.await.unwrap();
+    }
+    let (minutes, checks) = hour_of(&store, 0).await;
+    assert_eq!((minutes, checks), (Minutes { known: 60, up: 59 }, 60));
+    assert_eq!(
+        store
+            .failures("apps_shop", &["eu".to_owned()], 9)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+pub async fn what_another_source_says_of_an_old_hour_is_added<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let day = 24 * 60;
+    let first = reading((0..60).map(|minute| (minute, "a", minute < 30)));
+    store
+        .keep_checks("eu", vec![first], minute_of(60))
+        .await
+        .unwrap();
+    let now = minute_of(5 * day);
+    store.prune_checks(minute_of(-day), now).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.0, Minutes { known: 60, up: 30 });
+    let second = reading((0..60).map(|minute| (minute, "b", minute >= 30)));
+    store.keep_checks("us", vec![second], now).await.unwrap();
+    assert_eq!(
+        hour_of(&store, 0).await,
+        (Minutes { known: 60, up: 60 }, 120)
+    );
 }
 
 pub async fn an_hour_is_counted_again_once_it_is_over<S: Store>(new: impl AsyncFn() -> S) {
