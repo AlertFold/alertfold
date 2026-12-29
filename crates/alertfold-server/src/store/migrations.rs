@@ -149,7 +149,11 @@ const MIGRATIONS: &[&str] = &[
                AND o.held_until IS NULL
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
-    // 14: what the tools say of each website, also while nothing is wrong.
+    // 14: a server that goes down again and again.
+    "-- The other times that the server was down, if this message told of them before, as
+     -- [[incident, whether they knew of it], ...].
+     ALTER TABLE deliveries ADD COLUMN earlier TEXT;",
+    // 15: what the tools say of each website, also while nothing is wrong.
     "-- How each one was the last time that its source was read.
      CREATE TABLE sites (
          site TEXT NOT NULL,
