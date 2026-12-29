@@ -1,6 +1,10 @@
 //! What to do with the alerts: where they come from and where they go.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
 use alertfold_sdk::{Details, Nature, Severity, SubjectKind};
 use jiff::SignedDuration;
@@ -30,8 +34,31 @@ pub struct Settings<S = Secret> {
     pub places: Vec<Place>,
     /// The other names of some servers, and what runs on them.
     pub servers: Vec<Server>,
+    /// What the pages show.
+    pub pages: Pages,
     /// Everything is invented and nothing may leave. Not in the file: see `demo`.
     pub demo: bool,
+}
+
+/// Each page is there if a source has something for it, unless it is off here.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Pages {
+    pub websites: bool,
+    /// A certificate that ends sooner is shown as a problem.
+    pub certificate_warning: Silence,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            websites: true,
+            certificate_warning: Silence {
+                count: 14,
+                unit: 'd',
+            },
+        }
+    }
 }
 
 /// Where some servers are.
@@ -76,9 +103,165 @@ pub struct Source<S = Secret> {
     pub stale_after_hours: Option<u32>,
     /// Where CrowdSec has its metrics, to know how it is doing.
     pub metrics_url: Option<String>,
+    /// Where to read all that it knows, for the pages. Without it, it only sends alerts.
+    pub read: Option<Read<S>>,
     /// The jobs that report to it. Only for `kind = "jobs"`.
     #[serde(default = "Vec::new")]
     pub jobs: Vec<Job>,
+}
+
+/// A tool that answers with what it knows, in one address or in several.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Read<S = Secret> {
+    pub url: Option<String>,
+    /// Several copies of the same, each with its own history.
+    #[serde(default = "Vec::new")]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub copies: Copies,
+    /// Where it checks from, for people. Without it, the name of the source.
+    pub place: Option<String>,
+    #[serde(default)]
+    pub every: Every,
+    pub username: Option<String>,
+    pub password: Option<S>,
+    /// Whether the password may go without encryption, as in a private network.
+    #[serde(default)]
+    pub allow_http: bool,
+    /// Where people open it.
+    pub open: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Copies {
+    /// One for each address that is written.
+    #[default]
+    One,
+    /// One for each address that the name has, which can change.
+    Dns,
+}
+
+/// Such as "30s" or "5m".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Every(Duration);
+
+impl Every {
+    pub fn duration(self) -> Duration {
+        self.0
+    }
+}
+
+impl Default for Every {
+    fn default() -> Self {
+        Self(Duration::from_secs(60))
+    }
+}
+
+impl TryFrom<String> for Every {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        [('s', 1), ('m', 60)]
+            .into_iter()
+            .find_map(|(unit, size)| {
+                let count: u64 = text.strip_suffix(unit)?.parse().ok()?;
+                let seconds = count.checked_mul(size)?;
+                // With less it is a burden, and with more the pages would be old.
+                (10..=3600)
+                    .contains(&seconds)
+                    .then(|| Self(Duration::from_secs(seconds)))
+            })
+            .ok_or_else(|| format!("{text:?} is not a time from \"10s\" to \"60m\""))
+    }
+}
+
+impl<S> Read<S> {
+    pub fn addresses(&self) -> impl Iterator<Item = &String> {
+        self.url.iter().chain(&self.urls)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.url.is_some() != self.urls.is_empty() {
+            return Err("needs either `url` or `urls`".to_owned());
+        }
+        for url in self.addresses().chain(&self.open) {
+            let parsed = reqwest::Url::parse(url);
+            let Some(url) = parsed
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+            else {
+                return Err("its addresses have to start with http:// or https://".to_owned());
+            };
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err("use `username` and `password`, and not the address".to_owned());
+            }
+            if url.query().is_some() || url.fragment().is_some() {
+                return Err("its addresses cannot have ? or #".to_owned());
+            }
+        }
+        let names: BTreeSet<_> = self.addresses().map(|url| name_of(url)).collect();
+        // Also if it is written in another way.
+        let places = self.addresses().filter_map(|url| {
+            let url = reqwest::Url::parse(url).ok()?;
+            let path = url.path().trim_end_matches('/').to_owned();
+            Some((
+                url.host_str()?.to_owned(),
+                url.port_or_known_default(),
+                path,
+            ))
+        });
+        let places: BTreeSet<_> = places.collect();
+        if names.len().min(places.len()) < self.addresses().count() {
+            return Err("`urls` has the same address twice".to_owned());
+        }
+        if self.copies == Copies::Dns && self.url.is_none() {
+            return Err("`copies = \"dns\"` needs one `url`".to_owned());
+        }
+        if self.username.is_some() != self.password.is_some() {
+            return Err("needs both `username` and `password`, or neither".to_owned());
+        }
+        // They were parsed above, and a scheme may be in capitals.
+        let is_open =
+            |url: &String| reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "http");
+        if self.password.is_some() && !self.allow_http && self.addresses().any(is_open) {
+            return Err(
+                "would send the password in the clear: use https://, or `allow_http = true` \
+                 in a private network"
+                    .to_owned(),
+            );
+        }
+        if self
+            .place
+            .as_ref()
+            .is_some_and(|place| place.trim().is_empty())
+        {
+            return Err("`place` is empty".to_owned());
+        }
+        Ok(())
+    }
+
+    fn try_map<T, E>(self, read: impl FnOnce(S) -> Result<T, E>) -> Result<Read<T>, E> {
+        Ok(Read {
+            url: self.url,
+            urls: self.urls,
+            copies: self.copies,
+            place: self.place,
+            every: self.every,
+            username: self.username,
+            password: self.password.map(read).transpose()?,
+            allow_http: self.allow_http,
+            open: self.open,
+        })
+    }
+}
+
+/// What a copy is called: its address without how to speak with it.
+pub fn name_of(url: &str) -> &str {
+    let name = url.split_once("://").map_or(url, |(_, rest)| rest);
+    name.trim_end_matches('/')
 }
 
 /// Something that has to report every so often.
@@ -641,7 +824,7 @@ impl TelegramConfig {
 
 impl<S> Source<S> {
     /// The same with the secret that `read` gives.
-    pub fn map<T, E>(self, read: impl FnOnce(S) -> Result<T, E>) -> Result<Source<T>, E> {
+    pub fn map<T, E>(self, mut read: impl FnMut(S) -> Result<T, E>) -> Result<Source<T>, E> {
         Ok(Source {
             name: self.name,
             kind: self.kind,
@@ -651,6 +834,7 @@ impl<S> Source<S> {
             allowed_destinations: self.allowed_destinations,
             stale_after_hours: self.stale_after_hours,
             metrics_url: self.metrics_url,
+            read: self.read.map(|one| one.try_map(&mut read)).transpose()?,
             jobs: self.jobs,
         })
     }
@@ -680,6 +864,14 @@ impl<S> Settings<S> {
                         source.name
                     ));
                 }
+            }
+            if let Some(read) = &source.read {
+                let problem = if source.kind == SourceKind::Gatus {
+                    read.validate()
+                } else {
+                    Err("is only for kind = \"gatus\"".to_owned())
+                };
+                problem.map_err(|problem| format!("source {:?}: `read` {problem}", source.name))?;
             }
             let is_jobs = source.kind == SourceKind::Jobs;
             let problem = if is_jobs && source.jobs.is_empty() {
@@ -894,6 +1086,7 @@ impl<S> Settings<S> {
             routes: self.routes,
             places: self.places,
             servers: self.servers,
+            pages: self.pages,
             demo: self.demo,
         })
     }

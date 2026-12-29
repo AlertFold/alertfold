@@ -19,6 +19,10 @@ use super::{
     StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
+    checks::{
+        self, AHEAD, Check, Failure, HOUR, KEPT, Last, Minutes, Moment, OLDEST, Parts, Reading,
+        Seen, Totals, Which,
+    },
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
     modules::attacks::watch,
@@ -1146,6 +1150,148 @@ impl Store for Sqlite {
                 params![before],
             )?;
             Ok(deleted)
+        })
+        .await
+    }
+
+    async fn keep_checks(&self, source: &str, sites: Vec<Reading>, now: Timestamp) -> Result<()> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            for reading in &sites {
+                keep_site(t, &source, reading, now)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn sites(&self) -> Result<Vec<Seen>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached("SELECT * FROM sites ORDER BY site, source")?;
+            let rows = statement.query_map([], seen)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn site_parts(
+        &self,
+        site: Option<String>,
+        from: Timestamp,
+        hours: u32,
+        count: usize,
+    ) -> Result<Parts> {
+        self.run(move |t| {
+            let from = checks::hour(from.as_millisecond());
+            let size = i64::from(hours.max(1)) * HOUR;
+            let to = from + size * i64::try_from(count).unwrap_or(i64::MAX / size);
+            let mut parts = Parts::default();
+            // By website first, which is how they are kept.
+            let mut statement = t.prepare_cached(
+                "SELECT s.site, (h.hour - ?2) / ?3, sum(h.known), sum(h.up)
+                 FROM (SELECT DISTINCT site FROM sites WHERE ?1 IS NULL OR site = ?1) s
+                 CROSS JOIN site_hours h ON h.site = s.site AND h.hour >= ?2 AND h.hour < ?4
+                 GROUP BY 1, 2",
+            )?;
+            let mut rows = statement.query(params![site, from, size, to])?;
+            while let Some(row) = rows.next()? {
+                let minutes = Minutes {
+                    known: row.get(2)?,
+                    up: row.get(3)?,
+                };
+                parts
+                    .minutes
+                    .insert((row.get(0)?, row.get::<_, u32>(1)? as usize), minutes);
+            }
+            let mut statement = t.prepare_cached(
+                "SELECT s.site, h.source, (h.hour - ?2) / ?3,
+                        sum(h.checks), sum(h.ok), sum(h.took), max(h.slowest)
+                 FROM (SELECT DISTINCT site FROM sites WHERE ?1 IS NULL OR site = ?1) s
+                 CROSS JOIN check_hours h ON h.site = s.site AND h.hour >= ?2 AND h.hour < ?4
+                 GROUP BY 1, 2, 3",
+            )?;
+            let mut rows = statement.query(params![site, from, size, to])?;
+            while let Some(row) = rows.next()? {
+                let totals = Totals {
+                    checks: row.get(3)?,
+                    ok: row.get(4)?,
+                    took: row.get(5)?,
+                    slowest: row.get(6)?,
+                };
+                let which = (row.get(0)?, row.get(1)?, row.get::<_, u32>(2)? as usize);
+                parts.checks.insert(which, totals);
+            }
+            Ok(parts)
+        })
+        .await
+    }
+
+    async fn failures(&self, site: &str, sources: &[String], limit: u32) -> Result<Vec<Failure>> {
+        let site = site.to_owned();
+        let sources = to_json(&sources)?;
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT at, source, copy, why FROM checks WHERE site = ?1 AND NOT ok
+                     AND source IN (SELECT value FROM json_each(?2))
+                 ORDER BY at DESC, source LIMIT ?3",
+            )?;
+            let rows = statement.query_map(params![site, sources, limit], |row| {
+                Ok(Failure {
+                    at: exact(row.get(0)?)?,
+                    source: row.get(1)?,
+                    copy: row.get(2)?,
+                    why: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn last_checks(&self, source: &str) -> Result<Vec<(String, String, Timestamp)>> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT site, copy, coalesce((SELECT since FROM missing_checks
+                                              WHERE site = c.site AND source = ?1 AND copy = c.copy),
+                                             max(at))
+                 FROM checks c WHERE source = ?1 GROUP BY site, copy",
+            )?;
+            let rows = statement.query_map(params![source], |row| {
+                Ok((row.get(0)?, row.get(1)?, exact(row.get(2)?)?))
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn prune_checks(&self, before: Timestamp, now: Timestamp) -> Result<()> {
+        self.run(move |t| {
+            // More than what is taken, so that no hour is counted again with only a part of
+            // the checks that say how it was: those just before it, and of a copy that has
+            // few of them, for as long as they are looked for.
+            let from = whole_from(now);
+            t.execute(
+                "DELETE FROM checks WHERE at < ?1",
+                params![(from - KEPT.as_millis() as i64) * 1_000],
+            )?;
+            t.execute(
+                "DELETE FROM checks AS old WHERE at < ?1 AND EXISTS (
+                     SELECT 1 FROM checks
+                     WHERE site = old.site AND source = old.source AND copy = old.copy
+                         AND at > old.at AND at < old.at + ?2
+                     LIMIT 1 OFFSET 1)",
+                params![(from - checks::BEFORE) * 1_000, checks::BEFORE * 1_000],
+            )?;
+            t.execute(
+                "DELETE FROM missing_checks WHERE since < ?1",
+                params![(from - KEPT.as_millis() as i64) * 1_000],
+            )?;
+            let before = before.as_millisecond();
+            t.execute("DELETE FROM check_hours WHERE hour < ?1", params![before])?;
+            t.execute("DELETE FROM site_hours WHERE hour < ?1", params![before])?;
+            t.execute("DELETE FROM sites WHERE read_at < ?1", params![before])?;
+            Ok(())
         })
         .await
     }
@@ -3060,6 +3206,534 @@ fn required<T>(
 
 fn json<T: DeserializeOwned>(row: &Row<'_>, column: &str) -> rusqlite::Result<T> {
     serde_json::from_str(&row.get::<_, String>(column)?).map_err(corrupt)
+}
+
+/// From when each check is kept, in milliseconds: a whole hour.
+fn whole_from(now: Timestamp) -> i64 {
+    let from = now.checked_sub(KEPT).unwrap_or(Timestamp::MIN);
+    checks::hour(from.as_millisecond())
+}
+
+fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestamp) -> Result<()> {
+    let site = &reading.site;
+    let is_known: bool = t
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM check_hours WHERE site = ?1 AND source = ?2)",
+        )?
+        .query_row(params![site, source], |row| row.get(0))?;
+    let from = whole_from(now);
+    let oldest = now.checked_sub(OLDEST).unwrap_or(Timestamp::MIN);
+    let oldest = oldest.as_millisecond();
+    let to = now.as_millisecond() + AHEAD.as_millis() as i64;
+    let mut hours = BTreeSet::new();
+    let mut new = BTreeSet::new();
+    // Those with too few checks to know how often they do them.
+    let mut few = BTreeSet::new();
+    let copies: BTreeSet<_> = reading.checks.iter().map(|check| &check.copy).collect();
+    for copy in copies {
+        if last_moments(t, source, site, copy, i64::MAX / 1_000)?.len() < ENOUGH {
+            few.insert(copy);
+        }
+    }
+    let mut insert = t.prepare_cached(
+        // A copy that comes back with another address says again all that it said. That may be
+        // the address of one from before, and another one may have its own now. Two that check
+        // it in the same microsecond, with the same result, are not expected.
+        "INSERT INTO checks (site, at, source, copy, ok, took, why)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE NOT EXISTS (SELECT 1 FROM checks
+                           WHERE site = ?1 AND at = ?2 AND source = ?3
+                             AND ok = ?5 AND took = ?6 AND why = ?7)
+         ON CONFLICT DO NOTHING",
+    )?;
+    for check in &reading.checks {
+        let at = check.at.as_millisecond();
+        if at > to || at < oldest || is_known && at < from {
+            continue;
+        }
+        let Check {
+            copy,
+            ok,
+            took,
+            why,
+            ..
+        } = check;
+        let at_exactly = check.at.as_microsecond();
+        if insert.execute(params![
+            site,
+            at_exactly,
+            source,
+            copy,
+            ok,
+            took.max(&0),
+            why
+        ])? > 0
+        {
+            hours.insert(checks::hour(at));
+            new.insert(copy);
+        }
+    }
+    let copies = copies_of(t, site)?;
+    for copy in copies.iter().filter(|copy| copy.source == source) {
+        // With more of them it may be known how often it checks, and so for how long the first
+        // ones were true.
+        if new.contains(&copy.name) && few.contains(&copy.name) {
+            hours.insert(checks::hour(copy.first));
+        }
+    }
+    for (copy, since) in &reading.missing {
+        match since {
+            Some(since) => t
+                .prepare_cached("INSERT OR REPLACE INTO missing_checks VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![site, source, copy, since.as_microsecond()])?,
+            None => t
+                .prepare_cached(
+                    "DELETE FROM missing_checks WHERE site = ?1 AND source = ?2 AND copy = ?3",
+                )?
+                .execute(params![site, source, copy])?,
+        };
+    }
+    // Also this one and those that were not over the last time, and those without any check in between:
+    // what was known goes on.
+    let read_at: Option<i64> = t
+        .prepare_cached("SELECT read_at FROM sites WHERE site = ?1 AND source = ?2")?
+        .query_row(params![site, source], |row| row.get(0))
+        .optional()?;
+    let this = checks::hour(now.as_millisecond());
+    let before = read_at.map(checks::hour).filter(|before| *before <= this);
+    // The older ones have their own way below: there may be a year with nothing in it.
+    let first = before.into_iter().chain(hours.first().copied()).min();
+    let first = first.map(|first| first.max(from));
+    if let Some(first) = first {
+        let last = hours.last().map_or(this, |last| this.max(*last));
+        hours.extend((first..=last).step_by(HOUR as usize));
+    }
+    for hour in &hours {
+        let mut hour = *hour;
+        let mut is_known = count_hour(t, source, site, &copies, hour, hour >= from, now)?;
+        while is_known && hour + HOUR < from && !hours.contains(&(hour + HOUR)) {
+            hour += HOUR;
+            is_known = count_hour(t, source, site, &copies, hour, false, now)?;
+        }
+    }
+    keep_seen(t, source, reading, &copies, now)
+}
+
+/// Writes again what an hour was like, from its checks, and says whether its end is known.
+fn count_hour(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    copies: &[CopyOf],
+    hour: i64,
+    is_whole: bool,
+    now: Timestamp,
+) -> Result<bool> {
+    t.prepare_cached(
+        "INSERT INTO check_hours (site, hour, source, checks, ok, took, slowest)
+         SELECT ?1, ?2, ?3, count(*), sum(ok), coalesce(sum(took) FILTER (WHERE ok), 0),
+                coalesce(max(took) FILTER (WHERE ok), 0)
+         FROM checks WHERE site = ?1 AND at >= ?4 AND at < ?5 AND source = ?3
+         HAVING count(*) > 0
+         ON CONFLICT DO UPDATE SET checks = excluded.checks, ok = excluded.ok,
+             took = excluded.took, slowest = excluded.slowest",
+    )?
+    .execute(params![
+        site,
+        hour,
+        source,
+        hour * 1_000,
+        (hour + HOUR) * 1_000
+    ])?;
+    let lines = moments(t, site, copies, hour)?;
+    let mut which = checks::minutes(&lines, hour, now.as_millisecond());
+    // Only what these checks say: what others said is written already.
+    let goes_on = which.known >> 59 & 1 == 1;
+    if !is_whole {
+        // The checks of other sources in an old hour may be gone, but not what they said.
+        let before = t
+            .prepare_cached("SELECT known_in, up_in FROM site_hours WHERE site = ?1 AND hour = ?2")?
+            .query_row(params![site, hour], |row| {
+                Ok(Which {
+                    known: row.get(0)?,
+                    up: row.get(1)?,
+                })
+            })
+            .optional()?;
+        which = which.and(before.unwrap_or_default());
+    }
+    let Minutes { known, up } = which.count();
+    t.prepare_cached(
+        "INSERT OR REPLACE INTO site_hours (site, hour, known, up, known_in, up_in)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?
+    .execute(params![site, hour, known, up, which.known, which.up])?;
+    Ok(goes_on)
+}
+
+/// A copy of a source, with its first and last checks of a website that are kept.
+struct CopyOf {
+    source: String,
+    name: String,
+    first: i64,
+    last: i64,
+}
+
+/// From one to the next one, as each of them may have thousands of checks.
+fn copies_of(t: &Transaction<'_>, site: &str) -> Result<Vec<CopyOf>> {
+    let mut next = t.prepare_cached(
+        "SELECT source, copy, at / 1000 FROM checks
+         WHERE site = ?1 AND (source, copy) > (?2, ?3)
+         ORDER BY source, copy, at LIMIT 1",
+    )?;
+    let mut last = t.prepare_cached(
+        "SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND copy = ?3",
+    )?;
+    let mut copies: Vec<CopyOf> = Vec::new();
+    loop {
+        let (source, name) = copies
+            .last()
+            .map_or(("", ""), |copy| (&copy.source, &copy.name));
+        let found = next
+            .query_row(params![site, source, name], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        let Some((source, name, first)) = found else {
+            return Ok(copies);
+        };
+        let last = last.query_row(params![site, source, name], |row| row.get(0))?;
+        copies.push(CopyOf {
+            source,
+            name,
+            first,
+            last,
+        });
+    }
+}
+
+/// What each copy of each source saw in an hour, and for some time before.
+fn moments(
+    t: &Transaction<'_>,
+    site: &str,
+    copies: &[CopyOf],
+    hour: i64,
+) -> Result<Vec<Vec<Moment>>> {
+    let end = hour + HOUR;
+    let mut lines: BTreeMap<(String, String), Vec<Moment>> = BTreeMap::new();
+    let mut statement = t.prepare_cached(
+        "SELECT source, copy, at, ok FROM checks WHERE site = ?1 AND at >= ?2 AND at < ?3
+         ORDER BY at",
+    )?;
+    let from = (hour - checks::BEFORE) * 1_000;
+    let mut rows = statement.query(params![site, from, end * 1_000])?;
+    while let Some(row) = rows.next()? {
+        let moment = Moment {
+            at: row.get::<_, i64>(2)?.div_euclid(1_000),
+            ok: row.get(3)?,
+        };
+        lines
+            .entry((row.get(0)?, row.get(1)?))
+            .or_default()
+            .push(moment);
+    }
+    // One may check it every few hours, whatever the others do.
+    let kept = hour - KEPT.as_millis() as i64;
+    for copy in copies {
+        let which = (copy.source.clone(), copy.name.clone());
+        let is_enough = lines.get(&which).is_some_and(|line| line.len() > 1);
+        if !is_enough && copy.first < end && copy.last >= kept {
+            // All of them, or there may be too few to know how often it checks.
+            let mut line = last_moments(t, &copy.source, site, &copy.name, end)?;
+            if line.len() < ENOUGH {
+                line.extend(next_moments(t, copy, site, end, ENOUGH - line.len())?);
+            }
+            if !line.is_empty() {
+                lines.insert(which, line);
+            }
+        }
+    }
+    Ok(lines.into_values().collect())
+}
+
+/// How many checks tell how often a copy does them.
+const ENOUGH: usize = 5;
+
+/// The first checks of a copy from `start` on.
+fn next_moments(
+    t: &Transaction<'_>,
+    copy: &CopyOf,
+    site: &str,
+    start: i64,
+    count: usize,
+) -> Result<Vec<Moment>> {
+    let mut statement = t.prepare_cached(
+        "SELECT at / 1000, ok FROM checks INDEXED BY checks_by_copy
+         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at >= ?4
+         ORDER BY at LIMIT ?5",
+    )?;
+    let which = params![site, copy.source, copy.name, start * 1_000, count as i64];
+    let moments = statement.query_map(which, |row| {
+        Ok(Moment {
+            at: row.get(0)?,
+            ok: row.get(1)?,
+        })
+    })?;
+    Ok(moments.collect::<std::result::Result<_, _>>()?)
+}
+
+/// The last checks of a copy before `end`. Some of them, to know how often it checks also
+/// if it has just come back.
+fn last_moments(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    copy: &str,
+    end: i64,
+) -> Result<Vec<Moment>> {
+    let mut statement = t.prepare_cached(
+        "SELECT at / 1000, ok FROM checks INDEXED BY checks_by_copy
+         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4
+         ORDER BY at DESC LIMIT ?5",
+    )?;
+    let which = params![site, source, copy, end * 1_000, ENOUGH as i64];
+    let moments = statement.query_map(which, |row| {
+        Ok(Moment {
+            at: row.get(0)?,
+            ok: row.get(1)?,
+        })
+    })?;
+    let mut moments: Vec<_> = moments.collect::<std::result::Result<_, _>>()?;
+    moments.reverse();
+    Ok(moments)
+}
+
+/// How the website is now, from the last checks of each copy: one that reaches it is enough.
+fn keep_seen(
+    t: &Transaction<'_>,
+    source: &str,
+    reading: &Reading,
+    copies: &[CopyOf],
+    now: Timestamp,
+) -> Result<()> {
+    let site = &reading.site;
+    let mut gaps = BTreeMap::new();
+    let mut newest: Vec<(String, (Moment, i64, String))> = Vec::new();
+    for copy in copies.iter().filter(|copy| copy.source == source) {
+        let moments = last_moments(t, source, site, &copy.name, copy.last + 1)?;
+        let Some(last) = moments.last() else { continue };
+        let (took, why) = t
+            .prepare_cached(
+                "SELECT took, why FROM checks INDEXED BY checks_by_copy
+                 WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at >= ?4
+                 ORDER BY at DESC LIMIT 1",
+            )?
+            .query_row(params![site, source, copy.name, last.at * 1_000], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        newest.push((copy.name.clone(), (*last, took, why)));
+        gaps.insert(copy.name.clone(), checks::gap(&moments));
+    }
+    let last_at = newest.iter().map(|(_, (moment, ..))| moment.at).max();
+    // A copy that stopped says nothing of now, each one by how often it checks. If all of them
+    // did, how it was then.
+    let is_true = |(copy, (moment, ..)): &(String, (Moment, i64, String)), at: i64| {
+        checks::is_true(moment.at, gaps[copy], at)
+    };
+    let now_at = now.as_millisecond();
+    let at = if newest.iter().any(|one| is_true(one, now_at)) {
+        Some(now_at)
+    } else {
+        last_at
+    };
+    newest.retain(|one| at.is_some_and(|at| is_true(one, at)));
+    let ok = newest.iter().any(|(_, (moment, ..))| moment.ok);
+    newest.retain(|(_, (moment, ..))| moment.ok == ok);
+    newest.sort_by_key(|(_, (moment, ..))| moment.at);
+    let copies: Vec<_> = newest.iter().map(|(copy, _)| copy.clone()).collect();
+    let gap = copies.iter().map(|copy| gaps[copy]).max().unwrap_or(0);
+    // Not from the last check of all: it may be of one that says something else.
+    let until = newest
+        .iter()
+        .map(|(copy, (moment, ..))| moment.at + checks::lasts(gaps[copy]));
+    let until = until.max();
+    let said = newest.into_iter().map(|(_, last)| last);
+    let said = said.max_by_key(|(moment, ..)| moment.at);
+    let before = t
+        .prepare_cached("SELECT * FROM sites WHERE site = ?1 AND source = ?2")?
+        .query_row(params![site, source], seen)
+        .optional()?;
+    let last = before.as_ref().and_then(|before| before.last.as_ref());
+    let same = last.filter(|last| last.ok == ok);
+    // Those of the last copy that says the same as the website, and is not from long ago.
+    let met = reading.conditions.iter().filter(|(copy, met)| {
+        copies.contains(copy) && !met.is_empty() && met.iter().all(|one| one.ok) == ok
+    });
+    let met = met.max_by_key(|(copy, _)| copies.iter().position(|one| one == copy));
+    let conditions: &[_] = match (met, &before) {
+        (Some((_, met)), _) => met,
+        (None, Some(before)) if same.is_some() => &before.conditions,
+        // Better none than those that say the opposite.
+        _ => &[],
+    };
+    // It may have been up between two times that it was read.
+    let reached: Option<i64> = t
+        .prepare_cached("SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok")?
+        .query_row(params![site, source], |row| row.get(0))?;
+    let same = same.filter(|last| ok || reached <= Some(last.since.as_millisecond()));
+    let since = match same {
+        Some(last) => Some(last.since.as_millisecond()),
+        None if ok => up_since(t, source, site, &copies)?.or(last_at),
+        None => down_since(t, source, site, &gaps)?.or(last_at),
+    };
+    let from = same.map(|last| last.at.as_millisecond());
+    // Nobody knows how it was while nobody checked it.
+    let since = since.max(heard_since(t, source, site, from, gap)?);
+    // Those checks may be gone.
+    let reached = reached.or(last
+        .and_then(|last| last.reached)
+        .map(Timestamp::as_millisecond));
+    let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));
+    t.prepare_cached(
+        "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at,
+                                       true_until, gap, ok, since, reached, took, why, conditions,
+                                       certificate_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        site,
+        source,
+        reading.name,
+        reading.team,
+        now.as_millisecond(),
+        last_at,
+        until,
+        gap,
+        ok,
+        since,
+        reached,
+        took.filter(|_| ok),
+        why,
+        to_json(&conditions)?,
+        reading.certificate_until.map(Timestamp::as_millisecond),
+    ])?;
+    Ok(())
+}
+
+/// Since when it is up: since the first of these copies reached it.
+fn up_since(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    copies: &[String],
+) -> Result<Option<i64>> {
+    let mut statement = t.prepare_cached(
+        "SELECT min(at) / 1000 FROM checks
+         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND ok
+             AND at > coalesce((SELECT max(at) FROM checks
+                                WHERE site = ?1 AND source = ?2 AND copy = ?3 AND NOT ok), 0)",
+    )?;
+    let mut found = Vec::new();
+    for copy in copies {
+        let since: Option<i64> =
+            statement.query_row(params![site, source, copy], |row| row.get(0))?;
+        found.extend(since);
+    }
+    Ok(found.into_iter().min())
+}
+
+/// Since when it is down: since what the last copy that reached it said was no longer true.
+/// One that never did may have started while it was down already.
+fn down_since(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    gaps: &BTreeMap<String, i64>,
+) -> Result<Option<i64>> {
+    let mut statement = t.prepare_cached(
+        "SELECT reached / 1000,
+                (SELECT min(at) FROM checks
+                 WHERE site = ?1 AND source = ?2 AND copy = one.copy
+                     AND at > coalesce(reached, 0)) / 1000,
+                copy
+         FROM (SELECT copy, max(at) FILTER (WHERE ok) AS reached FROM checks
+               WHERE site = ?1 AND source = ?2 GROUP BY copy) one",
+    )?;
+    let copies = statement.query_map(params![site, source], |row| {
+        Ok((
+            row.get::<_, Option<i64>>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let (mut last, mut first) = (None, None);
+    for copy in copies {
+        match copy? {
+            (Some(reached), failed, copy) => {
+                let gap = gaps.get(&copy).copied().unwrap_or_default();
+                let until = reached + checks::lasts(gap);
+                last = last.max(Some(failed.map_or(until, |failed| failed.min(until))));
+            }
+            (None, failed, _) => first = [first, failed].into_iter().flatten().min(),
+        }
+    }
+    Ok(last.or(first))
+}
+
+/// The first check after the last time that nobody checked it for long, if there was one
+/// since the check of `from`, which may no longer be kept.
+fn heard_since(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    from: Option<i64>,
+    gap: i64,
+) -> Result<Option<i64>> {
+    let least = checks::lasts(gap).max(checks::SILENCE);
+    let since = t
+        .prepare_cached(
+            "SELECT max(at) / 1000 FROM (
+                 SELECT at, lag(at) OVER (ORDER BY at) AS before FROM checks
+                 WHERE site = ?1 AND source = ?2 AND at >= coalesce(?3, 0))
+             WHERE at - coalesce(before, ?3) > ?4",
+        )?
+        .query_row(
+            params![site, source, from.map(|from| from * 1_000), least * 1_000],
+            |row| row.get(0),
+        )?;
+    Ok(since)
+}
+
+fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {
+    let at = |name| row.get::<_, Option<i64>>(name)?.map(time).transpose();
+    let last = match at("checked_at")? {
+        Some(checked) => Some(Last {
+            at: checked,
+            ok: row.get("ok")?,
+            since: at("since")?.unwrap_or(checked),
+            reached: at("reached")?,
+            took: row.get("took")?,
+            why: row.get("why")?,
+            gap: row.get("gap")?,
+            until: at("true_until")?.unwrap_or(checked),
+        }),
+        None => None,
+    };
+    Ok(Seen {
+        site: row.get("site")?,
+        source: row.get("source")?,
+        name: row.get("name")?,
+        team: row.get("team")?,
+        read_at: time(row.get("read_at")?)?,
+        last,
+        conditions: json(row, "conditions")?,
+        certificate_until: at("certificate_until")?,
+    })
+}
+
+/// Of those that are kept in microseconds.
+fn exact(at: i64) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_microsecond(at).map_err(corrupt)
 }
 
 fn to_json(value: &impl serde::Serialize) -> rusqlite::Result<String> {

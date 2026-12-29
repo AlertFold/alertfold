@@ -4,6 +4,7 @@ import { Shell } from '@/components/shell'
 import { type AttackFilter, readAttackFilter } from '@/lib/attacks'
 import { type Filter, readFilter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
+import { isOnly, type Only } from '@/lib/websites'
 import { AlertPage } from './routes/alert'
 import { Alerts } from './routes/alerts'
 import { Destinations, Sources } from './routes/config'
@@ -13,6 +14,7 @@ import { Dashboard, DASHBOARD_RANGES } from './routes/dashboard'
 import { Playground } from './routes/playground'
 import { Software } from './routes/software'
 import { Trends, TRENDS_RANGES } from './routes/trends'
+import { WebsitePage, Websites, WEBSITES_RANGES } from './routes/websites'
 
 type Search = Record<string, unknown>
 
@@ -68,6 +70,22 @@ const alert = createRoute({
   component: AlertPage,
 })
 
+const websites = createRoute({
+  getParentRoute: () => root,
+  path: '/websites',
+  validateSearch: (search: Search): { days?: number; only?: Only } => ({
+    ...days(search.days, WEBSITES_RANGES),
+    ...(isOnly(search.only) ? { only: search.only } : {}),
+  }),
+  component: Websites,
+})
+const website = createRoute({
+  getParentRoute: () => root,
+  path: '/websites/$site',
+  validateSearch: (search: Search): { days?: number } => days(search.days, WEBSITES_RANGES),
+  component: WebsitePage,
+})
+
 const attacks = createRoute({
   getParentRoute: () => root,
   path: '/attacks',
@@ -114,6 +132,8 @@ export const router = createRouter({
     trends,
     alerts,
     alert,
+    websites,
+    website,
     software,
     attacks.addChildren(attacksPages),
     crowdsec,

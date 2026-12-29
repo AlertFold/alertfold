@@ -625,6 +625,16 @@ impl Story {
             .service("wiki")
             .link("Open in Gatus", "https://status.example.com/wiki");
         self.repeats("gatus", &certificate, -2 * DAY, 3 * HOUR);
+
+        // From Lisbon it works.
+        let media = "media does not answer from Singapore";
+        let media = Details::new("media-now", Nature::Outage, Warning, media)
+            .summary("media.example.com does not answer in 10 seconds")
+            .service("media")
+            .label("group", "shop")
+            .label("probe", "singapore")
+            .link("Open in Gatus", "https://status.example.com/media");
+        self.repeats("gatus-singapore", &media, -42 * MINUTE, 5 * MINUTE);
     }
 
     /// Several tools say something of the same images.
@@ -704,7 +714,7 @@ impl Story {
 fn about(source: &str, details: &Details) -> Vec<Subject> {
     let service = details.service.as_deref().unwrap_or_default();
     let site = match service {
-        "shop" | "api" | "wiki" => format!("{service}.example.com"),
+        "shop" | "api" | "wiki" | "media" => format!("{service}.example.com"),
         _ => service.to_owned(),
     };
     let server = details

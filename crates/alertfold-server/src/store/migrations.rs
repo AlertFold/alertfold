@@ -153,7 +153,79 @@ const MIGRATIONS: &[&str] = &[
     "-- The other times that the server was down, if this message told of them before, as
      -- [[incident, whether they knew of it], ...].
      ALTER TABLE deliveries ADD COLUMN earlier TEXT;",
-    // 15: what several copies of the same tool say.
+    // 15: what the tools say of each website, also while nothing is wrong.
+    "-- How each one was the last time that its source was read.
+     CREATE TABLE sites (
+         site TEXT NOT NULL,
+         source TEXT NOT NULL,
+         name TEXT NOT NULL,
+         -- Empty if it is in none.
+         team TEXT NOT NULL,
+         -- When the source last said that it checks it.
+         read_at INTEGER NOT NULL,
+         checked_at INTEGER,
+         -- Until when the checks that say how it is do.
+         true_until INTEGER,
+         -- Usual time between two checks.
+         gap INTEGER NOT NULL,
+         ok INTEGER NOT NULL,
+         -- Since when it is so.
+         since INTEGER,
+         -- The last time that it was reached, if it ever was.
+         reached INTEGER,
+         took INTEGER,
+         why TEXT NOT NULL,
+         conditions TEXT NOT NULL,
+         certificate_until INTEGER,
+         PRIMARY KEY (site, source)
+     ) STRICT, WITHOUT ROWID;
+     -- Each check of the last days. In microseconds, so that the same one read twice is
+     -- one. Two copies may check at the same time.
+     CREATE TABLE checks (
+         site TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         source TEXT NOT NULL,
+         -- Which of the programs that answer for the source did it.
+         copy TEXT NOT NULL,
+         ok INTEGER NOT NULL,
+         took INTEGER NOT NULL,
+         why TEXT NOT NULL,
+         PRIMARY KEY (site, at, source, copy)
+     ) STRICT, WITHOUT ROWID;
+     -- For the last ones of each copy.
+     CREATE INDEX checks_by_copy ON checks (site, source, copy, at);
+     -- Whose history could not be read, and since when some checks may be missing.
+     CREATE TABLE missing_checks (
+         site TEXT NOT NULL,
+         source TEXT NOT NULL,
+         copy TEXT NOT NULL,
+         since INTEGER NOT NULL,
+         PRIMARY KEY (site, source, copy)
+     ) STRICT, WITHOUT ROWID;
+     -- The same by hour, for as long as alerts are kept.
+     CREATE TABLE check_hours (
+         site TEXT NOT NULL,
+         hour INTEGER NOT NULL,
+         source TEXT NOT NULL,
+         checks INTEGER NOT NULL,
+         ok INTEGER NOT NULL,
+         -- Of those that went well: all their time, and that of the slowest.
+         took INTEGER NOT NULL,
+         slowest INTEGER NOT NULL,
+         PRIMARY KEY (site, hour, source)
+     ) STRICT, WITHOUT ROWID;
+     -- In how many minutes something is known, and in how many some source reached it.
+     CREATE TABLE site_hours (
+         site TEXT NOT NULL,
+         hour INTEGER NOT NULL,
+         known INTEGER NOT NULL,
+         up INTEGER NOT NULL,
+         -- Which ones they are, a bit for each: what another source says later is added.
+         known_in INTEGER NOT NULL,
+         up_in INTEGER NOT NULL,
+         PRIMARY KEY (site, hour)
+     ) STRICT, WITHOUT ROWID;",
+    // 16: what several copies of the same tool say.
     "-- Only of what is open.
      CREATE TABLE copies (
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,

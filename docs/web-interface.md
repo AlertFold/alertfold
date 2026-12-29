@@ -14,6 +14,33 @@ are kept in the URL, so you can bookmark a view such as `/alerts?nature=security
 The page of an alert also lists the [related ones](sources.md#related-alerts), whichever tool
 sent them.
 
+## Websites
+
+If a source has a [`[sources.read]`](sources.md#reading-its-checks) section, the page at
+`/websites` shows how each website is, also while nothing is wrong:
+
+- **Uptime**: how much of the time the website answered to somebody. If it fails from one
+  place and works from another, it counts as up. It is counted in minutes, so a failure of a
+  few seconds may only show in the failed checks. Periods without checks are left out.
+- **Response time** from each place, and the share of its checks that went well.
+- **Certificate**: how many days it has left.
+
+Those that are down, or that only some places reach, come first. The page of each website
+adds its alerts, its latest failed checks and what is checked. It also warns
+you when the checks of every place have failed for 15 minutes and no alert about it is open,
+which usually means that Gatus isn't sending them. If the checks stop, the website is shown as
+not checked lately instead.
+
+Each check is kept for two days, or up to four if there are few of them, and then the totals
+of each hour for as long as `retention_days` says. To change when a certificate is shown as a
+problem, or to hide the page and stop reading:
+
+```toml
+[web.pages]
+certificate_warning = "30d" # 14d by default
+websites = false
+```
+
 ## Attacks
 
 If you have a source of kind `crowdsec` or `fail2ban`, the page at `/attacks` shows who

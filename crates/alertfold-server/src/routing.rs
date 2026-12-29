@@ -61,6 +61,7 @@ mod tests {
             allowed_destinations,
             stale_after_hours: None,
             metrics_url: None,
+            read: None,
             jobs: Vec::new(),
         };
         let destination = |name: &str| Destination {
@@ -85,6 +86,7 @@ mod tests {
             routes: toml::from_str::<Routes>(routes).unwrap().routes,
             places: Vec::new(),
             servers: Vec::new(),
+            pages: crate::settings::Pages::default(),
             demo: false,
         }
     }

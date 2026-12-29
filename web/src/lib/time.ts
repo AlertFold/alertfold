@@ -17,6 +17,10 @@ export function duration(ms: number, t: Translate) {
 export const ago = (at: string, now = Date.now(), t: Translate) =>
   t('time-ago', { duration: duration(now - Date.parse(at), t) })
 
+/** How long it has been so. */
+export const lasting = (since: string, now = Date.now(), t: Translate) =>
+  duration(now - Date.parse(since), t)
+
 export const left = (until: string, now = Date.now(), t: Translate) =>
   duration(Date.parse(until) - now, t)
 

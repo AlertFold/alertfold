@@ -570,3 +570,85 @@ origin-capi = Lista comunitaria
 origin-cscli = Añadido a mano
 origin-lists = Otras listas de bloqueo
 origin-console = Consola de CrowdSec
+
+## Websites
+websites-title = Webs
+websites-all = Todas las webs
+websites-see-all = Ver las webs
+websites-empty-config = Ninguna fuente dice cómo están tus webs. Deja que Alertfold lea tu Gatus:
+websites-empty-hidden = Si ya lo hace, la página está oculta con
+websites-headline-none = Aún no hay webs
+websites-not-asked = No se han podido pedir las webs. Se vuelve a intentar solo.
+websites-outdated = No se han podido volver a pedir las webs.
+websites-headline-up = Todas las webs funcionan
+websites-headline-some = { $count ->
+    [one] { $count } web funciona, y del resto no se sabe nada
+   *[other] { $count } webs funcionan, y del resto no se sabe nada
+}
+websites-headline-unknown = Ahora no se sabe nada de las webs
+websites-headline-down = { $count ->
+    [one] { $count } web caída
+   *[other] { $count } webs caídas
+}
+websites-headline-partial = { $count ->
+    [one] { $count } web falla desde algunos sitios
+   *[other] { $count } webs fallan desde algunos sitios
+}
+websites-wrong = Con problemas
+websites-no-group = Otras
+websites-none-so = Ahora no hay ninguna así.
+websites-only-all = Todas
+websites-only-down = Caídas
+websites-only-partial = Solo desde algunos sitios
+websites-only-certificate = El certificado caduca pronto
+websites-not-read = { $place }: no se ha podido leer desde hace { $duration }.
+websites-uptime = Disponible
+websites-uptime-of = Disponible el { $uptime }
+websites-response = Tiempo de respuesta
+websites-certificate = Certificado
+websites-certificate-over = Caducado
+websites-certificates-soon = { $count ->
+    [one] { $count } certificado caduca pronto
+   *[other] { $count } certificados caducan pronto
+}
+websites-days = { $count ->
+    [one] { $count } día
+   *[other] { $count } días
+}
+websites-state-up = Funciona
+websites-state-down = Caída
+websites-state-down-for = Caída desde hace { $duration }
+websites-state-partial = Falla desde { $places }
+websites-state-unknown = Sin comprobar últimamente
+websites-untold-short = sin alerta
+websites-untold = No ha llegado ninguna alerta de esto. Comprueba que su fuente las envía aquí.
+websites-no-checks = Sin comprobaciones
+websites-part-down = Caída durante { $duration }
+websites-part-down-some = { $count ->
+    [one] { $count } web estuvo caída
+   *[other] { $count } webs estuvieron caídas
+}
+websites-part-failed = Fallaron { $failed } de { $count } comprobaciones
+websites-part-well = Todas las comprobaciones fueron bien
+websites-part-took = { $time } de media
+websites-bars = Algo falló en { $failed } de { $count } partes del tiempo
+websites-bars-last = La última vez fue { $when }: { $what }
+websites-line = Tiempo de respuesta desde { $place }
+websites-view-down = No llega a ella
+websites-view-last = Última comprobación { $ago }
+websites-reached = Fueron bien el { $share } de { $count } comprobaciones
+websites-open = Abrir
+websites-alerts = Alertas
+websites-no-alerts = Ninguna en este tiempo.
+websites-lasted = Duró { $duration }
+websites-still-open = Sigue abierta
+websites-failures = Últimas comprobaciones fallidas
+websites-no-failures = Ninguna en los últimos dos días.
+websites-conditions = Qué se comprueba
+websites-condition-met = Se cumple
+websites-condition-failed = No se cumple
+websites-gone = Ninguna fuente comprueba ahora esta web.
+websites-band-uptime = { $days ->
+    [one] Disponibles el { $uptime } de 24 horas
+   *[other] Disponibles el { $uptime } de { $days } días
+}
