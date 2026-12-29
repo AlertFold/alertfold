@@ -10,10 +10,10 @@ export function Area(props: {
   children: ReactNode
 }) {
   return (
-    <main className="mx-auto max-w-[90rem] px-4 pt-5 pb-20 lg:px-8">
+    <main className="mx-auto max-w-page px-4 pt-6 pb-20 lg:px-8">
       <h1 className="sr-only">{props.title}</h1>
       {(props.tabs || props.actions) && (
-        <div className="mb-7 flex min-h-8 flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="mb-8 flex min-h-8 flex-wrap items-center justify-between gap-x-6 gap-y-3">
           {props.tabs && (
             <nav aria-label={props.title} className="flex max-w-full gap-5 overflow-x-auto">
               {props.tabs}
@@ -59,5 +59,5 @@ export function Panel(props: {
 
 /** Where there is nothing, and what to do about it. */
 export const Empty = ({ children }: { children: ReactNode }) => (
-  <p className="max-w-[60ch] py-6 text-lg text-muted-foreground">{children}</p>
+  <p className="max-w-prose py-6 text-lg text-muted-foreground">{children}</p>
 )

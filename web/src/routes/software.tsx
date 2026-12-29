@@ -56,7 +56,7 @@ function Overview({ data }: { data: Data }) {
           ? t('software-headline-none-need', { count: toDo.length })
           : t('software-headline', { count: needs })}
       </p>
-      <p className="mt-2 mb-8 max-w-[70ch] text-muted-foreground">{t('software-note', { days: data.days })}</p>
+      <p className="mt-2 mb-8 max-w-prose text-muted-foreground">{t('software-note', { days: data.days })}</p>
       <div className="grid gap-14">
         {toDo.length > 0 && (
           <Panel title={t('software-to-do')}>
@@ -219,7 +219,7 @@ function Flaws({ flaws, total, cut }: { flaws: Flaw[]; total: number; cut: boole
   const { locale, t } = useI18n()
   return (
     <Panel title={t('software-flaws')}>
-      <p className="mb-3 max-w-[70ch] text-muted-foreground">
+      <p className="mb-3 max-w-prose text-muted-foreground">
         {t('software-flaws-note')}
         {cut && ` ${t('software-flaws-cut')}`}
       </p>

@@ -42,13 +42,13 @@ export function Dashboard() {
 
   return (
     <Area title={t('nav-now')}>
-      <div className="mt-4 mb-8">
+      <div className="mb-8">
         {open ? <Headline open={open} /> : <Skeleton className="h-10 w-80" />}
-        <p className="mt-2 min-h-6 max-w-[80ch] text-muted-foreground">
+        <p className="mt-2 min-h-6 max-w-prose text-muted-foreground">
           {history && <Story days={days} history={history} />}
         </p>
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-14">
+      <div className="grid grid-cols-1 gap-14">
         {open && open.length > 0 && <Open incidents={open} />}
         <Panel
           title={t('dashboard-last-period', { days })}
@@ -86,7 +86,7 @@ function Open({ incidents }: { incidents: Incident[] }) {
   const more = incidents.length - FEW
   return (
     <section aria-label={t('dashboard-open-now')}>
-      <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
+      <ul className="grid grid-cols-1 gap-1">
         {sorted.slice(0, FEW).map((incident) => (
           <li key={incident.id}>
             <Strip incident={incident} big={big && urgent(incident)} />

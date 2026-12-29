@@ -121,7 +121,7 @@ function Found({ days, history }: { days: number; history: History }) {
             </Table>
           </Panel>
           <Panel title={t('trends-loudest')}>
-            <ol className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+            <ol className="grid grid-cols-1 gap-2.5">
               {loud.map((row) => (
                 <li key={row.source + row.name}>
                   <div className="flex justify-between narrow gap-4">

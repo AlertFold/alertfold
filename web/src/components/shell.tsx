@@ -27,6 +27,8 @@ import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
 import { Logo, LogoMark } from './logo'
 
+const BANNER = 'mx-auto max-w-page px-4 py-2 lg:px-8'
+
 /** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
   const { locale, t, setLocale, loadError, clearLoadError } = useI18n()
@@ -51,18 +53,18 @@ export function Shell() {
   return (
     <div className="lg:grid lg:grid-cols-[5rem_minmax(0,1fr)]">
       <header className="on-bar bg-bar text-bar-foreground lg:sticky lg:top-0 lg:z-30 lg:h-dvh lg:self-start lg:overflow-y-auto">
-        <div className="flex flex-wrap items-center gap-x-4 px-4 lg:min-h-full lg:flex-col lg:flex-nowrap lg:px-0 lg:pb-3">
+        <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 lg:flex lg:min-h-full lg:flex-col lg:gap-0 lg:pb-3">
           <Link
             to="/"
             aria-label="Alertfold"
-            className="py-3 focus-visible:-outline-offset-3 focus-visible:outline-current lg:p-4"
+            className="py-3 pl-4 focus-visible:-outline-offset-3 focus-visible:outline-current lg:p-4"
           >
             <Logo className="h-6 w-auto lg:hidden" />
             <LogoMark className="h-7 w-auto max-lg:hidden" />
           </Link>
           <nav
             aria-label={t('nav-areas')}
-            className="order-last -mx-2 flex w-[calc(100%+1rem)] overflow-x-auto lg:order-none lg:mx-0 lg:w-full lg:flex-col lg:overflow-visible"
+            className="order-last col-span-2 flex overflow-x-auto px-2 lg:order-none lg:col-auto lg:w-full lg:flex-col lg:overflow-visible lg:px-0"
           >
             <Item to="/" icon={Activity} title={t('nav-now')} active={pathname === '/'} />
             <Item
@@ -111,7 +113,7 @@ export function Shell() {
               active={inside(pathname, '/config') || inside(pathname, '/playground')}
             />
           </nav>
-          <div className="flex flex-1 items-center justify-end gap-1 lg:flex-col lg:pt-4">
+          <div className="flex flex-1 items-center justify-end gap-1 pr-2 lg:flex-col lg:pr-0 lg:pt-4">
             <LanguageMenu locale={locale} label={t('shell-language')} onChange={setLocale} />
             {/* `theme.js` of the server does it. */}
             <button
@@ -119,7 +121,7 @@ export function Shell() {
               data-switch-theme
               aria-label={t('shell-theme-toggle')}
               title={t('shell-theme-toggle')}
-              className="-mr-2 grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted lg:mr-0 hover:text-bar-foreground focus-visible:outline-current"
+              className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-sm text-bar-muted hover:text-bar-foreground focus-visible:outline-current"
             >
               <Moon className="size-4.5 dark:hidden" aria-hidden />
               <Sun className="hidden size-4.5 dark:block" aria-hidden />
@@ -130,14 +132,14 @@ export function Shell() {
       <div className="min-w-0">
         {data?.demo && (
           <p className="border-b bg-card">
-            <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
+            <span className={cn(BANNER, 'block')}>
               {t('shell-demo-banner')}
             </span>
           </p>
         )}
         {loadError && (
           <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
-            <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+            <div className={cn(BANNER, 'flex flex-wrap items-center gap-3')}>
               <p className="flex-1">{t('shell-language-error')}</p>
               <Button size="sm" variant="outline" onClick={clearLoadError}>
                 {t('shell-dismiss')}
@@ -147,7 +149,7 @@ export function Shell() {
         )}
         {isError && (
           <div role="alert" className="bg-critical text-white">
-            <div className="mx-auto flex max-w-[90rem] flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
+            <div className={cn(BANNER, 'flex flex-wrap items-center gap-3')}>
               <p className="flex-1">
                 {t('shell-offline-banner')}
                 {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
@@ -160,7 +162,7 @@ export function Shell() {
         )}
         {failing.length > 0 && (
           <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
-            <span className="mx-auto block max-w-[90rem] px-4 py-2 lg:px-8">
+            <span className={cn(BANNER, 'block')}>
               {t('shell-failing-destinations', {
                 destinations: listFormat(locale, failing.map((destination) => destination.name)),
               })}{' '}
@@ -256,6 +258,7 @@ function Item(props: {
       aria-current={active ? 'page' : undefined}
       activeProps={{ 'aria-current': active ? 'page' : undefined }}
       className={cn(
+        // `lg:pr-[3px]` optically balances the 3px left indicator border.
         'relative flex shrink-0 items-center gap-1.5 border-b-3 px-2 pt-1 pb-2.5 sm:px-2.5 lg:flex-col lg:gap-1 lg:border-b-0 lg:border-l-3 lg:py-2.5 lg:pr-[3px] lg:pl-0 lg:text-xs focus-visible:-outline-offset-3 focus-visible:outline-current',
         active
           ? 'border-bar-foreground font-semibold [--behind:color-mix(in_srgb,var(--bar-foreground)_12%,var(--bar))] lg:bg-(--behind)'

@@ -121,7 +121,7 @@ function All({ data, only }: { data: WebsitesPage; only?: Only }) {
     <>
       <p className="headline">{data.websites.length > 0 ? headline(data, t) : t('websites-headline-none')}</p>
       <Problems watchers={watchers} />
-      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] gap-12">
+      <div className="mt-8 grid grid-cols-1 gap-12">
         {wrong.length > 0 && (
           <Panel title={t('websites-wrong')}>
             <Rows websites={wrong} watchers={watchers} starts={parts} grouped titled />
@@ -145,7 +145,7 @@ function Problems({ watchers }: { watchers: Watcher[] }) {
   const found = watchers.flatMap(({ source, problems }) => problems.map((problem) => ({ source, ...problem })))
   if (found.length === 0) return null
   return (
-    <ul className="mt-3 max-w-[80ch]">
+    <ul className="mt-3 max-w-prose">
       {found.map(({ source, copy, error, since }) => (
         <li key={`${source} ${copy}`} className="flex items-baseline gap-2">
           <Mark severity="warning" />
@@ -306,9 +306,9 @@ function Site({ data }: { data: One }) {
           </Link>
         </p>
       )}
-      {website.untold && <p className="mt-1 max-w-[70ch] text-muted-foreground">{t('websites-untold')}</p>}
+      {website.untold && <p className="mt-1 max-w-prose text-muted-foreground">{t('websites-untold')}</p>}
       <Problems watchers={watchers.filter(({ source }) => website.views.some((view) => view.source === source))} />
-      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] gap-12">
+      <div className="mt-8 grid grid-cols-1 gap-12">
         <Panel
           title={uptime ? t('websites-uptime-of', { uptime }) : t('websites-uptime')}
           more={<Certificate website={website} named />}
@@ -316,7 +316,7 @@ function Site({ data }: { data: One }) {
           <Uptime parts={website.parts} starts={parts} className={cn('h-10', parts.length > 100 && 'gap-0 sm:gap-px')} />
         </Panel>
         <Lines data={data} />
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-12 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-12 gap-y-12 lg:grid-cols-2">
           <Panel title={t('websites-alerts')}>
             {alerts.length > 0 ? <Alerts alerts={alerts} /> : <Nothing>{t('websites-no-alerts')}</Nothing>}
           </Panel>
