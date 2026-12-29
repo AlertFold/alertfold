@@ -149,6 +149,10 @@ const MIGRATIONS: &[&str] = &[
                AND o.held_until IS NULL
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
+    // 14: a server that goes down again and again.
+    "-- The other times that the server was down, if this message told of them before, as
+     -- [[incident, whether they knew of it], ...].
+     ALTER TABLE deliveries ADD COLUMN earlier TEXT;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

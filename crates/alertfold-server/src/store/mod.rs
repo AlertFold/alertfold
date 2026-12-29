@@ -31,6 +31,9 @@ pub const REPEATS: i64 = 3_600_000;
 pub const CALM: SignedDuration = SignedDuration::from_mins(30);
 /// How long what runs on a server has to start again, once the server is back.
 pub const STARTS_AGAIN: SignedDuration = SignedDuration::from_mins(5);
+/// Who checks a server may be the last one to say that it is down. This is how long what
+/// fails on it waits to know, for a destination that waits for servers.
+pub const SAID_LAST: SignedDuration = SignedDuration::from_mins(1);
 /// Nothing waits for a server that is down for longer than this.
 pub const LONGEST_HOLD: SignedDuration = SignedDuration::from_hours(24);
 
