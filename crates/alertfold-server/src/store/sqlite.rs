@@ -1667,23 +1667,35 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                                  AND o.next_attempt_at > ?3
                                  AND (o.status IS NOT NULL OR k.silenced_by IS NULL)))),
              its_servers AS (
-                 SELECT w.incident_id, max(iif(down.until > w.at, down.until, NULL)) AS until,
-                        ifnull(max(down.known AND down.until > w.at), 0) AS known,
-                        -- It did not fail long before its server.
-                        ifnull(max(down.since <= w.first_seen + ?6), 0) AS since_then
+                 SELECT w.incident_id, max(down.until) AS until,
+                        ifnull(max(down.known), 0) AS known,
+                        -- Whether it was down, or just back, all the time since they would
+                        -- have been told of this. If not, there is a moment when it was
+                        -- not: the first one, or when the wait for some time ended.
+                        w.is_open OR NOT EXISTS (
+                            SELECT 1 FROM (
+                                SELECT min(w.first_seen + ?6, w.at) AS moment
+                                UNION ALL
+                                SELECT until FROM down
+                                WHERE server = m.value
+                                  AND until > min(w.first_seen + ?6, w.at) AND until <= w.at)
+                            WHERE NOT EXISTS (
+                                SELECT 1 FROM down
+                                WHERE server = m.value AND since <= moment AND until > moment)
+                        ) AS explains
                  FROM waits w JOIN subjects m
                          ON m.incident_id = w.incident_id AND m.kind = 'server'
                      LEFT JOIN down ON down.server = m.value
-                         AND down.since <= w.at AND down.until > w.first_seen
+                         AND down.since <= w.at AND down.until > w.at
                  WHERE w.fails
                  GROUP BY w.incident_id, m.value),
              together AS (
                  -- If it is about several, all of them.
-                 SELECT incident_id, min(known) AS known, min(since_then) AS since_then,
+                 SELECT incident_id, min(known) AS known, min(explains) AS explains,
                         iif(count(*) = count(until), min(until), NULL) AS until
                  FROM its_servers GROUP BY incident_id)
              SELECT w.incident_id, w.held_until, w.next_attempt_at, w.is_open, w.shared_id,
-                    iif(w.first_seen > w.at - ?5 AND (w.is_open OR a.since_then),
+                    iif(w.first_seen > w.at - ?5 AND a.explains,
                         min(a.until, w.first_seen + ?5), NULL) AS until,
                     ifnull(a.known, 0) AS known,
                     w.first_seen + ?6 AS sure_at,

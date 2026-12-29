@@ -3162,10 +3162,33 @@ mod tests {
         assert_eq!(story.at(25, vec![]).await, [""; 0]);
     }
 
+    #[tokio::test]
+    async fn what_failed_while_the_server_worked_is_told_even_if_it_went_down_again() {
+        let by_itself = "wait_for_server = true\nalone_from = \"info\"";
+        for more in [WAITS, "wait_for_server = true", by_itself] {
+            // The five minutes of the first time end at the seventh.
+            for (again, told) in [(6, false), (7, false), (8, true), (50, true)] {
+                let story = Story::new(true, more);
+                story.at(0, vec![server_down("edge-1")]).await;
+                let slow = on(&["edge-1"], "slow", Nature::Degradation);
+                assert_eq!(story.at(1, vec![slow]).await, [""; 0]);
+                // The worker is busy from here on.
+                story.arrive(2, vec![server_up("edge-1")]).await;
+                story.arrive(again, vec![server_down("edge-1")]).await;
+                story.arrive(again + 1, vec![Event::resolved("slow")]).await;
+                story.at(again + 2, vec![]).await;
+                let shown = story.fake.shown.lock().unwrap();
+                let heard = shown.iter().any(|incident| incident.title == "slow");
+                assert_eq!(heard, told, "{more} {again}");
+            }
+        }
+    }
+
     /// Whatever fails and however busy the worker is: always the same for each seed.
     #[tokio::test]
     async fn only_what_the_server_explains_is_left_out() {
         const BACK: i64 = 300;
+        const SERVERS: [&str; 2] = ["edge-1", "edge-2"];
         let (mut told_some, mut left_some) = (0, 0);
         for seed in 1..=30_u64 {
             // Each one in its message, to see which ones are told.
@@ -3180,28 +3203,34 @@ mod tests {
             // In some, messages fail. Then more is told, as they may not know of the server.
             let breaks = seed % 3 == 0;
             let mut second = 0;
-            let mut outages: Vec<(i64, i64)> = Vec::new();
-            let mut fails: Vec<(i64, i64)> = Vec::new();
+            let mut outages: [Vec<(i64, i64)>; 2] = Default::default();
+            // On the first server, or on both.
+            let mut fails: Vec<(i64, i64, usize)> = Vec::new();
             for _ in 0..40 {
                 second += [1, 7, 25, 45, 130, 400, 2_000][random(7) as usize];
                 story.wait_until(second);
+                let which = random(2) as usize;
+                let (server, outages) = (SERVERS[which], &mut outages[which]);
                 let is_down = outages.last().is_some_and(|(_, end)| *end == i64::MAX);
                 match random(6) {
                     0 | 1 if is_down => {
                         outages.last_mut().unwrap().1 = second;
-                        story.report(server_up("edge-1")).await;
+                        story.report(server_up(server)).await;
                     }
                     0 | 1 => {
                         outages.push((second, i64::MAX));
-                        story.report(server_down("edge-1")).await;
+                        story.report(server_down(server)).await;
                     }
                     2 | 3 => {
                         let key = format!("site {}", fails.len());
-                        fails.push((second, i64::MAX));
-                        story.report(on(&["edge-1"], &key, Nature::Outage)).await;
+                        let servers = 1 + random(2) as usize;
+                        fails.push((second, i64::MAX, servers));
+                        story
+                            .report(on(&SERVERS[..servers], &key, Nature::Outage))
+                            .await;
                     }
                     _ => {
-                        let open = fails.iter().position(|(_, end)| *end == i64::MAX);
+                        let open = fails.iter().position(|(_, end, _)| *end == i64::MAX);
                         if let Some(open) = open {
                             fails[open].1 = second;
                             story.report(Event::resolved(format!("site {open}"))).await;
@@ -3218,25 +3247,34 @@ mod tests {
             }
             // All ends, long after.
             story.wait_until(second + 1);
-            if let Some((_, end)) = outages.last_mut().filter(|(_, end)| *end == i64::MAX) {
-                *end = second + 1;
-                story.report(server_up("edge-1")).await;
+            for (server, outages) in SERVERS.iter().zip(&mut outages) {
+                if let Some((_, end)) = outages.last_mut().filter(|(_, end)| *end == i64::MAX) {
+                    *end = second + 1;
+                    story.report(server_up(server)).await;
+                }
             }
             for later in 1..=3 {
                 story.wait_until(second + later * 4_000);
                 story.work().await;
             }
             let shown = story.fake.shown.lock().unwrap();
-            for (id, (start, end)) in fails.iter().enumerate() {
+            for (id, (start, end, servers)) in fails.iter().enumerate() {
                 let title = format!("site {id}");
                 let told = shown.iter().any(|incident| incident.title == title);
-                let starts = |(down, up): &(i64, i64)| *down <= start + 60 && *start < up + BACK;
-                let ends = |(down, up): &(i64, i64)| down <= end && *end < up.saturating_add(BACK);
-                let what = format!("seed {seed}, {title}: {start} to {end}, {outages:?}");
-                if outages.iter().any(|outage| starts(outage) && ends(outage)) {
+                // Each second since they would have been told, if the worker had time.
+                let mut seconds = (start + 60).min(*end)..=*end;
+                let explained = seconds.all(|now| {
+                    let is_down =
+                        |(down, up): &(i64, i64)| *down <= now && now < up.saturating_add(BACK);
+                    let mut its = outages[..*servers].iter();
+                    its.all(|outages| outages.iter().any(is_down))
+                });
+                let what =
+                    format!("seed {seed}, {title}: {start} to {end}, {servers} of {outages:?}");
+                if explained {
                     assert!(!told || breaks, "it was the server: {what}");
                     left_some += usize::from(!told);
-                } else if !outages.iter().any(starts) || !outages.iter().any(ends) {
+                } else {
                     assert!(told, "it was not the server: {what}");
                     told_some += 1;
                 }
