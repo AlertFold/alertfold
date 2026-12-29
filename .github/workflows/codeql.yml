@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Main is looked at whole each week. A job runs unless this says `false`: if this fails, all do.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -25,22 +26,24 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'schedule'
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: detect
+        shell: bash # With pipefail, or a diff that fails would be one without files.
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          if [ "$EVENT_NAME" = "schedule" ]; then
             printf 'actions=true\njs=true\npython=true\nrust=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
-          match() { echo "$files" | grep -qE "$1" && echo true || echo false; }
+          # Not the tests, which nobody can reach.
+          files="$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | sed -E '/^(crates\/[^/]+|web)\/tests\//d')"
+          match() { grep -qE "$1" <<< "$files" && echo true || echo false; }
           {
             echo "actions=$(match '^\.github/workflows/')"
             echo "js=$(match '\.(js|jsx|mjs|cjs|ts|tsx)$|^\.github/workflows/codeql\.yml$')"
@@ -51,7 +54,7 @@ jobs:
   analyze-actions:
     name: Analyze (actions)
     needs: changes
-    if: needs.changes.outputs.actions == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.actions != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -75,7 +78,7 @@ jobs:
   analyze-js:
     name: Analyze (javascript-typescript)
     needs: changes
-    if: needs.changes.outputs.js == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.js != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,7 +102,7 @@ jobs:
   analyze-python:
     name: Analyze (python)
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.python != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -123,7 +126,7 @@ jobs:
   analyze-rust:
     name: Analyze (rust)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
