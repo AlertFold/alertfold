@@ -3342,6 +3342,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_alert_that_was_the_server_still_explains_what_failed_then() {
+        // Later it is about something in another server, and in one it is the server again.
+        for again in [false, true] {
+            let story = Story::new(
+                true,
+                "wait_for_server = true\nby = [\"source\"]\nwindow_seconds = 600",
+            );
+            let another = || on(&["edge-2"], "ping/edge-1", Nature::Outage);
+            let mut events = vec![
+                (0, server_down("edge-1")),
+                (5, on(&["edge-1"], "slow", Nature::Degradation)),
+                (10, server_up("edge-1")),
+                (100, another()),
+                (161, another()),
+            ];
+            if again {
+                events.push((170, server_up("edge-1")));
+                events.push((180, server_down("edge-1")));
+            }
+            events.push((200, Event::resolved("slow")));
+            for (second, event) in events {
+                soon(&story, second, event).await;
+            }
+            story.at(30, vec![]).await;
+            let titles = story.fake.titles.lock().unwrap();
+            assert!(titles.contains("ping/edge-1"), "{again}");
+            assert!(!titles.contains("slow"), "{again}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_was_sent_told_of_the_times_before_it_too() {
+        let story = Story::new(true, WAITS);
+        let fails = || {
+            let broken = ChannelError::Failed("offline".into());
+            story.fake.errors.lock().unwrap().push(broken);
+        };
+        // The first message cannot be sent, the second is, and the third is not.
+        fails();
+        story.report(server_down("edge-1")).await;
+        assert_eq!(story.work().await, [""; 0]);
+        for (second, event) in [
+            (1, server_up("edge-1")),
+            (2, on(&["edge-1"], "slow", Nature::Degradation)),
+        ] {
+            story.wait_until(second);
+            story.report(event).await;
+        }
+        let sent = soon(&story, 100, server_down("edge-1")).await;
+        assert_eq!(sent, ["send open critical"]);
+        soon(&story, 110, server_up("edge-1")).await;
+        fails();
+        soon(&story, 200, server_down("edge-1")).await;
+        soon(&story, 201, Event::resolved("slow")).await;
+        story.at(30, vec![]).await;
+        assert!(!story.fake.titles.lock().unwrap().contains("slow"));
+    }
+
+    #[tokio::test]
+    async fn a_message_about_something_else_does_not_tell_of_the_server() {
+        // What fails comes before that message, or after it and before one that fails.
+        for before in [true, false] {
+            let rules = "wait_for_server = true\nby = [\"source\"]\nwindow_seconds = 600";
+            let story = Story::new(true, rules);
+            let fails = || {
+                let broken = ChannelError::Wait(Duration::from_secs(60));
+                story.fake.errors.lock().unwrap().push(broken);
+            };
+            let slow = || on(&["edge-1"], "slow", Nature::Degradation);
+            fails();
+            soon(&story, 0, server_down("edge-1")).await;
+            story.wait_until(10);
+            story.report(server_up("edge-1")).await;
+            // The same alert takes its message, about something in another server.
+            story
+                .report(on(&["edge-2"], "ping/edge-1", Nature::Outage))
+                .await;
+            if before {
+                story.report(slow()).await;
+            }
+            story.wait_until(75);
+            story.work().await;
+            let titles = || story.fake.titles.lock().unwrap().clone();
+            assert!(titles().contains("ping/edge-1"), "{before}");
+            assert!(!titles().contains("It is down"), "{before}");
+            if !before {
+                soon(&story, 80, slow()).await;
+                soon(&story, 85, server_up("edge-1")).await;
+                fails();
+                soon(&story, 150, server_down("edge-1")).await;
+                soon(&story, 160, Event::resolved("slow")).await;
+            }
+            assert!(titles().contains("slow"), "{before}");
+        }
+    }
+
+    #[tokio::test]
     async fn what_ended_waits_until_they_know_of_all_that_explains_it() {
         use crate::store::Action;
         for fails in [false, true] {
@@ -3402,7 +3499,8 @@ mod tests {
         let (mut told_some, mut left_some) = (0, 0);
         for seed in 1..=30_u64 {
             let more = ["", "alone_from = \"info\"", "skip_brief = false"][(seed % 5 % 3) as usize];
-            let rules = ["wait_for_server = true", WAITS][(seed / 2 % 2) as usize];
+            let long = "wait_for_server = true\nby = [\"source\"]\nwindow_seconds = 3600";
+            let rules = ["wait_for_server = true", WAITS, long][(seed / 2 % 3) as usize];
             let story = Story::new(seed % 7 != 0, &format!("{rules}\n{more}"));
             let mut state = seed;
             let mut random = |most: u64| {
@@ -3415,6 +3513,10 @@ mod tests {
             let breaks = seed % 3 == 0;
             let mut second = 0;
             let mut outages: [Vec<(i64, i64)>; 2] = Default::default();
+            // In some, the same alert may be about something else, in the other server. If
+            // it takes the message of an outage that was not told, nobody hears of that.
+            let mixes = seed % 4 == 0;
+            let mut others = [false; 2];
             // On the first server, or on both.
             let mut fails: Vec<(i64, i64, usize)> = Vec::new();
             for _ in 0..40 {
@@ -3427,6 +3529,16 @@ mod tests {
                     0 | 1 if is_down => {
                         outages.last_mut().unwrap().1 = second;
                         story.report(server_up(server)).await;
+                    }
+                    0 | 1 if others[which] => {
+                        others[which] = false;
+                        story.report(server_up(server)).await;
+                    }
+                    0 | 1 if mixes && random(3) == 0 => {
+                        others[which] = true;
+                        let key = format!("ping/{server}");
+                        let other = on(&[SERVERS[1 - which]], &key, Nature::Outage);
+                        story.report(other).await;
                     }
                     0 | 1 => {
                         outages.push((second, i64::MAX));
@@ -3464,6 +3576,7 @@ mod tests {
                     story.report(server_up(server)).await;
                 }
             }
+            story.fake.errors.lock().unwrap().clear();
             for later in 1..=3 {
                 story.wait_until(second + later * 4_000);
                 story.work().await;
@@ -3484,7 +3597,7 @@ mod tests {
                     "seed {seed}, {rules}, {more}, {title}: {start} to {end}, {servers} of {outages:?}"
                 );
                 if explained {
-                    assert!(!told || breaks, "it was the server: {what}");
+                    assert!(!told || breaks || mixes, "it was the server: {what}");
                     left_some += usize::from(!told);
                 } else {
                     assert!(told, "it was not the server: {what}");

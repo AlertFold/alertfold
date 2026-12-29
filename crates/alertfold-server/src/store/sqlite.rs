@@ -1651,7 +1651,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                  -- What they know, or are about to, of servers that are down. Nothing waits
                  -- for one that is silenced, or that could not be sent.
                  SELECT told.incident_id, told.earlier, told.status IS NOT NULL AS known,
-                        told.status IS NOT NULL
+                        ifnull(r.labels ->> 'down', '') = 'server' AND (told.status IS NOT NULL
                             OR r.silenced_by IS NULL AND told.next_attempt_at <= ?3
                                 -- As in `next_pending`.
                                 AND NOT EXISTS (
@@ -1661,7 +1661,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                                       AND (o.revision < k.revision
                                            OR o.late_at <= ?3 AND k.silenced_by IS NULL)
                                       AND o.next_attempt_at > ?3
-                                      AND (o.status IS NOT NULL OR k.silenced_by IS NULL))
+                                      AND (o.status IS NOT NULL OR k.silenced_by IS NULL)))
                             AS counts
                  FROM known_incidents r JOIN deliveries told ON told.incident_id = r.id
                  WHERE told.destination = ?1 AND r.nature = 'outage'
@@ -1669,7 +1669,8 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                         AND r.resolved_at > (
                             SELECT min(first_seen) FROM waits
                             WHERE fails AND first_seen > at - ?5) - ?4)
-                   AND r.labels ->> 'down' = 'server'),
+                   -- Or it was the server before, and now it does not say so.
+                   AND (told.earlier IS NOT NULL OR r.labels ->> 'down' = 'server')),
              times AS (
                  SELECT incident_id, known FROM tells WHERE counts
                  UNION ALL
@@ -2358,17 +2359,18 @@ impl Previous {
         // for what was longer ago.
         t.execute(
             "UPDATE deliveries AS d SET earlier = (
-                 SELECT json_group_array(json_array(e.incident, e.known))
+                 SELECT nullif(json_group_array(json_array(e.incident, e.known)), '[]')
                  FROM (SELECT p.incident_id AS incident, p.status IS NOT NULL AS known
                        UNION
+                       -- If they heard of that one, they heard of these.
                        SELECT value ->> 0, value ->> 1
+                           OR p.status IS NOT NULL AND o.labels ->> 'down' = 'server'
                        FROM json_each(coalesce(d.earlier, p.earlier))) e
                      JOIN incidents i ON i.id = e.incident
                  WHERE i.resolved_at > n.first_seen - ?4 AND i.labels ->> 'down' = 'server')
-             FROM deliveries p, incidents n
+             FROM deliveries p JOIN incidents o ON o.id = p.incident_id, incidents n
              WHERE d.incident_id = ?3 AND d.destination = ?2 AND n.id = d.incident_id
-               AND p.incident_id = ?1 AND p.destination = ?2
-               AND n.labels ->> 'down' = 'server'",
+               AND p.incident_id = ?1 AND p.destination = ?2",
             params![
                 self.incident,
                 destination,
