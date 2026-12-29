@@ -896,7 +896,9 @@ async fn a_bot_with_a_webhook_is_linked_through_it() {
 
 #[tokio::test]
 async fn a_storm_is_one_message() {
-    let grouping = "[destinations.grouping]\nupdate_seconds = 2\nnatures.task.enabled = false";
+    // It tells again when there are 20, however many a slow machine sends at a time.
+    let grouping = "[destinations.grouping]\nupdate_seconds = 2\ngrow_at = [20]\n\
+                    natures.task.enabled = false";
     let running = start_with("storm", 200, grouping).await;
     let firing = |key: String, nature, severity| {
         Event::Firing(Details::new(
@@ -916,44 +918,42 @@ async fn a_storm_is_one_message() {
     }
     events.push(firing("alone".into(), Nature::Task, Severity::Warning));
     running.client().send(&events[0]).await.unwrap();
-    // The others come once it is sent, and before the message can change.
-    let mut sent = false;
-    for _ in 0..200 {
-        let requests = running.telegram.received_requests().await.unwrap();
-        sent = requests
-            .iter()
-            .any(|r| r.url.path().ends_with("/sendMessage"));
-        if sent {
-            break;
+    // What was said to Telegram, once it has this and whatever was before it is deleted.
+    let said = async |text: &str, deleted: usize| {
+        for _ in 0..1_200 {
+            let requests = running.telegram.received_requests().await.unwrap();
+            let said: Vec<(String, String)> = requests
+                .iter()
+                .map(|r| {
+                    let body: Value = r.body_json().unwrap();
+                    let text = body["text"].as_str().unwrap_or_default();
+                    let call = r.url.path().rsplit('/').next().unwrap();
+                    (
+                        call.to_owned(),
+                        text.lines().next().unwrap_or_default().to_owned(),
+                    )
+                })
+                .filter(|(call, _)| call != "createForumTopic")
+                .collect();
+            let deletes = said.iter().filter(|(call, _)| call == "deleteMessage");
+            if deletes.count() >= deleted && said.iter().any(|(_, said)| said.contains(text)) {
+                return said;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(sent, "the first one was not sent");
+        panic!("it never said {text:?}")
+    };
+    // The others come once it is sent.
+    said("web-0 is down", 0).await;
     for event in &events[1..] {
         running.client().send(event).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
-    running
-        .client()
-        .send(&firing("db".into(), Nature::Outage, Severity::Critical))
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    said("Outages: 20 open", 1).await;
+    said("alone is down", 1).await;
+    let db = firing("db".into(), Nature::Outage, Severity::Critical);
+    running.client().send(&db).await.unwrap();
+    let said = said("Outages: 21 open", 2).await;
 
-    let requests = running.telegram.received_requests().await.unwrap();
-    let said: Vec<(String, String)> = requests
-        .iter()
-        .map(|r| {
-            let body: Value = r.body_json().unwrap();
-            let text = body["text"].as_str().unwrap_or_default();
-            let call = r.url.path().rsplit('/').next().unwrap();
-            (
-                call.to_owned(),
-                text.lines().next().unwrap_or_default().to_owned(),
-            )
-        })
-        .filter(|(call, _)| call != "createForumTopic")
-        .collect();
     let sent = said
         .iter()
         .filter(|(call, _)| call == "sendMessage")
