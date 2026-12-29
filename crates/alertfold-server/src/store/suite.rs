@@ -40,6 +40,8 @@ macro_rules! store_suite {
             the_most_severe_goes_first,
             a_failure_waits_but_retries_continue_after_a_hundred_attempts,
             removed_destinations_cannot_pass_on_old_deliveries,
+            what_waits_is_only_for_who_may_hear_of_its_source,
+            a_message_that_is_left_without_alerts_gets_no_new_ones,
             only_what_ended_is_pruned,
             what_went_quiet_is_kept_from_when_it_was_closed,
             filters_combine,
@@ -378,6 +380,79 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
         .unwrap();
     store.retry_now("ops").await.unwrap();
     assert!(pending(&store, 1_000).await.is_some());
+}
+
+pub async fn what_waits_is_only_for_who_may_hear_of_its_source<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let routed = |event| Routed {
+        event,
+        hosts: Default::default(),
+        destinations: vec!["ops".into(), "keep".into()],
+    };
+    let firing = |key: &str| routed(Event::Firing(details(key, Severity::Warning)));
+    let ingest = async |source: &str, events, second| {
+        store.ingest(source, events, at(second)).await.unwrap();
+    };
+    let next = async |destination: &str, second| {
+        let next = store.next_pending(destination, Arc::default(), at(second));
+        match next.await.unwrap()? {
+            Next::One(one) => Some(one),
+            Next::Group(_) => panic!("nothing is grouped"),
+        }
+    };
+    // One was told and is over, one was told and is open, and one waits.
+    ingest("test", vec![firing("over"), firing("open")], 0).await;
+    let resolved = Event::Resolved { key: "over".into() };
+    ingest("test", vec![routed(resolved)], 1).await;
+    for destination in ["ops", "keep"] {
+        while let Some(one) = next(destination, 1).await {
+            let told = store.delivered(destination, &one, vec!["m".into()]);
+            told.await.unwrap();
+        }
+    }
+    ingest("test", vec![firing("waits")], 2).await;
+    ingest("another", vec![firing("other")], 2).await;
+
+    let allowed = || vec![("test".to_owned(), vec!["keep".to_owned()])];
+    assert_eq!(store.retain_allowed(allowed()).await.unwrap(), 2);
+    assert_eq!(store.retain_allowed(allowed()).await.unwrap(), 0);
+    // It hears no more of them, not even when they change or end.
+    let mut changed = details("open", Severity::Critical);
+    changed.title = "It is worse".into();
+    let mut only_keep = routed(Event::Firing(changed));
+    only_keep.destinations = vec!["keep".into()];
+    ingest("test", vec![only_keep], 3).await;
+    let other = next("ops", 3).await.unwrap();
+    assert_eq!(other.incident.source, "another");
+    let told = store.delivered("ops", &other, vec!["m".into()]);
+    told.await.unwrap();
+    assert!(next("ops", 3).await.is_none());
+    // The others go on as before.
+    assert_eq!(next("keep", 3).await.unwrap().incident.title, "It is worse");
+}
+
+pub async fn a_message_that_is_left_without_alerts_gets_no_new_ones<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    send(&store, Event::Firing(details("old", Severity::Warning)), 0).await;
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let old = group.id;
+    let told = store.group_delivered("ops", group, vec!["m1".into()], at(0));
+    told.await.unwrap();
+    let nobody = vec![("test".to_owned(), Vec::new())];
+    assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
+    let new = Routed {
+        event: Event::Firing(details("new", Severity::Warning)),
+        hosts: Default::default(),
+        destinations: vec!["ops".into()],
+    };
+    store.ingest("another", vec![new], at(1)).await.unwrap();
+    share(&store, "", 1).await;
+    let group = next_group(&store, 1).await.unwrap();
+    assert_ne!(group.id, old);
+    assert!(group.refs.is_empty());
 }
 
 pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(

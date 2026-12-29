@@ -44,6 +44,8 @@ name = "backups"
 kind = "events"
 token = { env = "ALERTFOLD_BACKUPS_TOKEN" }
 # Limit what this source can do, regardless of the routes.
+# If you take a destination away, it hears nothing more of the alerts of this source after
+# the restart, not even of those that were open or waiting to be sent.
 allowed_natures = ["task"]
 allowed_destinations = ["ops"]
 

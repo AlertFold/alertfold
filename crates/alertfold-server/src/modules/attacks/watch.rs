@@ -1328,6 +1328,16 @@ mod tests {
     const EMAIL: &str = "allowed_destinations = [\"email\"]";
 
     #[tokio::test]
+    async fn one_that_waits_by_itself_is_only_for_who_may_hear_of_it() {
+        // Without grouping each attack is an alert like any other.
+        let mut story = Story::new("").await;
+        story.ban(0, "192.0.2.1").await;
+        let story = again_with(story, ["", EMAIL], "").await;
+        assert_eq!(story.told(0, 1).await, [""; 0]);
+        assert_eq!(story.told(1, 1).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn each_one_counts_from_what_it_was_told_itself() {
         let quiet = format!("{BALANCED}\npreset = \"quiet\"");
         // Also if it is the same surge, as nothing else changes for the others.

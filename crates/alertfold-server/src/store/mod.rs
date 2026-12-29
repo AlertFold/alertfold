@@ -213,6 +213,11 @@ pub trait Store: Send + Sync {
     /// Returns the number of delivery records removed, including completed ones.
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64>;
 
+    /// What is open or still has to be told of each source is only for these destinations.
+    /// The others keep the messages that they have, as they are. It is for when nothing is
+    /// on its way. Returns how many deliveries there are no more.
+    async fn retain_allowed(&self, sources: Vec<(String, Vec<String>)>) -> Result<u64>;
+
     /// Writes what incidents are about with the names of now, in case somebody said
     /// that two of them are the same server. What is no longer said is not undone.
     async fn rename(&self, known: Known) -> Result<()>;

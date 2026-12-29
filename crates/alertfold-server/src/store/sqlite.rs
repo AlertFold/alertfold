@@ -406,6 +406,34 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn retain_allowed(&self, sources: Vec<(String, Vec<String>)>) -> Result<u64> {
+        self.run(move |t| {
+            let mut removed = 0;
+            for (source, allowed) in sources {
+                removed += t.execute(
+                    "DELETE FROM deliveries
+                     WHERE destination NOT IN (SELECT value FROM json_each(?2))
+                       AND EXISTS (
+                           SELECT 1 FROM incidents i
+                           WHERE i.id = incident_id AND i.source = ?1
+                             AND (i.status = 'open' OR i.revision > deliveries.revision
+                                  OR deliveries.tell_at IS NOT NULL))",
+                    params![source, to_json(&allowed)?],
+                )?;
+            }
+            if removed > 0 {
+                // What comes later is not a change of a message that is about nothing.
+                t.execute(
+                    "DELETE FROM shared_messages WHERE NOT EXISTS (
+                         SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
+                    [],
+                )?;
+            }
+            Ok(removed as u64)
+        })
+        .await
+    }
+
     async fn next_pending(
         &self,
         destination: &str,
