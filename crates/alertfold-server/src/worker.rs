@@ -3305,6 +3305,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_was_not_the_server_the_last_time_explains_nothing() {
+        for (was_server, told) in [(false, true), (true, false)] {
+            let story = Story::new(true, WAITS);
+            // The same alert, which only the second time says that it is the server.
+            let first = if was_server {
+                server_down("edge-1")
+            } else {
+                on(&["edge-1"], "ping/edge-1", Nature::Outage)
+            };
+            for (second, event) in [
+                (0, first),
+                (30, on(&["edge-1"], "slow", Nature::Degradation)),
+            ] {
+                soon(&story, second, event).await;
+            }
+            story.wait_until(60);
+            assert_eq!(story.work().await.len(), usize::from(!was_server));
+            for (second, event) in [
+                (80, server_up("edge-1")),
+                (100, server_down("edge-1")),
+                (140, Event::resolved("slow")),
+            ] {
+                // The worker is busy until the server is down.
+                story.wait_until(second);
+                story.report(event).await;
+                if second != 80 {
+                    story.work().await;
+                }
+            }
+            story.at(30, vec![]).await;
+            let titles = story.fake.titles.lock().unwrap();
+            assert!(titles.contains("It is down"));
+            assert_eq!(titles.contains("slow"), told, "{was_server}");
+        }
+    }
+
+    #[tokio::test]
     async fn what_ended_waits_until_they_know_of_all_that_explains_it() {
         use crate::store::Action;
         for fails in [false, true] {
