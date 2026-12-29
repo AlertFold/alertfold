@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { cn } from 'cn'
-import { useState } from 'react'
+import { type PointerEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { healthQuery, overviewQuery } from '@/lib/api'
 import { totalOf } from '@/lib/attacks'
 import { listFormat } from '@/lib/i18n'
@@ -14,6 +14,24 @@ import { Mark } from './severity'
 
 const SHAPES = Object.entries(world.shapes)
 const DOTS = Object.entries(world.dots) as [string, [number, number]][]
+
+/** In pixels. Those that are nearer than this would be over each other. */
+const NEAR = 20
+
+/** How wide it is on the screen. */
+function useWidth(ref: RefObject<HTMLElement | null>) {
+  const [width, setWidth] = useState(world.width)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const measure = () => setWidth(element.clientWidth || world.width)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
 
 /** The more attacks, the redder. The root lets the small ones be seen. */
 const shade = (count: number, most: number) =>
@@ -30,26 +48,35 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
   const silent = new Set(
     engines.flatMap(({ servers }) => servers.filter(({ silent }) => silent).map(({ name }) => name)),
   )
-  const found = pins(places, 10)
+  const map = useRef<HTMLDivElement>(null)
+  const width = useWidth(map)
+  // What has the same size on every screen is drawn as large as this makes it.
+  const pixel = world.width / width
+  const found = pins(places, NEAR * pixel)
   const pointed = found.find(({ places }) => places.some(({ name }) => name === near))
   const wrong = (place: Place) => place.servers.some((name) => silent.has(name))
   const counts = new Map(shares.map((share) => [share.name, totalOf(share.counts)]))
   const most = Math.max(1, ...counts.values())
+  // A finger leaves as soon as it is lifted: for it there is the click.
+  const hover = (name: string) => ({
+    onPointerEnter: (event: PointerEvent) => event.pointerType !== 'touch' && setNear(name),
+    onPointerLeave: (event: PointerEvent) => event.pointerType !== 'touch' && setNear(undefined),
+  })
   const mark = (code: string) => {
     const count = counts.get(code)
     if (!count) return {}
     return {
       style: { fill: shade(count, most) },
       className: cn(
-        'cursor-pointer hover:stroke-ring hover:stroke-2',
-        selected === code && 'stroke-ring stroke-2',
+        'cursor-pointer hover:stroke-ring hover:stroke-2 hover:[vector-effect:non-scaling-stroke]',
+        selected === code && 'stroke-ring stroke-2 [vector-effect:non-scaling-stroke]',
       ),
       onClick: () =>
         navigate({
           to: '.',
           search: (before) => ({ ...before, country: selected === code ? undefined : code }),
         }),
-      onPointerMove: (event: React.PointerEvent<SVGElement>) => {
+      onPointerMove: (event: PointerEvent<SVGElement>) => {
         const box = event.currentTarget.ownerSVGElement?.parentElement?.getBoundingClientRect()
         if (box) setOver({ code, x: event.clientX - box.left, y: event.clientY - box.top })
       },
@@ -59,66 +86,60 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
   const overCount = over ? (counts.get(over.code) ?? 0) : 0
   return (
     <div>
-      <div className="relative" aria-hidden>
-        <svg viewBox={`0 0 ${world.width} ${world.height}`} className="w-full fill-(--land) stroke-background stroke-[0.6] [stroke-linejoin:round]">
+      <div ref={map} className="relative" aria-hidden>
+        <svg
+          viewBox={`0 0 ${world.width} ${world.height}`}
+          onClick={() => setNear(undefined)}
+          className="w-full fill-(--land) stroke-background stroke-[0.6] [stroke-linejoin:round]"
+        >
           <path d={world.rest} />
           {SHAPES.map(([code, d]) => (
             <path key={code} d={d} {...mark(code)} />
           ))}
           {/* Too small to be seen. They are only there if they attack. */}
           {DOTS.filter(([code]) => counts.has(code)).map(([code, [cx, cy]]) => (
-            <circle key={code} cx={cx} cy={cy} r={6} strokeWidth={1.5} {...mark(code)} />
+            <circle key={code} cx={cx} cy={cy} r={Math.max(6, 4 * pixel)} strokeWidth={1.5} {...mark(code)} />
           ))}
           {found.map((pin) => {
             const { x, y, places } = pin
+            const failing = places.some(wrong)
+            const text = failing ? '!' : places.length > 1 ? places.length : undefined
             return (
               <g
                 key={places[0].name}
-                transform={`translate(${x} ${y})`}
-                onPointerEnter={() => setNear(places[0].name)}
-                onPointerLeave={() => setNear(undefined)}
+                transform={`translate(${x} ${y}) scale(${pixel})`}
+                {...hover(places[0].name)}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setNear(places[0].name)
+                }}
               >
                 {/* Easier to hit than what is seen. */}
                 <circle r={12} fill="transparent" stroke="none" />
-                {/* The map is small on a phone, but they still have to be seen. */}
-                <g
-                  className={cn(
-                    'transition-transform motion-reduce:transition-none max-sm:scale-180',
-                    pointed === pin && 'sm:scale-130',
-                  )}
-                >
+                <g className={cn('transition-transform motion-reduce:transition-none', pointed === pin && 'scale-130')}>
                   <path
-                    d={places.length > 1 ? 'M0-10 10 0 0 10-10 0z' : 'M0-6.5 6.5 0 0 6.5-6.5 0z'}
+                    d={text ? 'M0-10 10 0 0 10-10 0z' : 'M0-6.5 6.5 0 0 6.5-6.5 0z'}
                     strokeWidth={2}
-                    strokeLinejoin="round"
-                    className={places.some(wrong) ? 'fill-warning' : 'fill-foreground'}
+                    className={failing ? 'fill-warning' : 'fill-foreground'}
                   />
-                  {places.length > 1 && (
-                    <text
-                      y={3.4}
-                      textAnchor="middle"
-                      stroke="none"
-                      className={cn(
-                        'text-[10px] font-semibold',
-                        places.some(wrong) ? 'fill-(--on-warning)' : 'fill-background',
-                      )}
-                    >
-                      {places.length}
-                    </text>
-                  )}
+                  <text
+                    y={3.4}
+                    textAnchor="middle"
+                    stroke="none"
+                    className={cn('text-[10px] font-semibold', failing ? 'fill-(--on-warning)' : 'fill-background')}
+                  >
+                    {text}
+                  </text>
                 </g>
               </g>
             )
           })}
         </svg>
         {over && (
-          <p
-            className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.6rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
-            style={{ left: over.x, top: over.y }}
-          >
+          <Tip x={over.x / width} y={over.y / (world.height / pixel)}>
             <span className="font-medium"><Country code={over.code} /></span>{' '}
             {t('map-attack-tooltip', { count: overCount })}
-          </p>
+          </Tip>
         )}
         {pointed && <PinName pin={pointed} />}
       </div>
@@ -135,8 +156,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
                   '-mx-2 grid gap-x-6 rounded-sm px-2 py-1 sm:col-span-2 sm:grid-cols-subgrid',
                   pointed?.places.includes(place) && 'bg-muted',
                 )}
-                onPointerEnter={() => setNear(place.name)}
-                onPointerLeave={() => setNear(undefined)}
+                {...hover(place.name)}
               >
                 <dt className="flex items-baseline gap-2.5 font-medium">
                   <span
@@ -167,12 +187,21 @@ function PinName({ pin: { x, y, places } }: { pin: Pin }) {
   const { locale, t } = useI18n()
   const count = places.reduce((sum, { servers }) => sum + servers.length, 0)
   return (
-    <p
-      className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+0.75rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm whitespace-nowrap text-background"
-      style={{ left: `${(x / world.width) * 100}%`, top: `${(y / world.height) * 100}%` }}
-    >
+    <Tip x={x / world.width} y={y / world.height}>
       <span className="font-medium">{listFormat(locale, places.map(({ name }) => name))}</span>,{' '}
       {t('map-pin-servers-count', { count })}
+    </Tip>
+  )
+}
+
+/** Above a point of the map. It is as far to the side as the point is, so it never goes out of the map. */
+function Tip({ x, y, children }: { x: number; y: number; children: ReactNode }) {
+  return (
+    <p
+      className="pointer-events-none absolute z-10 w-max max-w-[min(100%,24rem)] rounded-sm bg-foreground px-2.5 py-1 text-sm text-background"
+      style={{ left: `${x * 100}%`, top: `${y * 100}%`, transform: `translate(${-x * 100}%, calc(-100% - 1rem))` }}
+    >
+      {children}
     </p>
   )
 }

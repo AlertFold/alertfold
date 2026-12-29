@@ -6,10 +6,10 @@ nav-now = Ahora
 nav-alerts = Alertas
 nav-trends = Tendencias
 nav-setup = Ajustes
-nav-open-notice = { $count } abierta{ $count ->
-    [one] { "" }
-   *[other] s
-}
+nav-open-notice = { $count ->
+    [one] { $count } abierta
+   *[other] { $count } abiertas
+}. Gravedad más alta: { $severity }
 nav-module-unhealthy = No funciona bien
 shell-theme-toggle = Cambiar entre modo claro y oscuro
 shell-language = Idioma

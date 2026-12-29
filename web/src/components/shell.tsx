@@ -18,7 +18,7 @@ import { DropdownMenu } from 'radix-ui'
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { healthQuery, incidentQuery, overviewQuery } from '@/lib/api'
-import { summary } from '@/lib/filter'
+import { severityLabel, summary } from '@/lib/filter'
 import { isFailing } from '@/lib/health'
 import { isLocale, listFormat, LOCALE_NAMES, LOCALES, type Locale } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
@@ -26,7 +26,6 @@ import { hasSoftware, kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
 import { Logo, LogoMark } from './logo'
-import { FILL } from './severity'
 
 /** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
@@ -71,7 +70,13 @@ export function Shell() {
               icon={Bell}
               title={t('nav-alerts')}
               active={inside(area, '/alerts')}
-              notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
+              notice={
+                worst && {
+                  severity: worst,
+                  count: open,
+                  text: t('nav-open-notice', { count: open, severity: severityLabel(worst, t) }),
+                }
+              }
             />
             <Item to="/trends" icon={ChartColumn} title={t('nav-trends')} active={pathname === '/trends'} />
             {data?.websites && (
@@ -229,6 +234,13 @@ function LanguageMenu({
 const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
+/** Only what is critical is filled, so that color is not the only thing that says it. */
+const NOTICE: Record<Severity, string> = {
+  critical: 'bg-critical text-(--on-notice)',
+  warning: 'border border-current bg-(--behind) text-warning',
+  info: 'border border-current bg-(--behind) text-info',
+}
+
 function Item(props: {
   to: '/' | '/alerts' | '/trends' | '/websites' | '/software' | '/attacks' | '/config'
   icon: LucideIcon
@@ -257,9 +269,9 @@ function Item(props: {
           title={notice.text}
           className={cn(
             // On the corner of the icon, cut out of it by an edge of the color of the bar.
-            'grid shrink-0 place-items-center rounded-sm text-[0.6875rem] leading-none font-semibold text-(--on-notice) tabular-nums lg:absolute lg:left-1/2 lg:ring-2 lg:ring-(--behind)',
-            FILL[notice.severity],
-            notice.count === undefined ? 'size-2.5 lg:top-2 lg:ml-1' : 'h-4 min-w-4 px-1 lg:top-0.5 lg:ml-1',
+            'grid shrink-0 place-items-center rounded-sm text-[0.6875rem] leading-none font-semibold tabular-nums forced-color-adjust-none lg:absolute lg:left-1/2 lg:ring-2 lg:ring-(--behind)',
+            NOTICE[notice.severity],
+            notice.count === undefined ? 'size-2.5 bg-current lg:top-2 lg:ml-1' : 'h-4 min-w-4 px-1 lg:top-0.5 lg:ml-1',
           )}
         >
           {notice.count !== undefined && <span aria-hidden>{notice.count > 99 ? '99+' : notice.count}</span>}
