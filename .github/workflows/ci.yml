@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request stops the checks of the one before. The others all run.
+# A new push to a pull request stops the checks of the one before, and so does one to main,
+# as this looks at everything each time. A release always ends.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && 'main') || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
   # What a pull request can break. Main and a release check everything. A job that is
@@ -39,7 +40,7 @@ jobs:
           ci='^\.github/workflows/ci\.yml$'
           {
             # With the files of other folders that its tests read.
-            echo "rust=$(match "$ci|^(crates|fuzz|\.cargo)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
+            echo "rust=$(match "$ci|^(crates|fuzz|\.cargo|\.config)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
             echo "web=$(match "$ci|^(web|locales)/|^crates/alertfold-server/src/channels/standard\.rs$")"
             echo "dependencies=$(match "$ci|(^|/)Cargo\.(toml|lock)$|^deny\.toml$")"
           } | tee -a "$GITHUB_OUTPUT"
