@@ -404,7 +404,7 @@ export function AttacksBand({ days }: { days: number }) {
         </Link>
       }
     >
-      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]">
+      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <div>
           <p className="text-lg">
             {t('attacks-band-summary', { days, attacks: attacksText })}

@@ -50,7 +50,7 @@ export function FilterSelect(props: {
         <Select.Trigger
           aria-label={label}
           className={cn(
-            'narrow group inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-l-sm px-2.5 focus-visible:z-10',
+            'group inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-l-sm px-2.5 focus-visible:z-10',
             active ? 'font-medium' : 'rounded-r-sm',
           )}
         >
@@ -67,7 +67,7 @@ export function FilterSelect(props: {
             sideOffset={6}
             align="start"
             collisionPadding={12}
-            className="z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[max(var(--radix-select-trigger-width),12.5rem)] max-w-80 overflow-hidden rounded-sm border bg-card text-foreground shadow-lg shadow-foreground/10"
+            className="z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[max(var(--radix-select-trigger-width),12rem)] max-w-80 overflow-hidden rounded-sm border bg-card text-foreground shadow-lg shadow-foreground/10"
           >
             <Select.ScrollUpButton className="flex h-6 cursor-default items-center justify-center bg-card text-muted-foreground">
               <ChevronUp aria-hidden className="size-3.5" />
@@ -111,7 +111,7 @@ function OptionRow({ value, label, count, icon }: FilterOption) {
     <Select.Item
       value={value}
       className={cn(
-        'narrow relative flex cursor-pointer items-center gap-2 rounded-xs py-1.5 pr-2.5 pl-7 text-sm outline-none select-none',
+        'relative flex cursor-pointer items-center gap-2 rounded-xs py-1.5 pr-2.5 pl-7 text-sm outline-none select-none',
         'data-highlighted:bg-foreground/8 data-[state=checked]:font-semibold',
         zero && 'text-muted-foreground/60 data-[state=checked]:text-foreground',
       )}

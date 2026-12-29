@@ -67,10 +67,10 @@ function buildColumns(t: Translate, locale: Locale) {
 const STYLES: Record<string, string> = {
   alert: 'whitespace-normal pl-0',
   // By the room of the table, and not of the page.
-  nature: '@max-4xl:hidden w-32 text-muted-foreground',
+  nature: '@max-4xl:hidden w-36 text-muted-foreground',
   source: '@max-2xl:hidden w-36 truncate text-muted-foreground',
   count: '@max-xl:hidden w-20 text-right tabular-nums text-muted-foreground',
-  when: 'w-28 text-right tabular-nums pr-0 text-muted-foreground',
+  when: 'w-32 text-right tabular-nums pr-0 text-muted-foreground',
 }
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
@@ -173,12 +173,12 @@ function Title({ incident, filter }: { incident: Incident; filter: Filter }) {
           params={{ id: String(incident.id) }}
           search={filter}
           data-step
-          className="text-base font-semibold [font-stretch:100%] wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2"
+          className="text-base font-semibold wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2"
         >
           {shortDigests(title)}
         </Link>
         <span className="sr-only">, {severityLabel(severity, t)}</span>
-        <p className="flex gap-x-3 text-muted-foreground empty:hidden">
+        <p className="mt-0.5 flex gap-x-3 text-muted-foreground empty:hidden">
           {service && !title.includes(service) && (
             <span className="max-w-1/2 shrink-0 truncate font-medium">{shortDigests(service)}</span>
           )}

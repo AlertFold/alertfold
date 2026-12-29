@@ -232,7 +232,7 @@ export function WebsitesBand({ days }: { days: number }) {
       {isError && <Outdated at={dataUpdatedAt} />}
       <div
         className={cn(
-          'grid grid-cols-[minmax(0,1fr)] items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]',
+          'grid grid-cols-1 items-end gap-x-12 gap-y-5 lg:grid-cols-[20rem_minmax(0,1fr)]',
           isPlaceholderData && 'opacity-60',
         )}
         aria-busy={isPlaceholderData}

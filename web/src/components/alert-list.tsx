@@ -32,7 +32,7 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
     <nav
       ref={box}
       aria-label={t('alert-other-list')}
-      className="narrow sticky top-0 -ml-3 max-h-dvh self-start overflow-y-auto pt-1 pb-6 max-lg:hidden"
+      className="sticky top-0 -ml-3 max-h-dvh self-start overflow-y-auto pt-1 pb-6 max-lg:hidden"
     >
       {!data && <Skeleton className="ml-3 h-80" />}
       <ul>
@@ -58,7 +58,7 @@ export function AlertList(props: { status: Status; filter: Filter; current: Inci
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 font-medium wrap-anywhere">{shortDigests(incident.title)}</span>
                   <span className="sr-only">, {severityLabel(incident.severity, t)}</span>
-                  <span className="flex justify-between gap-3 text-sm opacity-75">
+                  <span className="narrow mt-0.5 flex justify-between gap-3 text-sm opacity-75">
                     <span className="truncate">
                       {incident.acknowledged_by
                         ? t('state-acknowledged-by', { who: incident.acknowledged_by })

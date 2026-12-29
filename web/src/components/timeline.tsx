@@ -15,7 +15,7 @@ const FEW = 8
 const MANY = 50
 /** On a phone, the name is over its track. */
 const ROW =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_5rem] lg:grid-cols-[minmax(0,19rem)_minmax(0,1fr)_5rem]'
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_5rem] lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)_5rem]'
 /** The worse it is the taller it is, as in the legend. */
 const TALL: Record<Severity, string> = { critical: 'h-full', warning: 'h-5/8', info: 'h-3/8' }
 

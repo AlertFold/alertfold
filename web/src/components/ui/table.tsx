@@ -9,7 +9,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
     >
       <table
         data-slot="table"
-        className={cn("narrow w-full caption-bottom", className)}
+        className={cn("w-full caption-bottom", className)}
         {...props}
       />
     </div>

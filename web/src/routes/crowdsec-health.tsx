@@ -26,7 +26,7 @@ export function CrowdsecHealth() {
     <Area title={t('attacks-title')} tabs={<AttacksTabs page="/attacks/health" />}>
       {!data && !isError && <Skeleton className="h-96" />}
       {data?.length === 0 && <Setup />}
-      <div className="grid gap-12">
+      <div className="grid gap-16">
         {data?.map((engine) => (
           <Engine key={engine.source} engine={engine} several={data.length > 1} />
         ))}
@@ -81,7 +81,7 @@ function Engine({ engine, several }: { engine: EngineHealth; several: boolean })
                 </span>
                 <div className="min-w-0">
                   <p className="font-medium wrap-anywhere">{title}</p>
-                  <p className="max-w-[75ch] text-muted-foreground wrap-anywhere">{what}</p>
+                  <p className="max-w-prose text-muted-foreground wrap-anywhere">{what}</p>
                 </div>
               </li>
             ))}

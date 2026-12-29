@@ -52,7 +52,7 @@ export function AlertPage() {
   }
   return (
     <AlertsArea status={incident.status} filter={filter}>
-      <div className="grid gap-x-10 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <div className="grid gap-x-10 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <AlertList status={incident.status} filter={filter} current={incident} />
         <Page key={incident.id} {...data} />
       </div>
@@ -72,7 +72,7 @@ function Page({ incident, changes, copies, related, address }: IncidentPage & { 
       <div className="mt-8 grid gap-x-12 gap-y-10 xl:grid-cols-[minmax(0,1fr)_20rem]">
         <div className="min-w-0">
           {incident.summary && (
-            <p className="mb-5 max-w-[70ch] text-lg whitespace-pre-line wrap-anywhere">{incident.summary}</p>
+            <p className="mb-5 max-w-prose text-lg whitespace-pre-line wrap-anywhere">{incident.summary}</p>
           )}
           {(address || incident.links.length > 0) && (
             <ul className="mb-10 flex flex-wrap gap-x-6 gap-y-1 font-medium">
@@ -204,7 +204,7 @@ function Changes({ changes }: { changes: Change[] }) {
         {changes.map((change, index) => {
           const after = start === undefined ? 0 : Date.parse(change.at) - start
           return (
-            <li key={index} className="group grid grid-cols-[7.5rem_0.5rem_minmax(0,1fr)] gap-x-4 sm:grid-cols-[9rem_0.5rem_minmax(0,1fr)]">
+            <li key={index} className="group grid grid-cols-[8rem_0.5rem_minmax(0,1fr)] gap-x-4 sm:grid-cols-[9rem_0.5rem_minmax(0,1fr)]">
               <time dateTime={change.at} title={exact(change.at, locale)} className="narrow text-right tabular-nums">
                 {short(change.at, locale)}
               </time>
