@@ -27,8 +27,6 @@ import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
 import { Logo, LogoMark } from './logo'
 
-const BANNER = 'mx-auto max-w-page px-4 py-2 lg:px-8'
-
 /** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
   const { locale, t, setLocale, loadError, clearLoadError } = useI18n()
@@ -132,14 +130,14 @@ export function Shell() {
       <div className="min-w-0">
         {data?.demo && (
           <p className="border-b bg-card">
-            <span className={cn(BANNER, 'block')}>
+            <span className="mx-auto block max-w-page px-4 py-2 lg:px-8">
               {t('shell-demo-banner')}
             </span>
           </p>
         )}
         {loadError && (
           <div role="alert" className="bg-(--paper-warning) text-(--on-warning)">
-            <div className={cn(BANNER, 'flex flex-wrap items-center gap-3')}>
+            <div className="mx-auto flex max-w-page flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
               <p className="flex-1">{t('shell-language-error')}</p>
               <Button size="sm" variant="outline" onClick={clearLoadError}>
                 {t('shell-dismiss')}
@@ -149,7 +147,7 @@ export function Shell() {
         )}
         {isError && (
           <div role="alert" className="bg-critical text-white">
-            <div className={cn(BANNER, 'flex flex-wrap items-center gap-3')}>
+            <div className="mx-auto flex max-w-page flex-wrap items-center gap-3 px-4 py-2 lg:px-8">
               <p className="flex-1">
                 {t('shell-offline-banner')}
                 {data && ` ${t('shell-offline-snapshot', { at: exact(dataUpdatedAt, locale) })}`}
@@ -162,7 +160,7 @@ export function Shell() {
         )}
         {failing.length > 0 && (
           <p role="status" className="bg-(--paper-warning) text-(--on-warning)">
-            <span className={cn(BANNER, 'block')}>
+            <span className="mx-auto block max-w-page px-4 py-2 lg:px-8">
               {t('shell-failing-destinations', {
                 destinations: listFormat(locale, failing.map((destination) => destination.name)),
               })}{' '}
