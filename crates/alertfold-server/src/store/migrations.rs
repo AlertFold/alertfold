@@ -160,6 +160,8 @@ const MIGRATIONS: &[&str] = &[
          -- When the source last said that it checks it.
          read_at INTEGER NOT NULL,
          checked_at INTEGER,
+         -- Until when the checks that say how it is do.
+         true_until INTEGER,
          -- Usual time between two checks.
          gap INTEGER NOT NULL,
          ok INTEGER NOT NULL,

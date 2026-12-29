@@ -3014,6 +3014,11 @@ fn keep_seen(
     newest.retain(|(_, (moment, ..))| moment.ok == ok);
     let copies: Vec<_> = newest.iter().map(|(copy, _)| copy.clone()).collect();
     let gap = copies.iter().map(|copy| gaps[copy]).max().unwrap_or(0);
+    // Not from the last check of all: it may be of one that says something else.
+    let until = newest
+        .iter()
+        .map(|(copy, (moment, ..))| moment.at + checks::lasts(gaps[copy]));
+    let until = until.max();
     let said = newest.into_iter().map(|(_, last)| last);
     let said = said.max_by_key(|(moment, ..)| moment.at);
     let before = t
@@ -3047,10 +3052,10 @@ fn keep_seen(
         .map(Timestamp::as_millisecond));
     let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));
     t.prepare_cached(
-        "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at, gap, ok,
-                                       since, reached, took, why, conditions,
+        "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at,
+                                       true_until, gap, ok, since, reached, took, why, conditions,
                                        certificate_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )?
     .execute(params![
         site,
@@ -3059,6 +3064,7 @@ fn keep_seen(
         reading.team,
         now.as_millisecond(),
         last_at,
+        until,
         gap,
         ok,
         since,
@@ -3166,6 +3172,7 @@ fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {
             took: row.get("took")?,
             why: row.get("why")?,
             gap: row.get("gap")?,
+            until: at("true_until")?.unwrap_or(checked),
         }),
         None => None,
     };

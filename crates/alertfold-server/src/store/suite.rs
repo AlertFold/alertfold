@@ -102,6 +102,7 @@ macro_rules! store_suite {
             one_that_seldom_checks_counts_for_as_long_as_it_usually_does,
             what_is_no_longer_kept_was_not_the_same_outage,
             this_hour_goes_on_without_new_checks,
+            it_is_up_for_as_long_as_the_check_that_says_so,
             what_was_known_stays_when_a_late_check_comes_after_pruning,
             nobody_knows_how_it_was_while_nobody_checked_it,
             old_checks_that_are_far_apart_count_until_nothing_is_known,
@@ -3712,6 +3713,19 @@ pub async fn this_hour_goes_on_without_new_checks<S: Store>(new: impl AsyncFn() 
     kept.await.unwrap();
     let all = Minutes { known: 59, up: 30 };
     assert_eq!(hour_of(&store, 0).await.0, all);
+}
+
+pub async fn it_is_up_for_as_long_as_the_check_that_says_so<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    // And then nobody asks again.
+    let read = reading([(0, "a", true), (3, "b", false), (4, "b", false)]);
+    let kept = store.keep_checks("eu", vec![read], minute_of(4));
+    kept.await.unwrap();
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    assert!(last.ok);
+    assert_eq!((last.at, last.until), (minute_of(4), minute_of(5)));
+    let is_fresh = |minute: i64| last.is_fresh(minute_of(minute), std::time::Duration::ZERO);
+    assert!(is_fresh(5) && !is_fresh(6));
 }
 
 pub async fn what_was_known_stays_when_a_late_check_comes_after_pruning<S: Store>(

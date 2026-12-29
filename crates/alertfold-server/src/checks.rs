@@ -88,13 +88,16 @@ pub struct Last {
     pub why: String,
     /// In milliseconds.
     pub gap: i64,
+    /// Until when what those that say this saw is true. Others may have checked it later, and
+    /// say something else.
+    pub until: Timestamp,
 }
 
 impl Last {
     /// Until when it was up for them, if they last reached it then.
     pub fn up_until(&self, reached: Timestamp) -> Timestamp {
         if self.ok {
-            return self.at;
+            return self.until;
         }
         let lasts = SignedDuration::from_millis(lasts(self.gap));
         let until = reached.checked_add(lasts).unwrap_or(reached);
@@ -106,7 +109,7 @@ impl Last {
     pub fn is_fresh(&self, now: Timestamp, every: Duration) -> bool {
         let every = i64::try_from(every.as_millis()).unwrap_or(i64::MAX);
         let now = now.as_millisecond().saturating_sub(every);
-        is_true(self.at.as_millisecond(), self.gap, now)
+        now <= self.until.as_millisecond()
     }
 }
 
@@ -287,6 +290,7 @@ mod tests {
             took: None,
             why: String::new(),
             gap: MINUTE,
+            until: at(5),
         };
         let every = |minutes: u64| Duration::from_secs(minutes * 60);
         assert!(last.is_fresh(at(6), every(1)));
