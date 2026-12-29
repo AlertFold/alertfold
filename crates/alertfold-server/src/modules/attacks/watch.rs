@@ -816,6 +816,8 @@ mod tests {
         store::{Next, Sqlite, Store},
     };
 
+    mod any_story;
+
     const START: i64 = 1_800_057_600;
 
     struct Story {
@@ -841,15 +843,21 @@ mod tests {
         }
 
         async fn on(store: Arc<dyn Store>, sources: [&str; 2], grouping: &str) -> Self {
+            Self::on_each(store, sources, [grouping, grouping]).await
+        }
+
+        /// The chat and the email do not hear of attacks in the same way.
+        async fn on_each(store: Arc<dyn Store>, sources: [&str; 2], groupings: [&str; 2]) -> Self {
             let [crowdsec, fail2ban] = sources;
+            let [chat, email] = groupings;
             let config = Config::parse(&format!(
                 "[web]\nno_password = true\n\
                  [[sources]]\nname = \"crowdsec\"\nkind = \"crowdsec\"\ntoken = {{ env = \"A\" }}\n{crowdsec}\n\
                  [[sources]]\nname = \"fail2ban\"\nkind = \"fail2ban\"\ntoken = {{ env = \"B\" }}\n{fail2ban}\n\
                  [[destinations]]\nname = \"chat\"\n\
-                 discord = {{ webhook_url = {{ env = \"C\" }} }}\n{grouping}\n\
+                 discord = {{ webhook_url = {{ env = \"C\" }} }}\n{chat}\n\
                  [[destinations]]\nname = \"email\"\n\
-                 gotify = {{ url = \"http://127.0.0.1:9\", token = {{ env = \"D\" }} }}\n{grouping}\n"
+                 gotify = {{ url = \"http://127.0.0.1:9\", token = {{ env = \"D\" }} }}\n{email}\n"
             ));
             let secret = |secret: &SecretRef| {
                 Ok(match format!("{secret:?}") {
@@ -933,12 +941,15 @@ mod tests {
             Some(format!("{}\n{}", one.incident.title, one.incident.summary))
         }
 
+        /// It looks, and nothing is sent yet.
+        async fn watch_at(&mut self, minute: i64) {
+            let (watch, now) = (&mut self.watch, at(minute));
+            watch.look(&self.app, now, &TimeZone::UTC).await.unwrap();
+        }
+
         /// The titles that make a sound, or at least are a new message, in each one.
         async fn look(&mut self, minute: i64) -> [Vec<String>; 2] {
-            self.watch
-                .look(&self.app, at(minute), &TimeZone::UTC)
-                .await
-                .unwrap();
+            self.watch_at(minute).await;
             [self.told(0, minute).await, self.told(1, minute).await]
         }
 
@@ -1326,6 +1337,16 @@ mod tests {
 
     const NOBODY: &str = "allowed_destinations = []";
     const EMAIL: &str = "allowed_destinations = [\"email\"]";
+
+    #[tokio::test]
+    async fn one_that_waits_by_itself_is_only_for_who_may_hear_of_it() {
+        // Without grouping each attack is an alert like any other.
+        let mut story = Story::new("").await;
+        story.ban(0, "192.0.2.1").await;
+        let story = again_with(story, ["", EMAIL], "").await;
+        assert_eq!(story.told(0, 1).await, [""; 0]);
+        assert_eq!(story.told(1, 1).await.len(), 1);
+    }
 
     #[tokio::test]
     async fn each_one_counts_from_what_it_was_told_itself() {
