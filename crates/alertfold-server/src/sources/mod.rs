@@ -88,6 +88,11 @@ fn about_host(details: Details, address: &str) -> Details {
         .about(SubjectKind::Site, address)
 }
 
+/// It is not something in the server that fails: the server itself does not answer.
+fn server_is_down(details: Details) -> Details {
+    details.label("down", "server")
+}
+
 /// About what is asked in a URL: a website, or else what answers there.
 fn about_url(details: Details, url: &str) -> Details {
     let scheme = subjects::scheme(url).map(|(scheme, _)| scheme.to_lowercase());

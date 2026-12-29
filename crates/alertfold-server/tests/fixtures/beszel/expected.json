@@ -90,6 +90,7 @@
       "acknowledged_by": null,
       "count": 1,
       "labels": {
+        "down": "server",
         "system": "db-1"
       },
       "links": [
@@ -119,6 +120,7 @@
       "acknowledged_by": null,
       "count": 1,
       "labels": {
+        "down": "server",
         "system": "db-1"
       },
       "links": [
