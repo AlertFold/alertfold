@@ -159,6 +159,18 @@ impl App {
             );
         }
 
+        let allowed = settings.sources.iter().filter_map(|source| {
+            let allowed = source.allowed_destinations.clone()?;
+            Some((source.name.clone(), allowed))
+        });
+        let forgotten = store.retain_allowed(allowed.collect()).await?;
+        if forgotten > 0 {
+            info!(
+                forgotten,
+                "alerts are not for these destinations any more: `allowed_destinations`"
+            );
+        }
+
         store.rename(known.clone()).await?;
 
         let mut tasks = JoinSet::new();

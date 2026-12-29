@@ -338,7 +338,8 @@ impl Listener {
             answer["text"] = if done {
                 buttons::answer(action)
             } else {
-                "This alert has ended"
+                // It may have been taken from this chat, whose message stays as it was.
+                "This alert has ended, or is not for this chat any more"
             }
             .into();
         }
@@ -823,7 +824,7 @@ mod tests {
             .filter(|(call, _)| call == "answerCallbackQuery")
             .map(|(_, body)| body["text"].as_str().unwrap_or_default().to_owned())
             .collect();
-        let ended = "This alert has ended";
+        let ended = "This alert has ended, or is not for this chat any more";
         let silenced = "Silenced until it ends. If it gets worse, it will tell";
         assert_eq!(answers, [ended, "", ended, "", "You are on it", silenced]);
     }

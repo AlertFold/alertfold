@@ -407,6 +407,51 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn retain_allowed(&self, sources: Vec<(String, Vec<String>)>) -> Result<u64> {
+        self.run(move |t| {
+            let mut removed = 0;
+            let mut smaller = Vec::new();
+            for (source, allowed) in sources {
+                // One that is over stays too if it has its own message, as nothing tells of it.
+                let mut left_out = t.prepare(
+                    "DELETE FROM deliveries
+                     WHERE destination NOT IN (SELECT value FROM json_each(?2))
+                       AND EXISTS (
+                           SELECT 1 FROM incidents i
+                           WHERE i.id = incident_id AND i.source = ?1
+                             AND (i.status <> 'resolved' OR i.revision > deliveries.revision
+                                  OR deliveries.tell_at IS NOT NULL
+                                  OR deliveries.shared_id IS NOT NULL))
+                     RETURNING shared_id",
+                )?;
+                let shared = left_out
+                    .query_map(params![source, to_json(&allowed)?], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<Option<i64>>, _>>()?;
+                removed += shared.len();
+                smaller.extend(shared.into_iter().flatten());
+            }
+            if removed > 0 {
+                // What comes later is not a change of a message that is about nothing.
+                t.execute(
+                    "DELETE FROM shared_messages WHERE NOT EXISTS (
+                         SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
+                    [],
+                )?;
+                // The others grow from how many they are, not from how many there were.
+                t.execute(
+                    "UPDATE shared_messages SET grown = min(grown, (
+                         SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+                         WHERE d.shared_id = shared_messages.id AND d.status = 'open'
+                           AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows))
+                     WHERE id IN (SELECT value FROM json_each(?1))",
+                    params![to_json(&smaller)?],
+                )?;
+            }
+            Ok(removed as u64)
+        })
+        .await
+    }
+
     async fn next_pending(
         &self,
         destination: &str,
