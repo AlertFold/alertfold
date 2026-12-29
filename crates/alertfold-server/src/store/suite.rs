@@ -336,18 +336,22 @@ pub async fn a_report_without_a_name_is_of_one_more_copy<S: Store>(new: impl Asy
     let stories: [&[Option<&str>]; 3] = [&[None, Some("a")], &[Some("a"), None], &[None]];
     for (story, reports) in stories.into_iter().enumerate() {
         let start = 10_000 * i64::try_from(story).unwrap();
-        for copy in reports {
+        let mut nameless = start;
+        for (copy, second) in reports.iter().zip(start..) {
             match copy {
-                Some(copy) => send_from(&store, copy, down(), start).await,
-                None => send(&store, down(), start).await,
+                Some(copy) => send_from(&store, copy, down(), second).await,
+                None => {
+                    send(&store, down(), second).await;
+                    nameless = second;
+                }
             }
         }
-        send_from(&store, "a", over(), start + 1).await;
+        send_from(&store, "a", over(), start + 5).await;
         assert!(!none_open(&store).await, "{reports:?}");
         let open = all(&store).await[0].id;
         let copies = copies_of(&store, open).await;
-        assert_eq!(copies[0], (String::new(), true, at(start)));
-        send(&store, over(), start + 2).await;
+        assert_eq!(copies[0], (String::new(), true, at(nameless)));
+        send(&store, over(), start + 6).await;
         assert!(none_open(&store).await, "{reports:?}");
     }
 

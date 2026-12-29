@@ -1347,22 +1347,19 @@ impl Place<'_> {
     }
 
     /// What was reported without a name, before anybody with one said something, is of one
-    /// more copy. `reports` is how many of its reports are not that.
-    fn had_no_name(&self, t: &Transaction<'_>, key: &str, reports: i64) -> Result<()> {
+    /// more copy. Before what is said now is written, or it would seem to be from now.
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
              SELECT id, '', 1, last_seen FROM incidents i
-             WHERE source = ?1 AND key = ?2 AND status = 'open' AND count > ?3
+             WHERE source = ?1 AND key = ?2 AND status = 'open'
                AND NOT EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id)",
         )?
-        .execute(params![self.source, key, reports])?;
+        .execute(params![self.source, key])?;
         Ok(())
     }
 
     fn is_reported_by(&self, t: &Transaction<'_>, key: &str, copy: Option<&str>) -> Result<()> {
-        if copy.is_some() {
-            self.had_no_name(t, key, 1)?;
-        }
         // Without names there is nothing to keep apart.
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
@@ -1377,7 +1374,7 @@ impl Place<'_> {
 
     /// Whether no other copy still reports it, now that this one says that it ended.
     fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
-        self.had_no_name(t, key, 0)?;
+        self.had_no_name(t, key)?;
         // It may say it again and again, and it is over since the first time.
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
@@ -1504,6 +1501,9 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
         };
         match event {
             Event::Firing(details) => {
+                if copy.is_some() {
+                    at.had_no_name(t, &details.key)?;
+                }
                 at.report(t, Status::Open, details, hosts, destinations)?;
                 at.is_reported_by(t, &details.key, copy.as_deref())?;
             }
