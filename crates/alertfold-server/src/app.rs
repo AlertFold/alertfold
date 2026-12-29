@@ -317,6 +317,8 @@ impl App {
         events: Vec<Event>,
         now: Timestamp,
     ) -> Result<(), StoreError> {
+        // As with an empty `?copy=`.
+        let copy = copy.filter(|copy| !copy.is_empty());
         let events = events
             .into_iter()
             .map(|event| {

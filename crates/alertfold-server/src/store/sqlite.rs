@@ -201,6 +201,25 @@ impl Store for Sqlite {
                     messages.insert(row.get("id")?, row.get("key")?);
                 }
             }
+            // What each copy said may be told again.
+            let mut said = t.prepare(
+                "SELECT c.incident_id, c.copy, c.said FROM copies c
+                 JOIN incidents i ON i.id = c.incident_id
+                 WHERE i.status = 'open' AND c.said IS NOT NULL",
+            )?;
+            let said = said.query_map([], |row| {
+                let which = (row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+                Ok((which, json::<Said>(row, "said")?))
+            })?;
+            let said = said.collect::<std::result::Result<Vec<_>, _>>()?;
+            for ((id, copy), mut said) in said {
+                if rename_said(&known, &mut said) {
+                    t.execute(
+                        "UPDATE copies SET said = ?3 WHERE incident_id = ?1 AND copy = ?2",
+                        params![id, copy, to_json(&said)?],
+                    )?;
+                }
+            }
             for (id, key) in messages {
                 if let Some(key) = grouping::renamed(&key, &known) {
                     t.execute(
@@ -1221,6 +1240,32 @@ fn act(
     Ok(true)
 }
 
+/// With the names of now, and whether they are others.
+fn rename_said(known: &Known, said: &mut Said) -> bool {
+    let (servers, about): (Vec<_>, Vec<_>) = said
+        .details
+        .about
+        .iter()
+        .cloned()
+        .partition(|subject| subject.kind == SubjectKind::Server);
+    let hosts = servers.into_iter().map(|Subject { value, .. }| {
+        let its = said.hosts.get(&value).cloned();
+        let its = its.unwrap_or_else(|| [value.clone()].into());
+        (value, its)
+    });
+    let hosts: Hosts = hosts.collect();
+    let (mut about, hosts) = known.settle_again(about, &hosts);
+    about.sort();
+    let mut before = said.details.about.clone();
+    before.sort();
+    if about == before && hosts == said.hosts {
+        return false;
+    }
+    said.details.about = about;
+    said.hosts = hosts;
+    true
+}
+
 /// What was reported, and where that goes by the configuration of now.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Said {
@@ -1402,9 +1447,7 @@ impl Place<'_> {
 
     /// What was reported without a name, before anybody with one said something, is of one
     /// more copy. Before what is said now is written, or it would seem to be from now.
-    /// If nobody hears of it, because that was forbidden, it goes where `now` does: only if
-    /// any route of what is said now is also of this one.
-    fn had_no_name(&self, t: &Transaction<'_>, key: &str, now: Option<&Said>) -> Result<()> {
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
         let known = t
             .prepare_cached(
                 "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
@@ -1445,16 +1488,10 @@ impl Place<'_> {
             }
             details.about.push(Subject { kind, value });
         }
-        let mut destinations: Vec<String> = t
+        let destinations = t
             .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
             .query_map(params![id], |row| row.get(0))?
             .collect::<std::result::Result<_, _>>()?;
-        let is_as_bad = |now: &&Said| {
-            now.details.nature == details.nature && now.details.severity <= details.severity
-        };
-        if let Some(now) = now.filter(is_as_bad).filter(|_| destinations.is_empty()) {
-            destinations.clone_from(&now.destinations);
-        }
         let said = Said {
             details,
             hosts: all,
@@ -1464,6 +1501,32 @@ impl Place<'_> {
             "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
         )?
         .execute(params![id, last_seen, to_json(&said)?])?;
+        Ok(())
+    }
+
+    /// If nobody hears of what was reported without a name, because that was forbidden, it goes
+    /// where this one does: only if any route of this one is also of that.
+    fn goes_too(&self, t: &Transaction<'_>, now: &Said) -> Result<()> {
+        let nameless = t
+            .prepare_cached(
+                "SELECT c.incident_id, c.said FROM copies c JOIN incidents i ON i.id = c.incident_id
+                 WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
+                   AND c.copy = '' AND c.failing AND c.said IS NOT NULL",
+            )?
+            .query_row(params![self.source, now.details.key], |row| {
+                Ok((row.get::<_, i64>(0)?, json::<Said>(row, "said")?))
+            })
+            .optional()?;
+        let Some((id, mut said)) = nameless else {
+            return Ok(());
+        };
+        let is_as_bad = now.details.nature == said.details.nature
+            && now.details.severity <= said.details.severity;
+        if is_as_bad && said.destinations.is_empty() && !now.destinations.is_empty() {
+            said.destinations.clone_from(&now.destinations);
+            t.prepare_cached("UPDATE copies SET said = ?2 WHERE incident_id = ?1 AND copy = ''")?
+                .execute(params![id, to_json(&said)?])?;
+        }
         Ok(())
     }
 
@@ -1513,7 +1576,8 @@ impl Place<'_> {
     fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
         let key = &said.details.key;
         if copy.is_some() {
-            self.had_no_name(t, key, Some(said))?;
+            self.had_no_name(t, key)?;
+            self.goes_too(t, said)?;
         } else if !self.has_copies(t, key)? {
             // Without names there is nothing to keep apart.
             return self.report(t, Status::Open, said, true);
@@ -1530,7 +1594,7 @@ impl Place<'_> {
 
     /// Whether no other copy still reports it, now that this one says that it ended.
     fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
-        self.had_no_name(t, key, None)?;
+        self.had_no_name(t, key)?;
         // It may say it again and again, and it is over since the first time. One that never
         // reported it may speak of another time, unless it did so before it had a name.
         t.prepare_cached(

@@ -40,6 +40,8 @@ macro_rules! store_suite {
             an_alert_goes_where_the_copy_that_it_is_about_sends_it,
             the_end_of_another_time_is_not_of_this_one,
             who_has_an_alert_hears_of_it_until_it_ends,
+            what_had_no_name_goes_where_the_next_one_does,
+            what_the_copies_said_gets_the_new_names_too,
             what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
@@ -494,6 +496,64 @@ pub async fn what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own<S
     // What is told is what the copy says.
     let warning = Some(Severity::Warning);
     assert_eq!(hears(Nature::Outage, Severity::Info).await, warning);
+}
+
+pub async fn what_had_no_name_goes_where_the_next_one_does<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let say = async |copy: Option<&str>, event, to: &[&str], second| {
+        let one = Routed {
+            copy: copy.map(str::to_owned),
+            event,
+            hosts: Default::default(),
+            destinations: to.iter().map(|to| (*to).to_owned()).collect(),
+        };
+        store.ingest("test", vec![one], at(second)).await.unwrap();
+    };
+    let of = |severity| Event::Firing(details("db-1", severity));
+    say(None, of(Severity::Critical), &["old"], 0).await;
+    // It starts again with another destination, and the first one to speak says that it is over.
+    let names = vec!["ops".to_owned()];
+    store.retain_destinations(names).await.unwrap();
+    say(Some("a"), Event::resolved("db-1"), &[], 1).await;
+    assert!(pending(&store, 1).await.is_none());
+    say(Some("b"), of(Severity::Warning), &["ops"], 2).await;
+    let told = pending(&store, 2).await.unwrap();
+    assert_eq!(told.incident.severity, Severity::Critical);
+}
+
+pub async fn what_the_copies_said_gets_the_new_names_too<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    let of = |severity| {
+        let details = details("db-1", severity).about(Machine, "10.20.0.11");
+        Event::Firing(details.about(Site, "shop.example.com"))
+    };
+    send_from(&store, "a", of(Severity::Critical), 0).await;
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: vec!["shop.example.com".into()],
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known.clone()).await.unwrap();
+    let about = async || {
+        let mut about = all(&store).await.remove(0).about;
+        about.sort();
+        about
+    };
+    let renamed = about().await;
+    assert!(renamed.iter().any(|one| one.value == "edge-1"));
+    // The first one is still the worst, and it is told again as it was said.
+    let event = of(Severity::Warning);
+    let one = Routed {
+        copy: Some("b".to_owned()),
+        hosts: known.hosts_of(&event),
+        event: known.read(event),
+        destinations: vec!["ops".to_owned()],
+    };
+    store.ingest("test", vec![one], at(1)).await.unwrap();
+    assert_eq!(all(&store).await[0].severity, Severity::Critical);
+    assert_eq!(about().await, renamed);
 }
 
 /// Routes say who receives it, and not who hears of what changes.
