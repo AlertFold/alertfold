@@ -58,6 +58,9 @@ impl Sqlite {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
         )?;
+        // Every query is prepared once. To prepare one takes longer than most take to run, and
+        // with the usual 16 each would push out another.
+        connection.set_prepared_statement_cache_capacity(256);
         migrate(&mut connection, path)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
@@ -93,19 +96,17 @@ fn transact<T>(
 }
 
 fn acknowledge(t: &Transaction<'_>, id: i64, who: Option<&str>) -> Result<()> {
-    t.execute(
-        "UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1",
-        params![id, who],
-    )?;
+    t.prepare_cached("UPDATE incidents SET acknowledged_by = ?2 WHERE id = ?1")?
+        .execute(params![id, who])?;
     Ok(())
 }
 
 fn silence(t: &Transaction<'_>, id: i64, until: Option<i64>, who: &str) -> Result<()> {
-    t.execute(
+    t.prepare_cached(
         "INSERT OR REPLACE INTO silences (source, key, severity, until, author)
                  SELECT source, key, severity, ?2, ?3 FROM incidents WHERE id = ?1",
-        params![id, until, who],
-    )?;
+    )?
+    .execute(params![id, until, who])?;
     Ok(())
 }
 
@@ -114,29 +115,29 @@ impl Store for Sqlite {
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64> {
         let names = to_json(&names)?;
         self.run(move |t| {
-            let removed = t.execute(
+            let removed = t.prepare_cached(
                 "DELETE FROM deliveries WHERE destination NOT IN (SELECT value FROM json_each(?1))",
-                params![names],
-            )?;
-            t.execute(
+            )?
+            .execute(params![names])?;
+            t.prepare_cached(
                 "DELETE FROM shared_messages WHERE destination NOT IN (SELECT value FROM json_each(?1))",
-                params![names],
-            )?;
-            t.execute(
+            )?
+            .execute(params![names])?;
+            t.prepare_cached(
                 "DELETE FROM channel_state WHERE destination NOT IN (SELECT value FROM json_each(?1))",
-                params![names],
-            )?;
-            t.execute(
+            )?
+            .execute(params![names])?;
+            t.prepare_cached(
                 "DELETE FROM withdrawn WHERE destination NOT IN (SELECT value FROM json_each(?1))",
-                params![names],
-            )?;
+            )?
+            .execute(params![names])?;
             // One that comes back later does not hear of the days that it was not there.
-            t.execute(
+            t.prepare_cached(
                 "DELETE FROM source_activity
                  WHERE substr(source, 1, length(?2)) = ?2
                    AND substr(source, length(?2) + 1) NOT IN (SELECT value FROM json_each(?1))",
-                params![names, format!("{}/", watch::SOURCE)],
-            )?;
+            )?
+            .execute(params![names, format!("{}/", watch::SOURCE)])?;
             Ok(removed as u64)
         }).await
     }
@@ -151,7 +152,7 @@ impl Store for Sqlite {
             let mut all = BTreeMap::<i64, (Vec<Subject>, Hosts)>::new();
             // Only what may change, with all the rest that it is about, which counts for
             // how many it may be.
-            let mut rows = t.prepare(
+            let mut rows = t.prepare_cached(
                 "SELECT incident_id, kind, value, hosts FROM subjects WHERE incident_id IN (
                      SELECT incident_id FROM subjects WHERE kind IN ('server', 'site')
                          AND value IN (SELECT value FROM json_each(?1))
@@ -188,7 +189,8 @@ impl Store for Sqlite {
                 if new == old && hosts == before {
                     continue;
                 }
-                t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+                t.prepare_cached("DELETE FROM subjects WHERE incident_id = ?1")?
+                    .execute(params![id])?;
                 is_about(t, id, &new, &hosts)?;
                 if new == old {
                     continue;
@@ -206,7 +208,7 @@ impl Store for Sqlite {
                 }
             }
             // What each copy said may be told again.
-            let mut said = t.prepare(
+            let mut said = t.prepare_cached(
                 "SELECT c.incident_id, c.copy, c.said FROM copies c
                  JOIN incidents i ON i.id = c.incident_id
                  WHERE i.status = 'open' AND c.said IS NOT NULL",
@@ -218,18 +220,16 @@ impl Store for Sqlite {
             let said = said.collect::<std::result::Result<Vec<_>, _>>()?;
             for ((id, copy), mut said) in said {
                 if rename_said(&known, &mut said) {
-                    t.execute(
+                    t.prepare_cached(
                         "UPDATE copies SET said = ?3 WHERE incident_id = ?1 AND copy = ?2",
-                        params![id, copy, to_json(&said)?],
-                    )?;
+                    )?
+                    .execute(params![id, copy, to_json(&said)?])?;
                 }
             }
             for (id, key) in messages {
                 if let Some(key) = grouping::renamed(&key, &known) {
-                    t.execute(
-                        "UPDATE shared_messages SET new_key = ?2 WHERE id = ?1",
-                        params![id, key],
-                    )?;
+                    t.prepare_cached("UPDATE shared_messages SET new_key = ?2 WHERE id = ?1")?
+                        .execute(params![id, key])?;
                 }
             }
             Ok(())
@@ -254,14 +254,15 @@ impl Store for Sqlite {
         self.run(move |t| {
             take_in(t, &source, std::slice::from_ref(&event), now)?;
             let known: Option<(i64, bool, bool)> = t
-                .query_row(
+                .prepare_cached(
                     "SELECT id, status = 'open' AND acknowledged_by IS NULL
                                 AND silenced_by IS NULL AS again, count = 1 AS is_new
                      FROM known_incidents
                      WHERE source = ?1 AND key = ?2 AND status IN ('open', 'notice')",
-                    params![source, event.event.key()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
+                )?
+                .query_row(params![source, event.event.key()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .optional()?;
             let Some((id, mut may_be_again, is_new)) = known else {
                 return Ok(());
@@ -282,17 +283,15 @@ impl Store for Sqlite {
             };
             let nobody = again.is_empty();
             let again = to_json(&again)?;
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET told_many = ?2, told_many_at = ?3
                  WHERE incident_id = ?1
                    AND (told_many IS NULL OR destination IN (SELECT value FROM json_each(?4)))",
-                params![id, tells.many, now.as_millisecond(), again],
-            )?;
+            )?
+            .execute(params![id, tells.many, now.as_millisecond(), again])?;
             if !nobody {
-                t.execute(
-                    "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
-                    params![id],
-                )?;
+                t.prepare_cached("UPDATE incidents SET revision = revision + 1 WHERE id = ?1")?
+                    .execute(params![id])?;
                 tell_as_new(t, id, Some(&again), now.as_millisecond())?;
             }
             Ok(())
@@ -326,11 +325,16 @@ impl Store for Sqlite {
     async fn count_again(&self, of: Vec<ToldMany>, many: i64, now: Timestamp) -> Result<()> {
         self.run(move |t| {
             for one in of {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE deliveries SET told_many = ?3, told_many_at = ?4
                      WHERE incident_id = ?1 AND destination = ?2 AND status IS NULL",
-                    params![one.incident, one.destination, many, now.as_millisecond()],
-                )?;
+                )?
+                .execute(params![
+                    one.incident,
+                    one.destination,
+                    many,
+                    now.as_millisecond()
+                ])?;
             }
             Ok(())
         })
@@ -353,7 +357,7 @@ impl Store for Sqlite {
         self.run(move |t| {
             let now = now.as_millisecond();
             let closed = t
-                .prepare(
+                .prepare_cached(
                     "UPDATE incidents SET status = 'resolved', resolved_at = ?3,
                             revision = revision + 1
                      WHERE source = ?1 AND status = 'open' AND last_seen <= ?2
@@ -423,7 +427,7 @@ impl Store for Sqlite {
 
     async fn reports(&self) -> Result<Vec<Report>> {
         self.run(|t| {
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT c.incident_id, i.source, c.copy, c.said
                  FROM copies c JOIN incidents i ON i.id = c.incident_id
                  WHERE c.said IS NOT NULL",
@@ -503,7 +507,7 @@ impl Store for Sqlite {
                 Target::Incident(id) => vec![id],
                 // Not the ones that nobody has seen yet.
                 Target::Group(id) => t
-                    .prepare(
+                    .prepare_cached(
                         "SELECT incident_id FROM deliveries
                          WHERE shared_id = ?1 AND status IS NOT NULL",
                     )?
@@ -523,18 +527,18 @@ impl Store for Sqlite {
         self.run(move |t| {
             let now = now.as_millisecond();
             let open = t
-                .prepare("SELECT id FROM known_incidents WHERE silenced_until <= ?1")?
+                .prepare_cached("SELECT id FROM known_incidents WHERE silenced_until <= ?1")?
                 .query_map(params![now], |row| row.get(0))?
                 .collect::<std::result::Result<Vec<i64>, _>>()?;
             for &id in &open {
                 record(t, id, ChangeKind::SilenceEnded, now, None)?;
-                t.execute(
-                    "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
-                    params![id],
-                )?;
+                t.prepare_cached("UPDATE incidents SET revision = revision + 1 WHERE id = ?1")?
+                    .execute(params![id])?;
                 tell_as_new(t, id, None, now)?;
             }
-            let ended = t.execute("DELETE FROM silences WHERE until <= ?1", params![now])?;
+            let ended = t
+                .prepare_cached("DELETE FROM silences WHERE until <= ?1")?
+                .execute(params![now])?;
             for id in open {
                 is_back(t, id)?;
             }
@@ -549,7 +553,7 @@ impl Store for Sqlite {
             let mut smaller = Vec::new();
             for (source, allowed) in sources {
                 // One that is over stays too if it has its own message, as nothing tells of it.
-                let mut left_out = t.prepare(
+                let mut left_out = t.prepare_cached(
                     "DELETE FROM deliveries
                      WHERE destination NOT IN (SELECT value FROM json_each(?2))
                        AND EXISTS (
@@ -568,20 +572,20 @@ impl Store for Sqlite {
             }
             if removed > 0 {
                 // What comes later is not a change of a message that is about nothing.
-                t.execute(
+                t.prepare_cached(
                     "DELETE FROM shared_messages WHERE NOT EXISTS (
                          SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
-                    [],
-                )?;
+                )?
+                .execute([])?;
                 // The others grow from how many they are, not from how many there were.
-                t.execute(
+                t.prepare_cached(
                     "UPDATE shared_messages SET grown = min(grown, (
                          SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          WHERE d.shared_id = shared_messages.id AND d.status = 'open'
                            AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows))
                      WHERE id IN (SELECT value FROM json_each(?1))",
-                    params![to_json(&smaller)?],
-                )?;
+                )?
+                .execute(params![to_json(&smaller)?])?;
             }
             Ok(removed as u64)
         })
@@ -604,9 +608,8 @@ impl Store for Sqlite {
                 hold(t, &destination, &grouping, now.as_millisecond())?;
                 share(t, &destination, &grouping, now)?;
             }
-            let next = t
-                .query_row(
-                    "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again,
+            let next = t.prepare_cached(
+                "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again,
                             d.refs, d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                             (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences, d.shared_id
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
@@ -628,9 +631,9 @@ impl Store for Sqlite {
                      ORDER BY d.continued AND d.status IS 'resolved',
                               i.severity = 'critical' DESC, i.severity = 'warning' DESC, i.id
                      LIMIT 1",
-                    params![destination, now.as_millisecond()],
-                    |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)),
-                )
+            )?
+            .query_row(params![destination, now.as_millisecond()],
+                    |row| Ok((pending(row)?, row.get::<_, Option<i64>>("shared_id")?)))
                 .optional()?;
             let mut next = match next {
                 None => return Ok(None),
@@ -672,8 +675,9 @@ impl Store for Sqlite {
     async fn next_attempt(&self, destination: &str) -> Result<Option<Timestamp>> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            let next: Option<i64> = t.query_row(
-                "SELECT min(due) FROM (
+            let next: Option<i64> = t
+                .prepare_cached(
+                    "SELECT min(due) FROM (
                      SELECT max(max(d.next_attempt_at, ifnull(s.not_before, 0))) AS due
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
@@ -695,9 +699,8 @@ impl Store for Sqlite {
                      FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                          LEFT JOIN shared_messages s ON s.id = d.shared_id
                      WHERE d.destination = ?1 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)",
-                params![destination],
-                |row| row.get(0),
-            )?;
+                )?
+                .query_row(params![destination], |row| row.get(0))?;
             Ok(next.and_then(|at| Timestamp::from_millisecond(at).ok()))
         })
         .await
@@ -727,38 +730,38 @@ impl Store for Sqlite {
             // back only for its end, if an incident is still there: with these times,
             // nothing else joins it.
             let ids: Vec<i64> = group.members.iter().map(|m| m.incident.id).collect();
-            let alive: bool = t.query_row(
+            let alive: bool = t.prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM incidents WHERE id IN (SELECT value FROM json_each(?1)))",
-                params![to_json(&ids)?],
-                |row| row.get(0),
-            )?;
+            )?
+            .query_row(params![to_json(&ids)?],
+                |row| row.get(0))?;
             if !alive {
-                t.execute(
+                t.prepare_cached(
                     "DELETE FROM shared_messages WHERE id = ?1
                          AND NOT EXISTS (SELECT 1 FROM deliveries WHERE shared_id = ?1)",
-                    params![group.id],
-                )?;
-                let still_there: bool = t.query_row(
+                )?
+                .execute(params![group.id])?;
+                let still_there: bool = t.prepare_cached(
                     "SELECT EXISTS (SELECT 1 FROM shared_messages WHERE id = ?1)",
-                    params![group.id],
-                    |row| row.get(0),
-                )?;
+                )?
+                .query_row(params![group.id],
+                    |row| row.get(0))?;
                 if !still_there {
                     return Ok(());
                 }
             }
-            t.execute(
+            t.prepare_cached(
                 "INSERT INTO shared_messages
                      (id, destination, nature, key, created_at, joined_at, not_before, again)
                  VALUES (?1, ?2, ?3, '', ?5, ?5, 0, ?4) ON CONFLICT DO NOTHING",
-                params![
+            )?
+            .execute(params![
                     group.id,
                     destination,
                     group.nature.as_str(),
                     group.again,
                     Timestamp::MIN.as_millisecond(),
-                ],
-            )?;
+                ])?;
             for member in &group.members {
                 told(t, &destination, member, &[], Some(group.id))?;
             }
@@ -773,7 +776,7 @@ impl Store for Sqlite {
                 let incident = &member.incident;
                 incident.severity == Severity::Critical && incident.silenced.is_none()
             });
-            t.execute(
+            t.prepare_cached(
                 "UPDATE shared_messages SET refs = ?2, again = again - ?3,
                         key = iif(NOT sent AND ?6, '', key), sent = 1,
                         -- There is no message to change too often.
@@ -782,7 +785,8 @@ impl Store for Sqlite {
                         critical_from = iif(?7 IS NOT NULL AND (?8 OR critical_from > 0),
                                             ?7, critical_from)
                  WHERE id = ?1",
-                params![
+            )?
+            .execute(params![
                     group.id,
                     to_json(&refs)?,
                     group.again,
@@ -791,8 +795,7 @@ impl Store for Sqlite {
                     left_out,
                     group.sounded.map(|at| at.as_millisecond() + BETWEEN_CRITICAL.as_millis() as i64),
                     critical,
-                ],
-            )?;
+                ])?;
             Ok(())
         })
         .await
@@ -808,19 +811,19 @@ impl Store for Sqlite {
         let destination = destination.to_owned();
         self.run(move |t| {
             for (incident, severity) in incidents {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE deliveries SET attempts = attempts + 1, last_error = ?3,
                             next_attempt_at = ?4,
                             failed_as = ?5
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![
-                        incident,
-                        destination,
-                        error,
-                        next.as_millisecond(),
-                        severity.as_str()
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    incident,
+                    destination,
+                    error,
+                    next.as_millisecond(),
+                    severity.as_str()
+                ])?;
             }
             Ok(())
         })
@@ -830,15 +833,13 @@ impl Store for Sqlite {
     async fn retry_now(&self, destination: &str) -> Result<()> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET attempts = 0, next_attempt_at = 0
                  WHERE destination = ?1",
-                params![destination],
-            )?;
-            t.execute(
-                "UPDATE shared_messages SET tried_early = 0 WHERE destination = ?1",
-                params![destination],
-            )?;
+            )?
+            .execute(params![destination])?;
+            t.prepare_cached("UPDATE shared_messages SET tried_early = 0 WHERE destination = ?1")?
+                .execute(params![destination])?;
             Ok(())
         })
         .await
@@ -846,7 +847,7 @@ impl Store for Sqlite {
 
     async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
         self.run(move |t| {
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT * FROM known_incidents
                  WHERE (status = 'open') = ?1
                    AND (?2 IS NULL OR nature = ?2)
@@ -882,7 +883,7 @@ impl Store for Sqlite {
 
     async fn tallies(&self) -> Result<Vec<Tally>> {
         self.run(|t| {
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT status, nature, severity, source,
                         acknowledged_by IS NOT NULL AS acknowledged,
                         silenced_by IS NOT NULL AS silenced,
@@ -908,12 +909,11 @@ impl Store for Sqlite {
 
     async fn incident(&self, id: i64) -> Result<Option<Incident>> {
         self.run(move |t| {
-            Ok(t.query_row(
-                "SELECT * FROM known_incidents WHERE id = ?1",
-                params![id],
-                incident,
+            Ok(
+                t.prepare_cached("SELECT * FROM known_incidents WHERE id = ?1")?
+                    .query_row(params![id], incident)
+                    .optional()?,
             )
-            .optional()?)
         })
         .await
     }
@@ -966,7 +966,7 @@ impl Store for Sqlite {
     async fn changes(&self, id: i64) -> Result<Vec<Change>> {
         self.run(move |t| {
             let mut statement =
-                t.prepare("SELECT * FROM changes WHERE incident_id = ?1 ORDER BY id")?;
+                t.prepare_cached("SELECT * FROM changes WHERE incident_id = ?1 ORDER BY id")?;
             let rows = statement.query_map(params![id], |row| {
                 Ok(Change {
                     kind: required(row, "kind", ChangeKind::read)?,
@@ -984,7 +984,7 @@ impl Store for Sqlite {
 
     async fn spans(&self, from: Timestamp, filter: Filter, limit: u32) -> Result<Vec<Span>> {
         self.run(move |t| {
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT id, source, service, title, status, nature, severity, count,
                         first_seen, resolved_at, resolved_at > last_seen AS quiet
                  FROM known_incidents
@@ -1036,7 +1036,7 @@ impl Store for Sqlite {
     async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
         self.run(move |t| {
             // It was last seen after it was first seen, and that has an index.
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT * FROM known_incidents
                  WHERE last_seen >= ?1 AND first_seen >= ?1
                    AND source IN (SELECT value FROM json_each(?2))
@@ -1051,7 +1051,7 @@ impl Store for Sqlite {
 
     async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
         self.run(move |t| {
-            let mut statement = t.prepare(
+            let mut statement = t.prepare_cached(
                 "SELECT * FROM known_incidents
                  WHERE (status = 'open' OR last_seen >= ?1)
                    AND source IN (SELECT value FROM json_each(?2))
@@ -1082,15 +1082,15 @@ impl Store for Sqlite {
     async fn stuck(&self, destination: &str) -> Result<bool> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            Ok(t.query_row(
+            Ok(t.prepare_cached(
                 "SELECT EXISTS (
                      SELECT 1 FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                      WHERE d.destination = ?1 AND d.attempts >= ?2
                        AND (d.revision < i.revision OR d.late_at IS NOT NULL AND i.silenced_by IS NULL)
                        AND (d.status IS NOT NULL OR i.silenced_by IS NULL))",
-                params![destination, MANY_ATTEMPTS],
-                |row| row.get(0),
-            )?)
+            )?
+            .query_row(params![destination, MANY_ATTEMPTS],
+                |row| row.get(0))?)
         })
         .await
     }
@@ -1098,8 +1098,9 @@ impl Store for Sqlite {
     async fn health(&self, destination: &str) -> Result<Health> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            let health = t.query_row(
-                "SELECT count(*), max(d.last_error)
+            let health = t
+                .prepare_cached(
+                    "SELECT count(*), max(d.last_error)
                  FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.destination = ?1
                    -- That is on purpose.
@@ -1108,14 +1109,13 @@ impl Store for Sqlite {
                    AND (d.revision < i.revision
                        OR d.attempts > 0 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)
                    AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
-                params![destination],
-                |row| {
+                )?
+                .query_row(params![destination], |row| {
                     Ok(Health {
                         waiting: row.get(0)?,
                         last_error: row.get(1)?,
                     })
-                },
-            )?;
+                })?;
             Ok(health)
         })
         .await
@@ -1125,11 +1125,8 @@ impl Store for Sqlite {
         let source = source.to_owned();
         self.run(move |t| {
             let last: Option<i64> = t
-                .query_row(
-                    "SELECT last_event_at FROM source_activity WHERE source = ?1",
-                    params![source],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT last_event_at FROM source_activity WHERE source = ?1")?
+                .query_row(params![source], |row| row.get(0))
                 .optional()?;
             Ok(last.and_then(|at| Timestamp::from_millisecond(at).ok()))
         })
@@ -1139,16 +1136,17 @@ impl Store for Sqlite {
     async fn prune(&self, before: Timestamp) -> Result<usize> {
         self.run(move |t| {
             let before = before.as_millisecond();
-            let deleted = t.execute(
-                "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1
+            let deleted = t
+                .prepare_cached(
+                    "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1
                      AND (resolved_at IS NULL OR resolved_at < ?1)",
-                params![before],
-            )?;
-            t.execute(
+                )?
+                .execute(params![before])?;
+            t.prepare_cached(
                 "DELETE FROM shared_messages WHERE joined_at < ?1 AND NOT EXISTS (
                      SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
-                params![before],
-            )?;
+            )?
+            .execute(params![before])?;
             Ok(deleted)
         })
         .await
@@ -1271,26 +1269,28 @@ impl Store for Sqlite {
             // the checks that say how it was: those just before it, and of a copy that has
             // few of them, for as long as they are looked for.
             let from = whole_from(now);
-            t.execute(
-                "DELETE FROM checks WHERE at < ?1",
-                params![(from - KEPT.as_millis() as i64) * 1_000],
-            )?;
-            t.execute(
+            t.prepare_cached("DELETE FROM checks WHERE at < ?1")?
+                .execute(params![(from - KEPT.as_millis() as i64) * 1_000])?;
+            t.prepare_cached(
                 "DELETE FROM checks AS old WHERE at < ?1 AND EXISTS (
                      SELECT 1 FROM checks
                      WHERE site = old.site AND source = old.source AND copy = old.copy
                          AND at > old.at AND at < old.at + ?2
                      LIMIT 1 OFFSET 1)",
-                params![(from - checks::BEFORE) * 1_000, checks::BEFORE * 1_000],
-            )?;
-            t.execute(
-                "DELETE FROM missing_checks WHERE since < ?1",
-                params![(from - KEPT.as_millis() as i64) * 1_000],
-            )?;
+            )?
+            .execute(params![
+                (from - checks::BEFORE) * 1_000,
+                checks::BEFORE * 1_000
+            ])?;
+            t.prepare_cached("DELETE FROM missing_checks WHERE since < ?1")?
+                .execute(params![(from - KEPT.as_millis() as i64) * 1_000])?;
             let before = before.as_millisecond();
-            t.execute("DELETE FROM check_hours WHERE hour < ?1", params![before])?;
-            t.execute("DELETE FROM site_hours WHERE hour < ?1", params![before])?;
-            t.execute("DELETE FROM sites WHERE read_at < ?1", params![before])?;
+            t.prepare_cached("DELETE FROM check_hours WHERE hour < ?1")?
+                .execute(params![before])?;
+            t.prepare_cached("DELETE FROM site_hours WHERE hour < ?1")?
+                .execute(params![before])?;
+            t.prepare_cached("DELETE FROM sites WHERE read_at < ?1")?
+                .execute(params![before])?;
             Ok(())
         })
         .await
@@ -1299,12 +1299,11 @@ impl Store for Sqlite {
     async fn channel_state(&self, destination: &str, key: &str) -> Result<Option<String>> {
         let (destination, key) = (destination.to_owned(), key.to_owned());
         self.run(move |t| {
-            Ok(t.query_row(
+            Ok(t.prepare_cached(
                 "SELECT value FROM channel_state
                  WHERE destination = ?1 AND key = ?2",
-                params![destination, key],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![destination, key], |row| row.get(0))
             .optional()?)
         })
         .await
@@ -1319,16 +1318,18 @@ impl Store for Sqlite {
         let (destination, key) = (destination.to_owned(), key.to_owned());
         self.run(move |t| {
             match value {
-                Some(value) => t.execute(
-                    "INSERT INTO channel_state (destination, key, value)
+                Some(value) => t
+                    .prepare_cached(
+                        "INSERT INTO channel_state (destination, key, value)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT DO UPDATE SET value = excluded.value",
-                    params![destination, key, value],
-                )?,
-                None => t.execute(
-                    "DELETE FROM channel_state WHERE destination = ?1 AND key = ?2",
-                    params![destination, key],
-                )?,
+                    )?
+                    .execute(params![destination, key, value])?,
+                None => t
+                    .prepare_cached(
+                        "DELETE FROM channel_state WHERE destination = ?1 AND key = ?2",
+                    )?
+                    .execute(params![destination, key])?,
             };
             Ok(())
         })
@@ -1346,13 +1347,12 @@ fn act(
     who: &str,
     now: Timestamp,
 ) -> Result<bool> {
-    let source: Option<String> = t
-        .query_row(
-            "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND (?2 IS NULL OR EXISTS (
+    let source: Option<String> = t.prepare_cached(
+        "SELECT source FROM incidents i WHERE id = ?1 AND status = 'open' AND (?2 IS NULL OR EXISTS (
                  SELECT 1 FROM deliveries WHERE incident_id = ?1 AND destination = ?2))",
-            params![id, destination],
-            |row| row.get(0),
-        )
+    )?
+    .query_row(params![id, destination],
+            |row| row.get(0))
         .optional()?;
     let Some(source) = source else {
         return Ok(false);
@@ -1382,7 +1382,7 @@ fn act(
             // silenced, however bad it was before. So the severity they were told is at most
             // the one that is silenced: any is more than info, and only critical is more
             // than warning. One that was not told has none. The same if it failed.
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET knows = 0, heard = NULL,
                         severity = CASE
                             WHEN i.severity = 'info' AND deliveries.severity IS NOT NULL
@@ -1393,28 +1393,26 @@ fn act(
                                 OR deliveries.failed_as = 'critical' THEN i.severity
                             ELSE deliveries.failed_as END
                  FROM incidents i WHERE i.id = ?1 AND deliveries.incident_id = i.id",
-                params![id],
-            )?;
+            )?
+            .execute(params![id])?;
         }
         Action::Unsilence => {
-            t.execute(
+            t.prepare_cached(
                 "DELETE FROM silences WHERE (source, key) IN (
                      SELECT source, key FROM incidents WHERE id = ?1)",
-                params![id],
-            )?;
+            )?
+            .execute(params![id])?;
             is_back(t, id)?;
         }
     }
-    t.execute(
-        "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
-        params![id],
-    )?;
+    t.prepare_cached("UPDATE incidents SET revision = revision + 1 WHERE id = ?1")?
+        .execute(params![id])?;
     // Whoever pressed a button is looking at the message.
-    t.execute(
+    t.prepare_cached(
         "UPDATE shared_messages SET not_before = 0
          WHERE sent AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1)",
-        params![id],
-    )?;
+    )?
+    .execute(params![id])?;
     at.revive(t, id)?;
     Ok(true)
 }
@@ -1470,19 +1468,22 @@ impl Place<'_> {
         } = said;
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
         let before: Option<String> = t
-            .query_row(
+            .prepare_cached(
                 "SELECT severity FROM incidents WHERE source = ?1 AND key = ?2 AND status = ?3
                      AND status IN ('open', 'notice')",
-                params![self.source, details.key, status.as_str()],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![self.source, details.key, status.as_str()], |row| {
+                row.get(0)
+            })
             .optional()?;
         // It ended a moment ago, and here it is again.
         let run: Option<(i64, i64, i64)> = if before.is_none() && status == Status::Open {
-            t.query_row(
+            t.prepare_cached(
                 "SELECT episode, ifnull(recurring_since, first_seen), id FROM incidents
                  WHERE source = ?1 AND key = ?2 AND status = 'resolved' AND resolved_at >= ?3
                  ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row(
                 params![self.source, details.key, self.now - CALM.as_millis() as i64],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -1491,8 +1492,9 @@ impl Place<'_> {
             None
         };
         // Labels may change without anybody needing to know.
-        let id: i64 = t.query_row(
-            "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
+        let id: i64 = t
+            .prepare_cached(
+                "INSERT INTO incidents (source, key, status, nature, severity, title, summary,
                                     service, labels, links, first_seen, last_seen,
                                     episode, recurring_since)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)
@@ -1507,29 +1509,29 @@ impl Place<'_> {
                  nature = excluded.nature, severity = excluded.severity, title = excluded.title,
                  summary = excluded.summary, service = excluded.service, links = excluded.links
              RETURNING id",
-            params![
-                self.source,
-                details.key,
-                status.as_str(),
-                details.nature.as_str(),
-                details.severity.as_str(),
-                details.title,
-                details.summary,
-                details.service,
-                labels,
-                links,
-                self.now,
-                run.map_or(1, |(episode, _, _)| episode + 1),
-                run.map(|(_, since, _)| since),
-                is_new,
-            ],
-            |row| row.get(0),
-        )?;
-        if let Some((_, _, last)) = run {
-            t.execute(
-                "UPDATE incidents SET returned_as = ?2 WHERE id = ?1",
-                params![last, details.severity.as_str()],
+            )?
+            .query_row(
+                params![
+                    self.source,
+                    details.key,
+                    status.as_str(),
+                    details.nature.as_str(),
+                    details.severity.as_str(),
+                    details.title,
+                    details.summary,
+                    details.service,
+                    labels,
+                    links,
+                    self.now,
+                    run.map_or(1, |(episode, _, _)| episode + 1),
+                    run.map(|(_, since, _)| since),
+                    is_new,
+                ],
+                |row| row.get(0),
             )?;
+        if let Some((_, _, last)) = run {
+            t.prepare_cached("UPDATE incidents SET returned_as = ?2 WHERE id = ?1")?
+                .execute(params![last, details.severity.as_str()])?;
         }
         let kind = match before {
             None => ChangeKind::Opened,
@@ -1542,11 +1544,12 @@ impl Place<'_> {
         self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
-            let new = t.execute(
-                "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
+            let new = t
+                .prepare_cached(
+                    "INSERT INTO deliveries (incident_id, destination, next_attempt_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
-                params![id, destination, self.now],
-            )?;
+                )?
+                .execute(params![id, destination, self.now])?;
             if new > 0 {
                 let mut back = t.prepare_cached(
                     "DELETE FROM withdrawn WHERE incident_id = ?1 AND destination = ?2",
@@ -1583,43 +1586,44 @@ impl Place<'_> {
         if new == old {
             // It may be said now by who knows it.
             for subject in &new {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE subjects SET hosts = ?4
                      WHERE incident_id = ?1 AND kind = ?2 AND value = ?3 AND hosts IS NOT ?4",
-                    params![
-                        id,
-                        subject.kind.as_str(),
-                        subject.value,
-                        hosts_of(subject, hosts)?
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    id,
+                    subject.kind.as_str(),
+                    subject.value,
+                    hosts_of(subject, hosts)?
+                ])?;
             }
             return Ok(());
         }
-        t.execute("DELETE FROM subjects WHERE incident_id = ?1", params![id])?;
+        t.prepare_cached("DELETE FROM subjects WHERE incident_id = ?1")?
+            .execute(params![id])?;
         is_about(t, id, &new, hosts)?;
         // What a message told stays in it.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries SET moved = 1
              WHERE incident_id = ?1 AND shared_id IS NOT NULL AND status IS NULL",
-            params![id],
-        )?;
-        t.execute(
+        )?
+        .execute(params![id])?;
+        t.prepare_cached(
             "UPDATE shared_messages SET renamed = renamed | 2
              WHERE key <> ''
                AND id IN (SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND moved)",
-            params![id],
-        )?;
+        )?
+        .execute(params![id])?;
         Ok(())
     }
 
     /// Nobody said that it ended, so when it was last seen stays as it was.
     fn close(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
-        t.execute(
+        t.prepare_cached(
             "UPDATE incidents SET status = 'resolved', resolved_at = ?2, revision = revision + 1
              WHERE id = ?1",
-            params![id, self.now],
-        )?;
+        )?
+        .execute(params![id, self.now])?;
         self.record(t, id, ChangeKind::Quiet, None)?;
         self.ended(t, id)
     }
@@ -1776,14 +1780,13 @@ impl Place<'_> {
 
     fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
         let id: Option<i64> = t
-            .query_row(
+            .prepare_cached(
                 "UPDATE incidents SET status = 'resolved', resolved_at = ?3, last_seen = ?3,
                         revision = revision + 1
                  WHERE source = ?1 AND key = ?2 AND status = 'open'
                  RETURNING id",
-                params![self.source, key, self.now],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(params![self.source, key, self.now], |row| row.get(0))
             .optional()?;
         let Some(id) = id else {
             return Ok(());
@@ -1807,18 +1810,18 @@ impl Place<'_> {
     fn ended(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
         t.prepare_cached("DELETE FROM copies WHERE incident_id = ?1")?
             .execute(params![id])?;
-        t.execute(
+        t.prepare_cached(
             "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND refs = '[]' AND EXISTS (
                  SELECT 1 FROM incidents i JOIN silences s ON s.source = i.source AND s.key = i.key
                  WHERE i.id = ?1
                    AND (s.severity = 'critical' OR i.severity = 'info' OR i.severity = s.severity))",
-            params![id],
-        )?;
-        t.execute(
+        )?
+        .execute(params![id])?;
+        t.prepare_cached(
             "DELETE FROM silences WHERE until IS NULL
                  AND (source, key) IN (SELECT source, key FROM incidents WHERE id = ?1)",
-            params![id],
-        )?;
+        )?
+        .execute(params![id])?;
         self.revive(t, id)
     }
 
@@ -1826,18 +1829,18 @@ impl Place<'_> {
     fn revive(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
         // With all that shares its message: it would wait for them, and each of them
         // could skip the next wait again. They still count as many failures.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries SET attempts = min(attempts, ?4),
                     next_attempt_at = min(next_attempt_at, ?2)
              WHERE shared_id IN (
                  SELECT shared_id FROM deliveries WHERE incident_id = ?1 AND attempts >= ?3)",
-            params![id, self.now, RESET_AFTER, MANY_ATTEMPTS],
-        )?;
-        t.execute(
+        )?
+        .execute(params![id, self.now, RESET_AFTER, MANY_ATTEMPTS])?;
+        t.prepare_cached(
             "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2
              WHERE incident_id = ?1 AND attempts >= ?3",
-            params![id, self.now, RESET_AFTER],
-        )?;
+        )?
+        .execute(params![id, self.now, RESET_AFTER])?;
         Ok(())
     }
 }
@@ -1864,11 +1867,11 @@ fn hosts_of(subject: &Subject, hosts: &Hosts) -> Result<Option<String>> {
 
 /// Keeps what a source sent.
 fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp) -> Result<()> {
-    t.execute(
+    t.prepare_cached(
         "INSERT INTO source_activity (source, last_event_at) VALUES (?1, ?2)
          ON CONFLICT DO UPDATE SET last_event_at = excluded.last_event_at",
-        params![source, now.as_millisecond()],
-    )?;
+    )?
+    .execute(params![source, now.as_millisecond()])?;
     for Routed {
         event,
         copy,
@@ -1906,22 +1909,23 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
 
 /// The message that a destination has about one is about the other from now on.
 fn take_over(t: &Transaction<'_>, old: i64, new: i64, destination: &str) -> Result<bool> {
-    let had = t.execute(
-        "INSERT INTO withdrawn (incident_id, destination, taken_by)
+    let had = t
+        .prepare_cached(
+            "INSERT INTO withdrawn (incident_id, destination, taken_by)
          SELECT incident_id, destination, ?2 FROM deliveries
          WHERE incident_id = ?1 AND destination = ?3
          ON CONFLICT DO UPDATE SET taken_by = excluded.taken_by",
-        params![old, new, destination],
-    )?;
+        )?
+        .execute(params![old, new, destination])?;
     if had == 0 {
         return Ok(false);
     }
     // Also the message of one that this one took the place of before.
-    t.execute(
+    t.prepare_cached(
         "UPDATE withdrawn SET taken_by = ?2 WHERE taken_by = ?1 AND destination = ?3",
-        params![old, new, destination],
-    )?;
-    t.execute(
+    )?
+    .execute(params![old, new, destination])?;
+    t.prepare_cached(
         "UPDATE deliveries
          SET (status, severity, refs, heard, knows, told_many, told_many_at, again) = (
              SELECT o.status, o.severity, o.refs, o.heard, o.knows, o.told_many,
@@ -1929,12 +1933,10 @@ fn take_over(t: &Transaction<'_>, old: i64, new: i64, destination: &str) -> Resu
              FROM deliveries o
              WHERE o.incident_id = ?1 AND o.destination = ?3)
          WHERE incident_id = ?2 AND destination = ?3 AND status IS NULL AND refs = '[]'",
-        params![old, new, destination],
-    )?;
-    t.execute(
-        "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
-        params![old, destination],
-    )?;
+    )?
+    .execute(params![old, new, destination])?;
+    t.prepare_cached("DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2")?
+        .execute(params![old, destination])?;
     Ok(true)
 }
 
@@ -1944,7 +1946,7 @@ fn inherit(t: &Transaction<'_>, old: i64, new: i64) -> Result<bool> {
     let states = "SELECT acknowledged_by, silenced_by, silenced_until
                   FROM known_incidents WHERE id = ?1";
     let state = |id: i64| {
-        t.query_row(states, params![id], |row| {
+        t.prepare_cached(states)?.query_row(params![id], |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -1966,40 +1968,38 @@ fn inherit(t: &Transaction<'_>, old: i64, new: i64) -> Result<bool> {
 
 /// It hears no more of it, not even if a message is on its way.
 fn withdraw(t: &Transaction<'_>, id: i64, which: &str, value: &str) -> Result<()> {
-    t.execute(
-        &format!(
-            "INSERT INTO withdrawn (incident_id, destination)
+    t.prepare_cached(&format!(
+        "INSERT INTO withdrawn (incident_id, destination)
              SELECT incident_id, destination FROM deliveries
              WHERE incident_id = ?1 AND {which}
              ON CONFLICT DO NOTHING"
-        ),
-        params![id, value],
-    )?;
-    t.execute(
-        &format!("DELETE FROM deliveries WHERE incident_id = ?1 AND {which}"),
-        params![id, value],
-    )?;
+    ))?
+    .execute(params![id, value])?;
+    t.prepare_cached(&format!(
+        "DELETE FROM deliveries WHERE incident_id = ?1 AND {which}"
+    ))?
+    .execute(params![id, value])?;
     Ok(())
 }
 
 /// Makes a sound with it, as if nobody had heard of it.
 fn tell_as_new(t: &Transaction<'_>, id: i64, only: Option<&str>, now: i64) -> Result<()> {
-    t.execute(
+    t.prepare_cached(
         "UPDATE shared_messages SET again = again + 1, not_before = 0
          WHERE id IN (SELECT shared_id FROM deliveries
                       WHERE incident_id = ?1 AND status IS NOT NULL
                         AND (?2 IS NULL OR destination IN (SELECT value FROM json_each(?2))))",
-        params![id, only],
-    )?;
-    t.execute(
+    )?
+    .execute(params![id, only])?;
+    t.prepare_cached(
         "UPDATE deliveries SET attempts = 0, next_attempt_at = ?2,
                 again = again + (shared_id IS NULL),
                 status = iif(shared_id IS NULL, NULL, status),
                 severity = iif(shared_id IS NULL, NULL, severity)
          WHERE incident_id = ?1
            AND (?3 IS NULL OR destination IN (SELECT value FROM json_each(?3)))",
-        params![id, now, only],
-    )?;
+    )?
+    .execute(params![id, now, only])?;
     Ok(())
 }
 
@@ -2008,7 +2008,7 @@ fn tell_as_new(t: &Transaction<'_>, id: i64, only: Option<&str>, now: i64) -> Re
 fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
     let mut back: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let pairs = t
-        .prepare(
+        .prepare_cached(
             "SELECT p.id, d.destination
              FROM known_incidents i JOIN deliveries o ON o.incident_id = i.id
                  JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
@@ -2028,23 +2028,21 @@ fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
     }
     for (last, destinations) in back {
         let destinations = to_json(&destinations)?;
-        t.execute(
-            "UPDATE incidents SET revision = revision + 1 WHERE id = ?1",
-            params![last],
-        )?;
-        t.execute(
+        t.prepare_cached("UPDATE incidents SET revision = revision + 1 WHERE id = ?1")?
+            .execute(params![last])?;
+        t.prepare_cached(
             "UPDATE deliveries SET back_as = (SELECT severity FROM incidents WHERE id = ?2)
              WHERE incident_id = ?1 AND destination IN (SELECT value FROM json_each(?3))",
-            params![last, id, destinations],
-        )?;
+        )?
+        .execute(params![last, id, destinations])?;
         // The others know all there is to know.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries SET revision = revision + 1
              WHERE incident_id = ?1 AND status IS NOT NULL
                AND revision = (SELECT revision - 1 FROM incidents WHERE id = ?1)
                AND destination NOT IN (SELECT value FROM json_each(?2))",
-            params![last, destinations],
-        )?;
+        )?
+        .execute(params![last, destinations])?;
     }
     Ok(())
 }
@@ -2052,7 +2050,7 @@ fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
 /// The incidents of `found`, which has a row for each thing they share with the one
 /// that is the first of `params`. The same problem at another time is not one.
 fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) -> Result<Relatives> {
-    let mut rows = t.prepare(&format!(
+    let mut rows = t.prepare_cached(&format!(
         "WITH found AS ({found})
          SELECT i.id, i.source, i.status, i.severity, i.title, i.first_seen,
                 json_group_array(json_object('kind', f.kind, 'value', f.value)) AS shared,
@@ -2093,21 +2091,22 @@ fn record(
     author: Option<&str>,
 ) -> Result<()> {
     if kind == ChangeKind::Repeated {
-        let joined = t.execute(
-            "UPDATE changes SET count = count + 1, last_at = ?2
+        let joined = t
+            .prepare_cached(
+                "UPDATE changes SET count = count + 1, last_at = ?2
              WHERE id = (SELECT max(id) FROM changes WHERE incident_id = ?1)
                AND kind = ?3 AND at > ?2 - ?4",
-            params![id, now, kind.as_str(), REPEATS],
-        )?;
+            )?
+            .execute(params![id, now, kind.as_str(), REPEATS])?;
         if joined > 0 {
             return Ok(());
         }
     }
-    t.execute(
+    t.prepare_cached(
         "INSERT INTO changes (incident_id, kind, at, last_at, severity, author)
          SELECT id, ?2, ?3, ?3, severity, ?4 FROM incidents WHERE id = ?1",
-        params![id, kind.as_str(), now, author],
-    )?;
+    )?
+    .execute(params![id, kind.as_str(), now, author])?;
     Ok(())
 }
 
@@ -2123,11 +2122,15 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
     let natures: Vec<_> = natures.map(|(nature, _)| nature.as_str()).collect();
     let holds = "SELECT EXISTS (SELECT 1 FROM deliveries
                                 WHERE destination = ?1 AND held_until IS NOT NULL)";
-    if natures.is_empty() && !t.query_row(holds, params![destination], |row| row.get(0))? {
+    if natures.is_empty()
+        && !t
+            .prepare_cached(holds)?
+            .query_row(params![destination], |row| row.get(0))?
+    {
         return Ok(false);
     }
     let waiting = t
-        .prepare(
+        .prepare_cached(
             "WITH waits AS MATERIALIZED (
                  -- What ended is seen as it was then, however late this is.
                  SELECT d.incident_id, d.held_until, d.next_attempt_at, d.shared_id,
@@ -2261,32 +2264,32 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
         }
         if let (Some(message), Some(_)) = (one.shared, until) {
             leave(t, destination, one.incident)?;
-            t.execute(
+            t.prepare_cached(
                 "DELETE FROM shared_messages WHERE id = ?1 AND NOT EXISTS (
                      SELECT 1 FROM deliveries WHERE shared_id = ?1)",
-                params![message],
-            )?;
+            )?
+            .execute(params![message])?;
         }
         match (one.held, until) {
             _ if explained => {
-                t.execute(
+                t.prepare_cached(
                     "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
-                    id,
-                )?;
+                )?
+                .execute(id)?;
             }
             (_, Some(until)) => {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE deliveries SET held_until = ?3, next_attempt_at = ?3
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![one.incident, destination, until],
-                )?;
+                )?
+                .execute(params![one.incident, destination, until])?;
             }
             (Some(_), None) => {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE deliveries SET held_until = NULL, next_attempt_at = 0
                      WHERE incident_id = ?1 AND destination = ?2",
-                    id,
-                )?;
+                )?
+                .execute(id)?;
             }
             _ => {}
         }
@@ -2325,7 +2328,7 @@ fn share(
     }
     let left = rekey(t, destination, grouping, now.as_millisecond())?;
     let new = t
-        .prepare(
+        .prepare_cached(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.destination = ?1 AND d.shared_id IS NULL AND d.status IS NULL
                AND d.refs = '[]' AND i.silenced_by IS NULL AND d.held_until IS NULL
@@ -2361,10 +2364,14 @@ fn share(
                 .as_ref()
                 .is_some_and(|old| rules.alike(old, &key))
         {
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET heard = ?3 WHERE incident_id = ?1 AND destination = ?2",
-                params![incident.id, destination, before.heard.map(Severity::as_str)],
-            )?;
+            )?
+            .execute(params![
+                incident.id,
+                destination,
+                before.heard.map(Severity::as_str)
+            ])?;
         }
         if let Some(before) = &before
             // Who silenced it is told when the silence ends.
@@ -2372,17 +2379,17 @@ fn share(
             && before.quiet(&incident, rules, &key)
         {
             // However old it is: it is about the same.
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET shared_id = ?3, knows = 1, tell_at = ?4
                  WHERE incident_id = ?1 AND destination = ?2",
-                params![
-                    incident.id,
-                    destination,
-                    before.shared,
-                    // Since it opened, however late this is.
-                    incident.first_seen.as_millisecond() + CALM.as_millis() as i64,
-                ],
-            )?;
+            )?
+            .execute(params![
+                incident.id,
+                destination,
+                before.shared,
+                // Since it opened, however late this is.
+                incident.first_seen.as_millisecond() + CALM.as_millis() as i64,
+            ])?;
             before.replace(t, destination, incident.id)?;
             continue;
         }
@@ -2402,41 +2409,41 @@ fn share(
         let until = left.and_then(|left| left.wait_until);
         let id = match there_is {
             Some(id) => {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE shared_messages SET joined_at = ?2,
                             not_before = iif(sent, not_before,
                                              min(not_before, ifnull(?3, not_before))),
                             wait_until = min(wait_until, ifnull(?3, wait_until))
                      WHERE id = ?1",
-                    params![id, now, until],
-                )?;
+                )?
+                .execute(params![id, now, until])?;
                 id
             }
             None => {
                 let wait = now + i64::from(rules.wait_seconds) * 1_000;
                 let wait = until.map_or(wait, |until| until.min(wait));
-                t.execute(
+                t.prepare_cached(
                     "INSERT INTO shared_messages
                          (destination, nature, key, created_at, joined_at, not_before,
                           wait_until, tried_early)
                      VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?5, ?6)",
-                    params![
-                        destination,
-                        incident.nature.as_str(),
-                        key,
-                        now,
-                        wait,
-                        left.is_some_and(|left| left.tried_early),
-                    ],
-                )?;
+                )?
+                .execute(params![
+                    destination,
+                    incident.nature.as_str(),
+                    key,
+                    now,
+                    wait,
+                    left.is_some_and(|left| left.tried_early),
+                ])?;
                 t.last_insert_rowid()
             }
         };
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries SET shared_id = ?3
              WHERE incident_id = ?1 AND destination = ?2",
-            params![incident.id, destination, id],
-        )?;
+        )?
+        .execute(params![incident.id, destination, id])?;
         if let Some(before) = before
             && before.shared == Some(id)
         {
@@ -2453,7 +2460,7 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     // Not a silenced one, which holds nothing back, nor one that never failed and
     // arrived after the worker looked at the time.
     let waiting = t
-        .prepare(
+        .prepare_cached(
             "SELECT d.incident_id FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.shared_id = ?1 AND d.attempts > 0 AND d.next_attempt_at > ?2
                AND (d.status IS NOT NULL OR i.silenced_by IS NULL)",
@@ -2463,17 +2470,18 @@ fn try_early(t: &Transaction<'_>, shared: i64, now: i64) -> Result<()> {
     if waiting.is_empty() {
         return Ok(());
     }
-    let first = t.execute(
-        "UPDATE shared_messages SET tried_early = 1 WHERE id = ?1 AND NOT tried_early",
-        params![shared],
-    )?;
+    let first = t
+        .prepare_cached(
+            "UPDATE shared_messages SET tried_early = 1 WHERE id = ?1 AND NOT tried_early",
+        )?
+        .execute(params![shared])?;
     if first > 0 {
         for incident in waiting {
-            t.execute(
+            t.prepare_cached(
                 "UPDATE deliveries SET next_attempt_at = ?3
                  WHERE incident_id = ?1 AND shared_id = ?2",
-                params![incident, shared, now],
-            )?;
+            )?
+            .execute(params![incident, shared, now])?;
         }
     }
     Ok(())
@@ -2485,11 +2493,11 @@ fn key_of(t: &Transaction<'_>, rules: &Rules, incident: &Incident) -> Result<Str
     Ok(match rules.key(incident) {
         Key::Shared(key) => key,
         Key::Alone(values) => {
-            let (source, key): (String, String) = t.query_row(
-                "SELECT source, key FROM incidents WHERE id = ?1",
-                params![incident.id],
-                |row| Ok((row.get("source")?, row.get("key")?)),
-            )?;
+            let (source, key): (String, String) = t
+                .prepare_cached("SELECT source, key FROM incidents WHERE id = ?1")?
+                .query_row(params![incident.id], |row| {
+                    Ok((row.get("source")?, row.get("key")?))
+                })?;
             // Written as the rules write it, because it is compared as text.
             let by: serde_json::Value = serde_json::from_str(&values).map_err(corrupt)?;
             serde_json::json!({ "by": by, "source": source, "key": key }).to_string()
@@ -2527,7 +2535,7 @@ impl Joins<'_> {
         shared: Option<i64>,
         except: Option<i64>,
     ) -> Result<Option<i64>> {
-        Ok(t.query_row(
+        Ok(t.prepare_cached(
             "SELECT id FROM shared_messages s
              WHERE destination = ?1 AND nature = ?2 AND key = ?3 AND id IS NOT ?9
                -- One that everybody left does not wait for anything.
@@ -2537,6 +2545,8 @@ impl Joins<'_> {
                AND (SELECT count(*) FROM deliveries
                     WHERE shared_id = s.id AND incident_id IS NOT ?7) < ?6
              ORDER BY id IS ?8 DESC, id DESC LIMIT 1",
+        )?
+        .query_row(
             params![
                 self.destination,
                 self.nature.as_str(),
@@ -2564,7 +2574,7 @@ fn rekey(
 ) -> Result<BTreeMap<i64, Left>> {
     let mut left = BTreeMap::new();
     let stale = t
-        .prepare(
+        .prepare_cached(
             // First the sent ones, which the others may join.
             "SELECT id, nature, key, ifnull(new_key, key) AS new_key, sent, renamed & 1 AS named
              FROM shared_messages WHERE destination = ?1 AND renamed <> 0
@@ -2587,7 +2597,7 @@ fn rekey(
             continue;
         };
         let members = t
-            .prepare(
+            .prepare_cached(
                 "SELECT i.*, d.status IS NOT NULL AS told, d.moved AND d.status IS NULL AS moved FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.shared_id = ?1",
             )?
@@ -2605,14 +2615,10 @@ fn rekey(
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        t.execute(
-            "UPDATE shared_messages SET renamed = 0, new_key = NULL WHERE id = ?1",
-            params![id],
-        )?;
-        t.execute(
-            "UPDATE deliveries SET moved = 0 WHERE shared_id = ?1 AND moved",
-            params![id],
-        )?;
+        t.prepare_cached("UPDATE shared_messages SET renamed = 0, new_key = NULL WHERE id = ?1")?
+            .execute(params![id])?;
+        t.prepare_cached("UPDATE deliveries SET moved = 0 WHERE shared_id = ?1 AND moved")?
+            .execute(params![id])?;
         if !rules.by.iter().any(|by| matches!(by, By::Subject(_))) {
             continue;
         }
@@ -2654,10 +2660,8 @@ fn rekey(
             && !rules.alike(&key, next)
             && joins.message(t, &new_key, None, None, Some(id))?.is_some();
         if !another {
-            t.execute(
-                "UPDATE shared_messages SET key = ?2 WHERE id = ?1",
-                params![id, new_key],
-            )?;
+            t.prepare_cached("UPDATE shared_messages SET key = ?2 WHERE id = ?1")?
+                .execute(params![id, new_key])?;
         }
         for member in &members {
             if sent && member.told {
@@ -2675,11 +2679,11 @@ fn rekey(
                     .is_some_and(|old| rules.alike(&old, &member.key))
             };
             if sent && leaves || !known {
-                t.execute(
+                t.prepare_cached(
                     "UPDATE deliveries SET heard = NULL, knows = 0
                      WHERE incident_id = ?1 AND destination = ?2",
-                    params![member.incident.id, destination],
-                )?;
+                )?
+                .execute(params![member.incident.id, destination])?;
             }
             if leaves {
                 let mut was = leave(t, destination, member.incident.id)?;
@@ -2703,22 +2707,22 @@ struct Member {
 /// Takes an alert that was not told out of its message. When to try again does not
 /// change: the destination may still be down.
 fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> {
-    let left = t.query_row(
-        "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until,
+    let left = t
+        .prepare_cached(
+            "SELECT iif(s.sent, NULL, s.wait_until) AS wait_until,
                 d.attempts > 0 AND s.tried_early AS tried_early
          FROM deliveries d JOIN shared_messages s ON s.id = d.shared_id
          WHERE d.incident_id = ?1 AND d.destination = ?2",
-        params![incident, destination],
-        |row| {
+        )?
+        .query_row(params![incident, destination], |row| {
             Ok(Left {
                 wait_until: row.get("wait_until")?,
                 tried_early: row.get("tried_early")?,
                 with: None,
             })
-        },
-    )?;
+        })?;
     // The message told the last time, and may still have to say that it ended.
-    t.execute(
+    t.prepare_cached(
         "INSERT INTO deliveries (incident_id, destination, revision, status, severity, heard,
                                  knows, back_as,
                                  attempts, last_error, failed_as, next_attempt_at, shared_id)
@@ -2728,13 +2732,13 @@ fn leave(t: &Transaction<'_>, destination: &str, incident: i64) -> Result<Left> 
          FROM deliveries d JOIN incidents p ON p.id = d.instead_of ->> 'incident'
          WHERE d.incident_id = ?1 AND d.destination = ?2
          ON CONFLICT DO NOTHING",
-        params![incident, destination],
-    )?;
-    t.execute(
+    )?
+    .execute(params![incident, destination])?;
+    t.prepare_cached(
         "UPDATE deliveries SET shared_id = NULL, instead_of = NULL, tell_at = NULL
          WHERE incident_id = ?1 AND destination = ?2",
-        params![incident, destination],
-    )?;
+    )?
+    .execute(params![incident, destination])?;
     Ok(left)
 }
 
@@ -2758,7 +2762,7 @@ fn previous(
     if incident.episode < 2 {
         return Ok(None);
     }
-    Ok(t.query_row(
+    Ok(t.prepare_cached(
         "SELECT p.id, d.shared_id, d.heard, d.knows,
                 CASE WHEN s.sent THEN s.nature END AS nature, nullif(s.key, '') AS group_key
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
@@ -2766,18 +2770,17 @@ fn previous(
              LEFT JOIN shared_messages s ON s.id = d.shared_id
          WHERE i.id = ?1 AND p.status = 'resolved' AND p.first_seen >= i.recurring_since
          ORDER BY p.id DESC LIMIT 1",
-        params![incident.id, destination],
-        |row| {
-            Ok(Previous {
-                incident: row.get("id")?,
-                shared: row.get("shared_id")?,
-                knows: row.get("knows")?,
-                heard: optional(row, "heard", parse)?,
-                nature: optional(row, "nature", parse)?,
-                key: row.get("group_key")?,
-            })
-        },
-    )
+    )?
+    .query_row(params![incident.id, destination], |row| {
+        Ok(Previous {
+            incident: row.get("id")?,
+            shared: row.get("shared_id")?,
+            knows: row.get("knows")?,
+            heard: optional(row, "heard", parse)?,
+            nature: optional(row, "nature", parse)?,
+            key: row.get("group_key")?,
+        })
+    })
     .optional()?)
 }
 
@@ -2791,7 +2794,7 @@ fn heard_before(
     if incident.episode < 2 {
         return Ok(None);
     }
-    let mut before = t.prepare(
+    let mut before = t.prepare_cached(
         "SELECT p.id, d.heard
          FROM incidents i JOIN incidents p ON p.source = i.source AND p.key = i.key AND p.id < i.id
              JOIN deliveries d ON d.incident_id = p.id AND d.destination = ?2
@@ -2812,16 +2815,15 @@ fn heard_before(
 /// Whether somebody silenced it since the last time that the destination knows of, even
 /// if that is over. It may have come and gone in the silence, which nobody was told.
 fn silenced_since(t: &Transaction<'_>, before: i64, id: i64) -> Result<bool> {
-    Ok(t.query_row(
+    Ok(t.prepare_cached(
         "SELECT EXISTS (
              SELECT 1 FROM incidents i
                  JOIN incidents n ON n.source = i.source AND n.key = i.key
                      AND n.id > ?1 AND n.id <= i.id
                  JOIN changes c ON c.incident_id = n.id
              WHERE i.id = ?2 AND c.kind IN ('silenced', 'unsilenced', 'silence_ended'))",
-        params![before, id],
-        |row| row.get(0),
-    )?)
+    )?
+    .query_row(params![before, id], |row| row.get(0))?)
 }
 
 impl Previous {
@@ -2838,7 +2840,7 @@ impl Previous {
     /// The message tells of the last time, and not of each.
     fn replace(&self, t: &Transaction<'_>, destination: &str, by: i64) -> Result<()> {
         // If it could not be sent, that is still so: the wait does not start again.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries AS d SET attempts = p.attempts, last_error = p.last_error, failed_as = p.failed_as,
                     next_attempt_at = max(d.next_attempt_at, p.next_attempt_at),
                     instead_of = iif(p.status IS NULL, p.instead_of, json_object(
@@ -2847,11 +2849,11 @@ impl Previous {
              FROM deliveries p
              WHERE d.incident_id = ?3 AND d.destination = ?2
                AND p.incident_id = ?1 AND p.destination = ?2",
-            params![self.incident, destination, by],
-        )?;
+        )?
+        .execute(params![self.incident, destination, by])?;
         // What fails on a server may be because of one of the other times. Nothing waits
         // for what was longer ago.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries AS d SET earlier = (
                  SELECT nullif(json_group_array(json_array(e.incident, e.known)), '[]')
                  FROM (SELECT p.incident_id AS incident, p.status IS NOT NULL AS known
@@ -2865,17 +2867,15 @@ impl Previous {
              FROM deliveries p JOIN incidents o ON o.id = p.incident_id, incidents n
              WHERE d.incident_id = ?3 AND d.destination = ?2 AND n.id = d.incident_id
                AND p.incident_id = ?1 AND p.destination = ?2",
-            params![
-                self.incident,
-                destination,
-                by,
-                LONGEST_HOLD.as_millis() as i64
-            ],
-        )?;
-        t.execute(
-            "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
-            params![self.incident, destination],
-        )?;
+        )?
+        .execute(params![
+            self.incident,
+            destination,
+            by,
+            LONGEST_HOLD.as_millis() as i64
+        ])?;
+        t.prepare_cached("DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2")?
+            .execute(params![self.incident, destination])?;
         Ok(())
     }
 }
@@ -2887,7 +2887,7 @@ const BETWEEN_CRITICAL: SignedDuration = SignedDuration::from_secs(60);
 /// A message does not wait when one that it tells is urgent: neither for others to join
 /// it, nor after a failure if that is news.
 fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
-    let mut waiting = t.prepare(
+    let mut waiting = t.prepare_cached(
         "SELECT s.id, s.nature, NOT s.sent AND s.not_before > ?2 AS holds,
                 s.sent AND s.not_before > ?2 AS paced, i.severity,
                 d.severity AS told, iif(d.knows, d.heard, NULL) AS heard,
@@ -2935,25 +2935,23 @@ fn hurry(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) 
     }
     // It may have ended, or got better, while it waited for its minute.
     let ids: Vec<i64> = urgent.iter().copied().collect();
-    t.execute(
+    t.prepare_cached(
         "UPDATE shared_messages SET not_before = put_off_until, put_off_until = NULL
          WHERE destination = ?1 AND put_off_until IS NOT NULL AND not_before > ?2
            AND id NOT IN (SELECT value FROM json_each(?3))",
-        params![destination, now, to_json(&ids)?],
-    )?;
+    )?
+    .execute(params![destination, now, to_json(&ids)?])?;
     for id in urgent {
-        t.execute(
+        t.prepare_cached(
             "UPDATE shared_messages SET not_before = max(critical_from, ?2),
                     put_off_until = ifnull(put_off_until, not_before)
              WHERE id = ?1 AND not_before > max(critical_from, ?2)",
-            params![id, now],
-        )?;
+        )?
+        .execute(params![id, now])?;
     }
     for id in held {
-        t.execute(
-            "UPDATE shared_messages SET not_before = ?2 WHERE id = ?1",
-            params![id, now],
-        )?;
+        t.prepare_cached("UPDATE shared_messages SET not_before = ?2 WHERE id = ?1")?
+            .execute(params![id, now])?;
     }
     for id in news {
         try_early(t, id, now)?;
@@ -3026,7 +3024,7 @@ fn since(t: &Transaction<'_>, incident: &Incident) -> Result<Timestamp> {
 
 fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
     let members = t
-        .prepare(
+        .prepare_cached(
             "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again, d.refs,
                     d.heard, d.knows, d.tell_at, ifnull(d.late_at <= ?2 AND i.silenced_by IS NULL, 0) AS due, d.continued, d.back_as,
                     (SELECT count(*) FROM changes WHERE incident_id = i.id AND kind = 'silenced') AS silences
@@ -3037,21 +3035,20 @@ fn group(t: &Transaction<'_>, id: i64, now: Timestamp) -> Result<PendingGroup> {
         )?
         .query_map(params![id, now.as_millisecond()], pending)?
         .collect::<std::result::Result<_, _>>()?;
-    Ok(t.query_row(
-        "SELECT * FROM shared_messages WHERE id = ?1",
-        params![id],
-        |row| {
-            Ok(PendingGroup {
-                id,
-                nature: required(row, "nature", parse)?,
-                refs: json(row, "refs")?,
-                again: row.get("again")?,
-                sounded: None,
-                grown: row.get("grown")?,
-                members,
-            })
-        },
-    )?)
+    Ok(
+        t.prepare_cached("SELECT * FROM shared_messages WHERE id = ?1")?
+            .query_row(params![id], |row| {
+                Ok(PendingGroup {
+                    id,
+                    nature: required(row, "nature", parse)?,
+                    refs: json(row, "refs")?,
+                    again: row.get("again")?,
+                    sounded: None,
+                    grown: row.get("grown")?,
+                    members,
+                })
+            })?,
+    )
 }
 
 /// Writes down what a destination knows now. The delivery may be gone, if its incident
@@ -3115,22 +3112,22 @@ fn told(
     ])?;
     if written == 0 {
         // Another one took its place while a new message was on its way.
-        t.execute(
+        t.prepare_cached(
             "UPDATE deliveries
              SET refs = ?3, status = iif(again > ?6, NULL, ?4),
                  severity = iif(again > ?6, NULL, ?5), again = max(again - ?6, 0)
              WHERE destination = ?2 AND status IS NULL
                AND incident_id = (SELECT taken_by FROM withdrawn
                                   WHERE incident_id = ?1 AND destination = ?2)",
-            params![
-                incident.id,
-                destination,
-                to_json(&refs)?,
-                incident.status.as_str(),
-                severity.as_str(),
-                pending.again,
-            ],
-        )?;
+        )?
+        .execute(params![
+            incident.id,
+            destination,
+            to_json(&refs)?,
+            incident.status.as_str(),
+            severity.as_str(),
+            pending.again,
+        ])?;
     }
     Ok(())
 }
