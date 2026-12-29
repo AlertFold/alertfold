@@ -2725,7 +2725,10 @@ mod tests {
                     vec![server_down("edge-1"), Event::Firing(another.clone())],
                 )
                 .await;
-            let told = story.at(1, vec![event]).await;
+            // The closed port was not because of its server.
+            assert_eq!(story.at(1, vec![]).await, sent);
+            let mut told = story.at(2, vec![event]).await;
+            told.extend(story.at(3, vec![]).await);
             assert_eq!(told, if waits { &sent[..0] } else { &sent[..] }, "{what}");
         }
         // Nor if nobody asked for it.
@@ -2739,14 +2742,23 @@ mod tests {
         let story = Story::new(true, WAITS);
         story.elsewhere(0, vec![server_down("edge-1")]).await;
         let shop = || on(&["edge-1"], "shop", Nature::Outage);
-        assert_eq!(story.at(1, vec![shop()]).await, ["send open critical"]);
+        assert_eq!(story.at(1, vec![shop()]).await, [""; 0]);
+        assert_eq!(story.at(2, vec![]).await, ["send open critical"]);
         // Nor if its message could not be sent yet.
         let story = Story::new(true, WAITS);
-        let broken = ChannelError::Failed("offline".into());
-        story.fake.errors.lock().unwrap().push(broken);
+        let fails = || {
+            let broken = ChannelError::Failed("offline".into());
+            story.fake.errors.lock().unwrap().push(broken);
+        };
+        fails();
         assert_eq!(story.at(0, vec![server_down("edge-1")]).await, [""; 0]);
-        let shop = on(&["edge-1"], "shop", Nature::Degradation);
-        assert_eq!(story.at(0, vec![shop]).await, ["send open critical"]);
+        // In another message, which does not wait for that one.
+        let slow = on(&["edge-1"], "slow", Nature::Degradation);
+        assert_eq!(story.at(0, vec![slow]).await, [""; 0]);
+        fails();
+        assert_eq!(story.at(1, vec![]).await, ["send open critical"]);
+        let shown = story.fake.shown.lock().unwrap();
+        assert_eq!(shown.last().unwrap().title, "slow");
     }
 
     #[tokio::test]
@@ -2788,21 +2800,110 @@ mod tests {
         for can_edit in [true, false] {
             let story = Story::new(can_edit, WAITS);
             let shop = || on(&["edge-1"], "shop", Nature::Outage);
-            assert_eq!(story.at(0, vec![shop()]).await.len(), 1);
-            story.at(1, vec![server_down("edge-1")]).await;
+            story.at(0, vec![shop()]).await;
+            assert_eq!(story.at(1, vec![]).await.len(), 1);
+            story.at(2, vec![server_down("edge-1")]).await;
             // It ends and comes back before anything is sent.
-            story.arrive(2, vec![Event::resolved("shop")]).await;
-            story.arrive(2, vec![shop()]).await;
+            story.arrive(3, vec![Event::resolved("shop")]).await;
+            story.arrive(3, vec![shop()]).await;
             let told = story.work().await;
             assert!(
                 told.iter().all(|line| line.contains("resolved")),
                 "{told:?}"
             );
             assert_eq!(told.len(), 1, "{told:?}");
-            story.at(3, vec![Event::resolved("shop")]).await;
-            story.at(4, vec![server_up("edge-1")]).await;
+            story.at(4, vec![Event::resolved("shop")]).await;
+            story.at(5, vec![server_up("edge-1")]).await;
             assert_eq!(story.at(20, vec![]).await, [""; 0]);
         }
+    }
+
+    /// A few seconds after the start.
+    async fn soon(story: &Story, second: i64, event: Event) -> Vec<String> {
+        story.wait_until(second);
+        let routed = Routed {
+            hosts: Default::default(),
+            event,
+            destinations: vec!["ops".into()],
+        };
+        let store = &story.worker.store;
+        store
+            .ingest("test", vec![routed], story.now())
+            .await
+            .unwrap();
+        story.work().await
+    }
+
+    #[tokio::test]
+    async fn the_server_may_be_the_last_one_to_be_reported() {
+        for more in [WAITS, "wait_for_server = true"] {
+            let story = Story::new(true, more);
+            for key in ["shop", "database"] {
+                let fails = on(&["edge-1"], key, Nature::Outage);
+                assert_eq!(soon(&story, 0, fails).await, [""; 0], "{more}");
+            }
+            let told = soon(&story, 59, server_down("edge-1")).await;
+            assert_eq!(told, ["send open critical"], "{more}");
+            assert_eq!(story.at(10, vec![]).await, [""; 0], "{more}");
+            // One of them ends before the server is back, and nobody hears of it.
+            assert_eq!(story.at(11, vec![Event::resolved("shop")]).await, [""; 0]);
+            story.at(12, vec![server_up("edge-1")]).await;
+            assert_eq!(story.at(18, vec![]).await, ["send open critical"], "{more}");
+            let told = story
+                .fake
+                .shown
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .title
+                .clone();
+            assert_eq!(told, "database", "{more}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_ends_while_the_server_is_being_told_is_not_told() {
+        let story = Story::new(true, WAITS);
+        let shop = on(&["edge-1"], "shop", Nature::Outage);
+        assert_eq!(soon(&story, 0, shop).await, [""; 0]);
+        story.arrive(0, vec![server_down("edge-1")]).await;
+        let (store, now) = (&story.worker.store, story.now());
+        let next = store.next_pending("ops", Arc::clone(&story.worker.grouping), now);
+        let Some(Next::Group(group)) = next.await.unwrap() else {
+            panic!()
+        };
+        // Its message is on its way.
+        let told = store.group_delivered("ops", group, vec!["m".into()], now);
+        told.await.unwrap();
+        story.arrive(0, vec![Event::resolved("shop")]).await;
+        assert_eq!(story.at(10, vec![]).await, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn what_was_not_the_server_is_told_within_a_minute() {
+        let shop = || on(&["edge-1"], "shop", Nature::Outage);
+        let story = Story::new(true, WAITS);
+        assert_eq!(soon(&story, 0, shop()).await, [""; 0]);
+        // The worker comes back by itself, and saying it again does not put it off.
+        let wait = story.worker.step().await.unwrap();
+        assert!(matches!(wait, Some(Wait::Idle(wait)) if wait == Duration::from_secs(60)));
+        assert_eq!(soon(&story, 40, shop()).await, [""; 0]);
+        assert_eq!(story.at(1, vec![]).await, ["send open critical"]);
+
+        // One that ended by then too, and at once.
+        let story = Story::new(true, WAITS);
+        assert_eq!(soon(&story, 0, shop()).await, [""; 0]);
+        let told = soon(&story, 30, Event::resolved("shop")).await;
+        assert_eq!(told, ["send resolved critical"]);
+        assert_eq!(story.at(10, vec![]).await, [""; 0]);
+
+        // Also if by then the configuration does not say to wait.
+        let mut story = Story::new(true, WAITS);
+        assert_eq!(soon(&story, 0, shop()).await, [""; 0]);
+        story.worker.grouping = Story::new(true, "").worker.grouping;
+        let told = soon(&story, 30, Event::resolved("shop")).await;
+        assert_eq!(told, ["send resolved critical"]);
     }
 
     /// Whatever happens, in any order: always the same for each seed.

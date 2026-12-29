@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 
 use super::{
     Action, CALM, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending, PendingGroup,
-    REPEATS, RESET_AFTER, Result, Routed, STARTS_AGAIN, Store, StoreError, Tally, Target, Tells,
-    ToldMany, migrations::migrate,
+    REPEATS, RESET_AFTER, Result, Routed, SAID_LAST, STARTS_AGAIN, Store, StoreError, Tally,
+    Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
@@ -1614,6 +1614,7 @@ fn record(
 
 /// What fails in a server that a destination knows is down waits until the server is back.
 /// If it ended by then, there is nothing to tell. It is only for what was not told yet.
+/// What fails in any other server waits a moment, in case it is the server.
 fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
     let natures = grouping.iter().filter(|(nature, rules)| {
         rules.wait_for_server && matches!(nature, Nature::Outage | Nature::Degradation)
@@ -1626,7 +1627,12 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
     }
     let waiting = t
         .prepare(
-            "WITH down AS (
+            "WITH fails AS (
+                 -- What may be because of a server.
+                 SELECT * FROM incidents
+                 WHERE nature IN (SELECT value FROM json_each(?2))
+                   AND ifnull(labels ->> 'down', '') <> 'server'),
+             down AS (
                  -- Each server that is down, or was until a moment ago.
                  SELECT o.value AS server,
                         max(iif(r.status = 'open', ?3 + ?5, r.resolved_at + ?4)) AS until
@@ -1638,15 +1644,17 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                    AND (r.status = 'open' OR r.status = 'resolved' AND r.resolved_at > ?3 - ?4)
                  GROUP BY o.value)
              SELECT d.incident_id, d.held_until, d.next_attempt_at, i.status, d.shared_id,
-                    CASE WHEN i.nature IN (SELECT value FROM json_each(?2))
-                              AND ifnull(i.labels ->> 'down', '') <> 'server'
-                              AND i.first_seen > ?3 - ?5 THEN (
+                    CASE WHEN f.first_seen > ?3 - ?5 THEN (
                         -- If it is about several, all of them.
                         SELECT iif(count(*) = count(down.until),
                                    min(min(down.until), i.first_seen + ?5), NULL)
                         FROM subjects m LEFT JOIN down ON down.server = m.value
-                        WHERE m.incident_id = i.id AND m.kind = 'server') END AS until
+                        WHERE m.incident_id = i.id AND m.kind = 'server') END AS until,
+                    i.first_seen + ?6 AS sure_at,
+                    EXISTS (SELECT 1 FROM subjects m
+                            WHERE m.incident_id = f.id AND m.kind = 'server') AS may_be_server
              FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                 LEFT JOIN fails f ON f.id = i.id
                  LEFT JOIN shared_messages s ON s.id = d.shared_id
              WHERE d.destination = ?1 AND d.status IS NULL AND d.refs = '[]'
                AND i.status <> 'notice' AND NOT ifnull(s.sent, 0)",
@@ -1658,6 +1666,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                 now,
                 STARTS_AGAIN.as_millis() as i64,
                 LONGEST_HOLD.as_millis() as i64,
+                SAID_LAST.as_millis() as i64,
             ],
             |row| {
                 Ok(Waiting {
@@ -1667,14 +1676,20 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                     is_open: row.get::<_, String>("status")? == "open",
                     shared: row.get("shared_id")?,
                     until: row.get("until")?,
+                    sure_at: row.get("sure_at")?,
+                    may_be_server: row.get("may_be_server")?,
                 })
             },
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for one in waiting {
         let id = params![one.incident, destination];
-        match (one.held, one.until) {
-            (Some(_), _) if !one.is_open => {
+        // It ended before anybody said that it was the server, so it has to be told.
+        let alone = one.until.is_none() && one.held == Some(one.sure_at);
+        let unsure = one.may_be_server && one.is_open && one.sure_at > now;
+        let unsure = unsure.then_some(one.sure_at);
+        match (one.held, one.until.or(unsure)) {
+            (Some(_), _) if !one.is_open && !alone => {
                 t.execute(
                     "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
                     id,
@@ -1716,7 +1731,12 @@ struct Waiting {
     next: i64,
     is_open: bool,
     shared: Option<i64>,
+    /// If its server is down.
     until: Option<i64>,
+    /// By then somebody would have said that its server is down.
+    sure_at: i64,
+    /// It is something that fails on a server.
+    may_be_server: bool,
 }
 
 /// Finds a message to share for what a destination has not been told about. The
