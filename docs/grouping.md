@@ -289,7 +289,9 @@ wait_for_server = true
 - Outages and degradation on that server aren't sent while it is down, **even if they are
   critical**. The other natures are sent as always, and so are the alerts about other servers.
 - When the server is back, what runs on it has 5 minutes to start. What is still failing by
-  then is sent, and what was resolved never is.
+  then is sent, and what was resolved isn't.
+- If something failed more than a minute before the server and wasn't sent yet, it waits too. But
+  it is sent even if it is resolved by then, as the server doesn't explain it.
 - Nothing waits for more than 24 hours.
 - An alert only waits for the server if this destination was told that it is down, or is about to
   be. If that message can't be sent, or is silenced, the alert doesn't wait for it. What you had

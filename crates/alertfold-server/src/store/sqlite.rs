@@ -1653,7 +1653,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                    AND r.nature = 'outage' AND r.severity = 'critical'
                    AND r.labels ->> 'down' = 'server'
                    AND (r.status = 'open' OR r.status = 'resolved'
-                        AND r.resolved_at > (SELECT min(at) FROM waits WHERE fails) - ?4)
+                        AND r.resolved_at > (SELECT min(first_seen) FROM waits WHERE fails) - ?4)
                    -- Nothing waits for one that is silenced, or that could not be sent.
                    AND (told.status IS NOT NULL
                         OR r.silenced_by IS NULL AND told.next_attempt_at <= ?3
@@ -1667,21 +1667,24 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
                                  AND o.next_attempt_at > ?3
                                  AND (o.status IS NOT NULL OR k.silenced_by IS NULL)))),
              its_servers AS (
-                 SELECT w.incident_id, max(down.until) AS until,
-                        ifnull(max(down.known), 0) AS known
+                 SELECT w.incident_id, max(iif(down.until > w.at, down.until, NULL)) AS until,
+                        ifnull(max(down.known AND down.until > w.at), 0) AS known,
+                        -- It did not fail long before its server.
+                        ifnull(max(down.since <= w.first_seen + ?6), 0) AS since_then
                  FROM waits w JOIN subjects m
                          ON m.incident_id = w.incident_id AND m.kind = 'server'
                      LEFT JOIN down ON down.server = m.value
-                         AND down.since <= w.at AND down.until > w.at
+                         AND down.since <= w.at AND down.until > w.first_seen
                  WHERE w.fails
                  GROUP BY w.incident_id, m.value),
              together AS (
                  -- If it is about several, all of them.
-                 SELECT incident_id, min(known) AS known,
+                 SELECT incident_id, min(known) AS known, min(since_then) AS since_then,
                         iif(count(*) = count(until), min(until), NULL) AS until
                  FROM its_servers GROUP BY incident_id)
              SELECT w.incident_id, w.held_until, w.next_attempt_at, w.is_open, w.shared_id,
-                    iif(w.first_seen > w.at - ?5, min(a.until, w.first_seen + ?5), NULL) AS until,
+                    iif(w.first_seen > w.at - ?5 AND (w.is_open OR a.since_then),
+                        min(a.until, w.first_seen + ?5), NULL) AS until,
                     ifnull(a.known, 0) AS known,
                     w.first_seen + ?6 AS sure_at,
                     a.incident_id IS NOT NULL AS may_be_server
@@ -1767,7 +1770,7 @@ struct Waiting {
     next: i64,
     is_open: bool,
     shared: Option<i64>,
-    /// If its server is down, or was when this ended.
+    /// If its server is down, or was when this ended and explains it.
     until: Option<i64>,
     /// They were told that its server is.
     known: bool,

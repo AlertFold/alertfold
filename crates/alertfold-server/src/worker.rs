@@ -3127,6 +3127,124 @@ mod tests {
         assert_eq!(title, "It is down");
     }
 
+    #[tokio::test]
+    async fn what_failed_long_before_its_server_waits_but_is_told() {
+        for ends in [true, false] {
+            let story = Story::new(true, WAITS);
+            let slow = on(&["edge-1"], "slow", Nature::Degradation);
+            // The worker is busy until the server is down too.
+            story.arrive(0, vec![slow]).await;
+            story.arrive(5, vec![server_down("edge-1")]).await;
+            assert_eq!(story.work().await, ["send open critical"]);
+            let title = story.fake.shown.lock().unwrap()[0].title.clone();
+            assert_eq!(title, "It is down");
+            assert_eq!(story.at(6, vec![]).await, [""; 0]);
+            if ends {
+                let told = story.at(7, vec![Event::resolved("slow")]).await;
+                assert_eq!(told, ["send resolved critical"]);
+            } else {
+                story.at(7, vec![server_up("edge-1")]).await;
+                assert_eq!(story.at(13, vec![]).await, ["send open critical"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_down_twice_explains_what_did_not_start_in_between() {
+        let story = Story::new(true, WAITS);
+        story.at(0, vec![server_down("edge-1")]).await;
+        story.at(1, vec![server_up("edge-1")]).await;
+        // It had five minutes to start, and the server went down again.
+        let shop = on(&["edge-1"], "shop", Nature::Outage);
+        story.arrive(2, vec![shop]).await;
+        story.at(4, vec![server_down("edge-1")]).await;
+        story.arrive(20, vec![Event::resolved("shop")]).await;
+        assert_eq!(story.at(25, vec![]).await, [""; 0]);
+    }
+
+    /// Whatever fails and however busy the worker is: always the same for each seed.
+    #[tokio::test]
+    async fn only_what_the_server_explains_is_left_out() {
+        const BACK: i64 = 300;
+        let (mut told_some, mut left_some) = (0, 0);
+        for seed in 1..=30_u64 {
+            // Each one in its message, to see which ones are told.
+            let story = Story::new(true, &format!("{WAITS}\nalone_from = \"info\""));
+            let mut state = seed;
+            let mut random = |most: u64| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                (state >> 33) % most
+            };
+            // In some, messages fail. Then more is told, as they may not know of the server.
+            let breaks = seed % 3 == 0;
+            let mut second = 0;
+            let mut outages: Vec<(i64, i64)> = Vec::new();
+            let mut fails: Vec<(i64, i64)> = Vec::new();
+            for _ in 0..40 {
+                second += [1, 7, 25, 45, 130, 400, 2_000][random(7) as usize];
+                story.wait_until(second);
+                let is_down = outages.last().is_some_and(|(_, end)| *end == i64::MAX);
+                match random(6) {
+                    0 | 1 if is_down => {
+                        outages.last_mut().unwrap().1 = second;
+                        story.report(server_up("edge-1")).await;
+                    }
+                    0 | 1 => {
+                        outages.push((second, i64::MAX));
+                        story.report(server_down("edge-1")).await;
+                    }
+                    2 | 3 => {
+                        let key = format!("site {}", fails.len());
+                        fails.push((second, i64::MAX));
+                        story.report(on(&["edge-1"], &key, Nature::Outage)).await;
+                    }
+                    _ => {
+                        let open = fails.iter().position(|(_, end)| *end == i64::MAX);
+                        if let Some(open) = open {
+                            fails[open].1 = second;
+                            story.report(Event::resolved(format!("site {open}"))).await;
+                        }
+                    }
+                }
+                if random(3) == 0 {
+                    if breaks && random(2) == 0 {
+                        let broken = ChannelError::Failed("offline".into());
+                        story.fake.errors.lock().unwrap().push(broken);
+                    }
+                    story.work().await;
+                }
+            }
+            // All ends, long after.
+            story.wait_until(second + 1);
+            if let Some((_, end)) = outages.last_mut().filter(|(_, end)| *end == i64::MAX) {
+                *end = second + 1;
+                story.report(server_up("edge-1")).await;
+            }
+            for later in 1..=3 {
+                story.wait_until(second + later * 4_000);
+                story.work().await;
+            }
+            let shown = story.fake.shown.lock().unwrap();
+            for (id, (start, end)) in fails.iter().enumerate() {
+                let title = format!("site {id}");
+                let told = shown.iter().any(|incident| incident.title == title);
+                let starts = |(down, up): &(i64, i64)| *down <= start + 60 && *start < up + BACK;
+                let ends = |(down, up): &(i64, i64)| down <= end && *end < up.saturating_add(BACK);
+                let what = format!("seed {seed}, {title}: {start} to {end}, {outages:?}");
+                if outages.iter().any(|outage| starts(outage) && ends(outage)) {
+                    assert!(!told || breaks, "it was the server: {what}");
+                    left_some += usize::from(!told);
+                } else if !outages.iter().any(starts) || !outages.iter().any(ends) {
+                    assert!(told, "it was not the server: {what}");
+                    told_some += 1;
+                }
+            }
+        }
+        assert!(told_some > 20 && left_some > 20, "{told_some} {left_some}");
+    }
+
     /// Whatever happens, in any order: always the same for each seed.
     #[tokio::test]
     async fn whatever_happens_nothing_that_matters_is_missed() {
