@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
     Action, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending,
-    PendingGroup, REPEATS, RESET_AFTER, Result, Routed, SAID_LAST, STARTS_AGAIN, Store, StoreError,
-    Tally, Target, Tells, ToldMany, migrations::migrate,
+    PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN, Store,
+    StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
@@ -373,6 +373,44 @@ impl Store for Sqlite {
                 Place { source, now }.close(t, *id)?;
             }
             Ok(left.len())
+        })
+        .await
+    }
+
+    async fn reports(&self) -> Result<Vec<Report>> {
+        self.run(|t| {
+            let mut statement = t.prepare(
+                "SELECT c.incident_id, i.source, c.copy, c.said
+                 FROM copies c JOIN incidents i ON i.id = c.incident_id
+                 WHERE c.said IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(Report {
+                    incident: row.get(0)?,
+                    source: row.get(1)?,
+                    copy: row.get(2)?,
+                    details: json::<Said>(row, "said")?.details,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()> {
+        self.run(move |t| {
+            for (report, destinations) in &all {
+                t.prepare_cached(
+                    "UPDATE copies SET said = json_set(said, '$.destinations', json(?3))
+                     WHERE incident_id = ?1 AND copy = ?2 AND said IS NOT NULL",
+                )?
+                .execute(params![
+                    report.incident,
+                    report.copy,
+                    to_json(destinations)?
+                ])?;
+            }
+            Ok(())
         })
         .await
     }
@@ -1183,11 +1221,12 @@ fn act(
     Ok(true)
 }
 
-/// What was reported. Not where it went, as that may be allowed no more.
+/// What was reported, and where that goes by the configuration of now.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Said {
     details: Details,
     hosts: Hosts,
+    destinations: Vec<String>,
 }
 
 struct Place<'a> {
@@ -1199,15 +1238,12 @@ impl Place<'_> {
     /// Opens the incident, or updates the one there is. It `is_new` if somebody reports it now,
     /// and not if it is what is left once another one says that it ended.
     #[hotpath::measure]
-    fn report(
-        &self,
-        t: &Transaction<'_>,
-        status: Status,
-        said: &Said,
-        destinations: &[String],
-        is_new: bool,
-    ) -> Result<()> {
-        let Said { details, hosts } = said;
+    fn report(&self, t: &Transaction<'_>, status: Status, said: &Said, is_new: bool) -> Result<()> {
+        let Said {
+            details,
+            hosts,
+            destinations,
+        } = said;
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
         let before: Option<String> = t
             .query_row(
@@ -1366,7 +1402,8 @@ impl Place<'_> {
 
     /// What was reported without a name, before anybody with one said something, is of one
     /// more copy. Before what is said now is written, or it would seem to be from now.
-    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
+    /// If nobody hears of it, because that was forbidden, it goes to `others`.
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str, others: &[String]) -> Result<()> {
         let known = t
             .prepare_cached(
                 "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
@@ -1407,9 +1444,17 @@ impl Place<'_> {
             }
             details.about.push(Subject { kind, value });
         }
+        let mut destinations: Vec<String> = t
+            .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
+            .query_map(params![id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        if destinations.is_empty() {
+            destinations = others.to_vec();
+        }
         let said = Said {
             details,
             hosts: all,
+            destinations,
         };
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
@@ -1459,31 +1504,19 @@ impl Place<'_> {
         Ok(all.into_iter().max_by_key(|said| said.details.severity))
     }
 
-    /// A copy that says less than another one does not change what is known.
-    /// Whoever hears of what this one says hears of the worst.
-    fn fires(
-        &self,
-        t: &Transaction<'_>,
-        copy: Option<&str>,
-        said: &Said,
-        destinations: &[String],
-    ) -> Result<()> {
+    /// A copy that says less than another one does not change what is known, nor who hears of
+    /// it: what is told is what the other one says, and it may not be for them.
+    fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
         let key = &said.details.key;
         if copy.is_some() {
-            self.had_no_name(t, key)?;
+            self.had_no_name(t, key, &said.destinations)?;
         } else if !self.has_copies(t, key)? {
             // Without names there is nothing to keep apart.
-            return self.report(t, Status::Open, said, destinations, true);
+            return self.report(t, Status::Open, said, true);
         }
         self.is_reported_by(t, copy, said)?;
         let worst = self.worst(t, key)?;
-        self.report(
-            t,
-            Status::Open,
-            worst.as_ref().unwrap_or(said),
-            destinations,
-            true,
-        )?;
+        self.report(t, Status::Open, worst.as_ref().unwrap_or(said), true)?;
         if worst.is_none() {
             // It was not there until now.
             self.is_reported_by(t, copy, said)?;
@@ -1493,12 +1526,15 @@ impl Place<'_> {
 
     /// Whether no other copy still reports it, now that this one says that it ended.
     fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
-        self.had_no_name(t, key)?;
-        // It may say it again and again, and it is over since the first time.
+        self.had_no_name(t, key, &[])?;
+        // It may say it again and again, and it is over since the first time. One that never
+        // reported it may speak of another time, unless it did so before it had a name.
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at)
-             SELECT id, ?3, 0, ?4 FROM incidents
+             SELECT id, ?3, 0, ?4 FROM incidents i
              WHERE source = ?1 AND key = ?2 AND status = 'open'
+               AND EXISTS (SELECT 1 FROM copies
+                           WHERE incident_id = i.id AND (copy = ?3 OR copy = '' AND failing))
              ON CONFLICT DO UPDATE SET failing = 0, at = excluded.at, said = NULL
                  WHERE failing",
         )?
@@ -1622,12 +1658,11 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
         let said = |details: &Details| Said {
             details: details.clone(),
             hosts: hosts.clone(),
+            destinations: destinations.clone(),
         };
         match event {
-            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details), destinations)?,
-            Event::Notice(details) => {
-                at.report(t, Status::Notice, &said(details), destinations, true)?
-            }
+            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details))?,
+            Event::Notice(details) => at.report(t, Status::Notice, &said(details), true)?,
             Event::Resolved { key } => {
                 let is_over = match copy {
                     Some(copy) => at.is_over_for(t, key, copy)?,
@@ -1636,8 +1671,7 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
                 if is_over {
                     at.resolve(t, key)?;
                 } else if let Some(worst) = at.worst(t, key)? {
-                    // Who has to hear of it does already.
-                    at.report(t, Status::Open, &worst, &[], false)?;
+                    at.report(t, Status::Open, &worst, false)?;
                 }
             }
         }

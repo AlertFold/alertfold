@@ -210,6 +210,7 @@ impl App {
         });
         // What was still to be told may not be for them any more.
         attacks::watch::withdraw_all(&app).await?;
+        app.route_again().await?;
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
         }
@@ -285,6 +286,30 @@ impl App {
         self.take(source, None, events, now).await
     }
 
+    /// Who hears of it.
+    fn route(&self, source: &Source, details: &Details) -> Vec<String> {
+        let mut all = routing::destinations(&self.settings, source, details);
+        if attacks::tool(source.kind).is_some()
+            && attacks::watch::is_attack(details)
+            && attacks::watch::is_blocked(details)
+        {
+            // The others hear of it with the rest.
+            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
+        }
+        all
+    }
+
+    /// The configuration may not be the one that there was when the copies said it.
+    async fn route_again(&self) -> Result<(), StoreError> {
+        let all = self.store.reports().await?.into_iter().map(|report| {
+            let mut sources = self.settings.sources.iter();
+            let source = sources.find(|source| source.name == report.source);
+            let to = source.map(|source| self.route(source, &report.details));
+            (report, to.unwrap_or_default())
+        });
+        self.store.send_reports(all.collect()).await
+    }
+
     async fn take(
         &self,
         source: &Source,
@@ -298,17 +323,7 @@ impl App {
                 let hosts = self.known.hosts_of(&event);
                 let event = self.known.read(event);
                 let destinations = match &event {
-                    Event::Firing(details) | Event::Notice(details) => {
-                        let mut all = routing::destinations(&self.settings, source, details);
-                        if attacks::tool(source.kind).is_some()
-                            && attacks::watch::is_attack(details)
-                            && attacks::watch::is_blocked(details)
-                        {
-                            // The others hear of it with the rest.
-                            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
-                        }
-                        all
-                    }
+                    Event::Firing(details) | Event::Notice(details) => self.route(source, details),
                     // Told wherever the problem was.
                     Event::Resolved { .. } => Vec::new(),
                 };

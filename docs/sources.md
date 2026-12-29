@@ -71,7 +71,7 @@ https://alerts.example.com/api/v1/events?copy=app-1
 - Both copies share one alert, and it is resolved when every copy that reported it says so. The
   page of the alert shows which ones still report it.
 - If the copies don't say the same of a problem, the alert shows the most severe of what they
-  still report.
+  still report, and goes to the destinations of that report.
 - Use a name that stays the same when the copy restarts, such as that of its server, and at
   most 100 characters.
 - A copy that is removed never says that its problems ended. An alert is closed 48 hours after

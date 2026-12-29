@@ -8,7 +8,7 @@ pub mod suite;
 
 use std::{path::PathBuf, sync::Arc};
 
-use alertfold_sdk::{Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 
@@ -69,6 +69,15 @@ pub struct Routed {
     /// Why it is about each server.
     pub hosts: Hosts,
     pub destinations: Vec<String>,
+}
+
+/// What a copy still reports of an open incident.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub incident: i64,
+    pub source: String,
+    pub copy: String,
+    pub details: Details,
 }
 
 /// An incident that a destination has not been told about, or not all of it.
@@ -257,6 +266,13 @@ pub trait Store: Send + Sync {
     /// since then, and it was already over for another: they may be there no more. As with
     /// `close_quiet`, when it was last seen stays as it was.
     async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize>;
+
+    /// What each copy still reports, to say again where it goes.
+    async fn reports(&self) -> Result<Vec<Report>>;
+
+    /// Where each of these goes from now on, once somebody reports it again or it is what is
+    /// left of its incident.
+    async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()>;
 
     /// What each copy says of an open incident, if they have names.
     async fn copies(&self, id: i64) -> Result<Vec<CopyState>>;

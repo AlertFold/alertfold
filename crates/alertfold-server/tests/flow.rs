@@ -1000,6 +1000,62 @@ async fn only_a_valid_start_forgets_a_removed_destination() {
 }
 
 #[tokio::test]
+async fn after_a_start_what_a_copy_said_goes_where_it_may_now() {
+    let hook = MockServer::start().await;
+    let answer = Mock::given(path_regex(".*")).respond_with(ResponseTemplate::new(200));
+    answer.mount(&hook).await;
+    let token = TempFile::new("again", EVENTS_TOKEN);
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let report = async |allowed: &str, copy: &str, severity| {
+        let config = Config::parse(&format!(
+            r#"
+            [web]
+            no_password = true
+            [[sources]]
+            name = "script"
+            kind = "events"
+            token = {{ file = '{}' }}
+            allowed_destinations = ["{allowed}"]
+            [[destinations]]
+            name = "before"
+            webhook = {{ url = "{url}/before" }}
+            [[destinations]]
+            name = "after"
+            webhook = {{ url = "{url}/after" }}
+            "#,
+            token.0.display(),
+            url = hook.uri(),
+        ));
+        let config = config.unwrap().read_secrets().unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let started = App::start(config.access, config.settings, store.clone(), &stopped).await;
+        let (app, mut tasks) = started.unwrap();
+        let event = Event::Firing(Details::new("db", Nature::Outage, severity, "It fails"));
+        let source = &app.settings.sources[0];
+        let sent = app.ingest_from(source, Some(copy), vec![event]);
+        sent.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        stop.send(true).unwrap();
+        while tasks.join_next().await.is_some() {}
+        let told = hook.received_requests().await.unwrap().into_iter();
+        told.map(|request| {
+            let body: Value = request.body_json().unwrap();
+            (
+                request.url.path().to_owned(),
+                body.to_string().contains("critical"),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let before = ("/before".to_owned(), true);
+    let told = report("before", "a", Severity::Critical).await;
+    assert_eq!(told, std::slice::from_ref(&before));
+    // It is still about what the first one said, but not for who heard of it then.
+    let told = report("after", "b", Severity::Warning).await;
+    assert_eq!(told, [before, ("/after".to_owned(), true)]);
+}
+
+#[tokio::test]
 async fn secrets_that_are_easy_to_guess_do_not_start() {
     let start = async |password: usize, token: usize, secret: usize| {
         let test = format!("short-{password}-{token}-{secret}");
