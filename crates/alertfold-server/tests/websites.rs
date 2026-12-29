@@ -381,6 +381,7 @@ async fn a_new_website_waits_for_the_history_of_all_its_copies() {
 async fn after_a_restart_what_only_a_missing_copy_checks_is_still_there() {
     let store = store();
     let site = |id: &str| Reading {
+        missing: Vec::new(),
         site: id.to_owned(),
         name: id.to_owned(),
         team: String::new(),

@@ -194,6 +194,14 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT, WITHOUT ROWID;
      -- For the last ones of each copy.
      CREATE INDEX checks_by_copy ON checks (site, source, copy, at);
+     -- Whose history could not be read, and since when some checks may be missing.
+     CREATE TABLE missing_checks (
+         site TEXT NOT NULL,
+         source TEXT NOT NULL,
+         copy TEXT NOT NULL,
+         since INTEGER NOT NULL,
+         PRIMARY KEY (site, source, copy)
+     ) STRICT, WITHOUT ROWID;
      -- The same by hour, for as long as alerts are kept.
      CREATE TABLE check_hours (
          site TEXT NOT NULL,

@@ -3526,6 +3526,7 @@ fn reading(checks: impl IntoIterator<Item = (i64, &'static str, bool)>) -> Readi
         },
     };
     Reading {
+        missing: Vec::new(),
         site: "apps_shop".into(),
         name: "Shop".into(),
         team: "Apps".into(),

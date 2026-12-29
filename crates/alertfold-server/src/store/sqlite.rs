@@ -1120,7 +1120,10 @@ impl Store for Sqlite {
         let source = source.to_owned();
         self.run(move |t| {
             let mut statement = t.prepare_cached(
-                "SELECT site, copy, max(at) FROM checks WHERE source = ?1 GROUP BY site, copy",
+                "SELECT site, copy, coalesce((SELECT since FROM missing_checks
+                                              WHERE site = c.site AND source = ?1 AND copy = c.copy),
+                                             max(at))
+                 FROM checks c WHERE source = ?1 GROUP BY site, copy",
             )?;
             let rows = statement.query_map(params![source], |row| {
                 Ok((row.get(0)?, row.get(1)?, exact(row.get(2)?)?))
@@ -1147,6 +1150,10 @@ impl Store for Sqlite {
                          AND at > old.at AND at < old.at + ?2
                      LIMIT 1 OFFSET 1)",
                 params![(from - checks::BEFORE) * 1_000, checks::BEFORE * 1_000],
+            )?;
+            t.execute(
+                "DELETE FROM missing_checks WHERE since < ?1",
+                params![(from - KEPT.as_millis() as i64) * 1_000],
             )?;
             let before = before.as_millisecond();
             t.execute("DELETE FROM check_hours WHERE hour < ?1", params![before])?;
@@ -2905,6 +2912,18 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         {
             hours.insert(checks::hour(at));
         }
+    }
+    for (copy, since) in &reading.missing {
+        match since {
+            Some(since) => t
+                .prepare_cached("INSERT OR REPLACE INTO missing_checks VALUES (?1, ?2, ?3, ?4)")?
+                .execute(params![site, source, copy, since.as_microsecond()])?,
+            None => t
+                .prepare_cached(
+                    "DELETE FROM missing_checks WHERE site = ?1 AND source = ?2 AND copy = ?3",
+                )?
+                .execute(params![site, source, copy])?,
+        };
     }
     // Also this one and those that were not over the last time, and those without any check in between:
     // what was known goes on.

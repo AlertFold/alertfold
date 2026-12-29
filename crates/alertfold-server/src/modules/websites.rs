@@ -3,7 +3,11 @@
 
 pub mod reader;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use alertfold_sdk::Severity;
 use axum::{
@@ -239,6 +243,7 @@ async fn read_all(app: &App, days: u32, now: Timestamp) -> Result<WebsitesPage, 
         parts: &parts,
         count: span.count,
         incidents: &open,
+        repeated: &repeated(&seen),
         now,
     };
     let mut websites: Vec<_> = seen.values().map(|seen| sum.website(seen)).collect();
@@ -267,6 +272,7 @@ async fn read_one(
         return Ok(None);
     }
     let mut all = current(&watchers, app.store.sites().await?);
+    let repeated = repeated(&all);
     let Some(seen) = all.remove(&site) else {
         return Ok(None);
     };
@@ -283,6 +289,7 @@ async fn read_one(
         parts: &parts,
         count: span.count,
         incidents: &incidents,
+        repeated: &repeated,
         now,
     };
     let lines = seen.iter().map(|one| Line {
@@ -297,7 +304,7 @@ async fn read_one(
     });
     let alerts = incidents
         .iter()
-        .filter(|incident| is_about(incident, &seen));
+        .filter(|incident| is_about(incident, &seen, &repeated));
     let alerts = alerts.map(|incident| Told {
         id: incident.id,
         source: incident.source.clone(),
@@ -403,15 +410,33 @@ fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> 
     found
 }
 
+/// The names that a source gives to more than one website, each in its group.
+type Repeated = BTreeSet<(String, String)>;
+
+fn repeated(all: &BTreeMap<String, Vec<Seen>>) -> Repeated {
+    let mut once = BTreeSet::new();
+    let names = all.values().flatten();
+    let names = names.map(|seen| (seen.source.clone(), seen.name.clone()));
+    names.filter(|name| !once.insert(name.clone())).collect()
+}
+
 /// Whether an alert is about the website, as some source sees it.
-fn is_about(incident: &Incident, seen: &[Seen]) -> bool {
+fn is_about(incident: &Incident, seen: &[Seen], repeated: &Repeated) -> bool {
     let group = incident.labels.get("group");
     seen.iter().any(|seen| {
         seen.source == incident.source
             && incident.service.as_ref() == Some(&seen.name)
-            // One that does not say its group may be of any.
-            && group.is_none_or(|group| *group == seen.team)
+            && is_of_group(group, seen, repeated)
     })
+}
+
+/// An alert may not say its group, but then it is not of a website if it could be of another.
+fn is_of_group(group: Option<&String>, seen: &Seen, repeated: &Repeated) -> bool {
+    let name = (seen.source.clone(), seen.name.clone());
+    match group {
+        Some(group) => *group == seen.team,
+        None => seen.team.is_empty() || !repeated.contains(&name),
+    }
 }
 
 impl Part {
@@ -432,6 +457,7 @@ struct Sum<'a> {
     parts: &'a Parts,
     count: usize,
     incidents: &'a [Incident],
+    repeated: &'a Repeated,
     now: Timestamp,
 }
 
@@ -476,10 +502,9 @@ impl Sum<'_> {
             parts.push(Part::new(known, all));
         }
 
-        let open = self
-            .incidents
-            .iter()
-            .filter(|incident| incident.status == Status::Open && is_about(incident, seen));
+        let open = self.incidents.iter().filter(|incident| {
+            incident.status == Status::Open && is_about(incident, seen, self.repeated)
+        });
         let alert = open.max_by_key(|incident| incident.severity);
         let certificate_until = seen.iter().filter_map(|seen| seen.certificate_until).min();
         let warning = self.app.settings.pages.certificate_warning.duration();
@@ -554,6 +579,40 @@ pub fn types(config: &ts_rs::Config) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_in_two_groups_is_not_one_website() {
+        let seen = |site: &str, name: &str, team: &str| {
+            let seen = Seen {
+                site: site.into(),
+                source: "eu".into(),
+                name: name.into(),
+                team: team.into(),
+                read_at: Timestamp::UNIX_EPOCH,
+                last: None,
+                conditions: Vec::new(),
+                certificate_until: None,
+            };
+            (site.to_owned(), vec![seen])
+        };
+        let all = [
+            seen("_shop", "Shop", ""),
+            seen("live_shop", "Shop", "Live"),
+            seen("live_mail", "Mail", "Live"),
+        ];
+        let all: BTreeMap<_, _> = all.into();
+        let repeated = repeated(&all);
+        let is_of = |group: Option<&str>| {
+            let group = group.map(str::to_owned);
+            let found = all
+                .iter()
+                .filter(|(_, seen)| is_of_group(group.as_ref(), &seen[0], &repeated));
+            found.map(|(site, _)| site.as_str()).collect::<Vec<_>>()
+        };
+        // Only one of the shops has no group, and there is only one mail.
+        assert_eq!(is_of(None), ["_shop", "live_mail"]);
+        assert_eq!(is_of(Some("Live")), ["live_mail", "live_shop"]);
+    }
 
     #[test]
     fn what_no_program_checks_any_more_is_gone_in_a_day() {

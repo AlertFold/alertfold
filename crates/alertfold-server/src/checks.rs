@@ -42,6 +42,8 @@ pub struct Reading {
     /// Those of the last check.
     pub conditions: Vec<Condition>,
     pub certificate_until: Option<Timestamp>,
+    /// Since when the checks of a copy may be missing, or none if they are all there.
+    pub missing: Vec<(String, Option<Timestamp>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

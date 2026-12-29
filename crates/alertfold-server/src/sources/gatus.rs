@@ -70,6 +70,7 @@ impl Endpoint {
             ok: met.success,
         });
         Reading {
+            missing: Vec::new(),
             conditions: conditions.collect(),
             site: self.key,
             name: self.name,

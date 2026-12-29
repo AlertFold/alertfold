@@ -143,6 +143,7 @@ async fn tell(
                 ok,
             };
             readings.push(Reading {
+                missing: Vec::new(),
                 site: format!("{}_{}", website.group, website.name),
                 name: website.name.to_owned(),
                 team: website.group.to_owned(),

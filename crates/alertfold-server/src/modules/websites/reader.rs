@@ -268,7 +268,12 @@ impl Reader {
                     // But it still checks the website, and this is not for ever.
                     if waits < MAX_WAITS {
                         reading.checks.clear();
+                    } else if from.is_some() {
+                        // Also if it starts again before it can.
+                        reading.missing.push((copy.name.clone(), from));
                     }
+                } else {
+                    reading.missing.push((copy.name.clone(), None));
                 }
                 let old = more
                     .into_iter()
@@ -478,6 +483,7 @@ fn join(one: &mut Reading, other: Reading) {
     let until = [one.certificate_until, other.certificate_until];
     one.certificate_until = until.into_iter().flatten().min();
     one.checks.extend(other.checks);
+    one.missing.extend(other.missing);
 }
 
 impl Copy {
@@ -744,6 +750,9 @@ mod tests {
                 .error
                 .contains("the history of _shop")
         );
+        // It starts again before the history is back.
+        reader.read(&store, &mut None).await;
+        memory = None;
         bad.reset().await;
         let answer = |request: &Request| {
             let now = Timestamp::now().as_second();
@@ -771,6 +780,7 @@ mod tests {
     #[test]
     fn copies_together_say_what_the_one_that_reaches_it_does() {
         let of = |minute: i64, conditions: &[bool]| Reading {
+            missing: Vec::new(),
             site: "a".into(),
             name: "a".into(),
             team: String::new(),
