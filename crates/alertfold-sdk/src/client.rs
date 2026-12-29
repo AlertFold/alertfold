@@ -30,6 +30,23 @@ impl Client {
         }
     }
 
+    /// For one of several programs that report the same problems with the same keys. What
+    /// some of them reported is over once all of them say so, so each one needs a name of
+    /// its own that stays the same, such as that of its server.
+    pub fn copy(mut self, name: &str) -> Self {
+        let address = self.url.split('?').next().unwrap_or_default();
+        let mut url = format!("{address}?copy=");
+        for byte in name.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                url.push(byte.into());
+            } else {
+                url.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        self.url = url;
+        self
+    }
+
     pub async fn send(&self, event: &Event) -> Result<(), ClientError> {
         self.send_all(std::slice::from_ref(event)).await
     }
@@ -68,7 +85,7 @@ impl fmt::Debug for Client {
 mod tests {
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{body_json, header, method, path},
+        matchers::{body_json, header, method, path, query_param},
     };
 
     use super::*;
@@ -89,6 +106,20 @@ mod tests {
         let client = Client::new(&format!("{}/", server.uri()), "secret");
         client.send(&Event::resolved("db")).await.unwrap();
         assert!(!format!("{client:?}").contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn says_which_copy_it_is() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/events"))
+            .and(query_param("copy", "app 1&2/ñ"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = Client::new(&server.uri(), "t").copy("other");
+        let client = client.copy("app 1&2/ñ");
+        client.send(&Event::resolved("db")).await.unwrap();
     }
 
     #[tokio::test]

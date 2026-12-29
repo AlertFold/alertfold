@@ -63,7 +63,7 @@ export function AlertPage() {
 const LINK = 'underline underline-offset-4 wrap-anywhere'
 
 /** With `address`, it is an attack from there. */
-function Page({ incident, changes, related, address }: IncidentPage & { address?: string }) {
+function Page({ incident, changes, copies, related, address }: IncidentPage & { address?: string }) {
   const { locale, t } = useI18n()
   const listed = { status: incident.status === 'open' ? undefined : incident.status }
   return (
@@ -129,6 +129,20 @@ function Page({ incident, changes, related, address }: IncidentPage & { address?
               </Fact>
             )}
             <Fact name={t('alert-field-reports')}>{formatNumber(locale, incident.count)}</Fact>
+            {/* Why it is still open, if it is over for some of them. */}
+            {copies.length > 0 && (
+              <Fact name={t('alert-field-copies')}>
+                <ul>
+                  {copies.map(({ name, failing, at }) => (
+                    <li key={name}>
+                      {failing
+                        ? t('alert-copy-failing', { copy: name })
+                        : t('alert-copy-over', { copy: name, at: short(at, locale) })}
+                    </li>
+                  ))}
+                </ul>
+              </Fact>
+            )}
             {Object.entries(incident.labels).map(([name, value]) => (
               <Fact key={name} name={name}>
                 {value}

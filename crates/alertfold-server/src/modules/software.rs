@@ -493,6 +493,7 @@ mod tests {
         async fn tell(&self, source: &str, hour: i64, events: Vec<Event>) {
             let known = Known::default();
             let events = events.into_iter().map(|event| Routed {
+                copy: None,
                 hosts: known.hosts_of(&event),
                 event: known.read(event),
                 destinations: Vec::new(),

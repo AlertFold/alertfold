@@ -14,9 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::de::DeserializeOwned;
 
 use super::{
-    Action, CALM, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending, PendingGroup,
-    REPEATS, RESET_AFTER, Result, Routed, STARTS_AGAIN, Store, StoreError, Tally, Target, Tells,
-    ToldMany, migrations::migrate,
+    Action, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending,
+    PendingGroup, REPEATS, RESET_AFTER, Result, Routed, STARTS_AGAIN, Store, StoreError, Tally,
+    Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
@@ -349,6 +349,50 @@ impl Store for Sqlite {
                 at.ended(t, *id)?;
             }
             Ok(closed.len())
+        })
+        .await
+    }
+
+    async fn close_left(&self, sources: Vec<(String, Timestamp)>, now: Timestamp) -> Result<usize> {
+        self.run(move |t| {
+            // Most of the time there is none.
+            let mut left = t.prepare_cached(
+                "SELECT i.id FROM incidents i
+                 WHERE i.id IN (SELECT incident_id FROM copies WHERE NOT failing AND at <= ?2)
+                   AND i.source = ?1 AND i.status = 'open'
+                   AND NOT EXISTS (SELECT 1 FROM copies
+                                   WHERE incident_id = i.id AND failing AND at > ?2)",
+            )?;
+            let mut closed = 0;
+            for (source, before) in &sources {
+                let ids = left
+                    .query_map(params![source, before.as_millisecond()], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<i64>, _>>()?;
+                let now = now.as_millisecond();
+                for id in ids {
+                    Place { source, now }.close(t, id)?;
+                    closed += 1;
+                }
+            }
+            Ok(closed)
+        })
+        .await
+    }
+
+    async fn copies(&self, id: i64) -> Result<Vec<CopyState>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT copy, failing, at FROM copies WHERE incident_id = ?1
+                 ORDER BY failing DESC, copy",
+            )?;
+            let rows = statement.query_map(params![id], |row| {
+                Ok(CopyState {
+                    name: row.get(0)?,
+                    failing: row.get(1)?,
+                    at: time(row.get(2)?)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
     }
@@ -1293,6 +1337,48 @@ impl Place<'_> {
         Ok(())
     }
 
+    /// Nobody said that it ended, so when it was last seen stays as it was.
+    fn close(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.execute(
+            "UPDATE incidents SET status = 'resolved', resolved_at = ?2, revision = revision + 1
+             WHERE id = ?1",
+            params![id, self.now],
+        )?;
+        self.record(t, id, ChangeKind::Quiet, None)?;
+        self.ended(t, id)
+    }
+
+    fn is_reported_by(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<()> {
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at)
+             SELECT id, ?3, 1, ?4 FROM incidents
+             WHERE source = ?1 AND key = ?2 AND status = 'open'
+             ON CONFLICT DO UPDATE SET failing = 1, at = excluded.at",
+        )?
+        .execute(params![self.source, key, copy, self.now])?;
+        Ok(())
+    }
+
+    /// Whether no other copy still reports it, now that this one says that it ended.
+    fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
+        // It may say it again and again, and it is over since the first time.
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at)
+             SELECT id, ?3, 0, ?4 FROM incidents
+             WHERE source = ?1 AND key = ?2 AND status = 'open'
+             ON CONFLICT DO UPDATE SET failing = 0, at = excluded.at WHERE failing",
+        )?
+        .execute(params![self.source, key, copy, self.now])?;
+        let others: bool = t
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM copies c JOIN incidents i ON i.id = c.incident_id
+                                WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
+                                  AND c.failing)",
+            )?
+            .query_row(params![self.source, key], |row| row.get(0))?;
+        Ok(!others)
+    }
+
     fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
         let id: Option<i64> = t
             .query_row(
@@ -1324,6 +1410,8 @@ impl Place<'_> {
     /// Whoever was not told of it because of a silence does not hear of its end. One
     /// with messages was told before, and `told` brings back one that was on its way.
     fn ended(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.prepare_cached("DELETE FROM copies WHERE incident_id = ?1")?
+            .execute(params![id])?;
         t.execute(
             "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND refs = '[]' AND EXISTS (
                  SELECT 1 FROM incidents i JOIN silences s ON s.source = i.source AND s.key = i.key
@@ -1388,6 +1476,7 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
     )?;
     for Routed {
         event,
+        copy,
         hosts,
         destinations,
     } in events
@@ -1397,9 +1486,22 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
             now: now.as_millisecond(),
         };
         match event {
-            Event::Firing(details) => at.report(t, Status::Open, details, hosts, destinations)?,
+            Event::Firing(details) => {
+                at.report(t, Status::Open, details, hosts, destinations)?;
+                if let Some(copy) = copy {
+                    at.is_reported_by(t, &details.key, copy)?;
+                }
+            }
             Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
-            Event::Resolved { key } => at.resolve(t, key)?,
+            Event::Resolved { key } => {
+                let is_over = match copy {
+                    Some(copy) => at.is_over_for(t, key, copy)?,
+                    None => true,
+                };
+                if is_over {
+                    at.resolve(t, key)?;
+                }
+            }
         }
     }
     Ok(())

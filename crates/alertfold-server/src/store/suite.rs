@@ -33,6 +33,10 @@ macro_rules! store_suite {
         $crate::store_suite! { $new =>
             repeats_are_one_incident_and_one_delivery,
             what_is_not_repeated_is_closed_without_an_end,
+            what_several_copies_report_ends_when_all_say_so,
+            an_end_without_a_name_is_of_all_the_copies,
+            a_copy_that_is_there_no_more_does_not_keep_it_open,
+            what_is_over_for_nobody_does_not_wait_for_silent_copies,
             a_change_and_the_end_are_delivered,
             a_change_during_a_delivery_stays_pending,
             a_problem_that_comes_back_is_a_new_incident,
@@ -147,6 +151,7 @@ pub fn details(key: &str, severity: Severity) -> Details {
 
 pub async fn send(store: &dyn Store, event: Event, second: i64) {
     let events = vec![Routed {
+        copy: None,
         hosts: Default::default(),
         event,
         destinations: vec!["ops".into()],
@@ -243,6 +248,132 @@ pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl A
     .await;
     let open = store.incidents(true, Filter::default(), 9).await.unwrap();
     assert_eq!(open.len(), 2);
+}
+
+async fn send_from(store: &dyn Store, copy: &str, event: Event, second: i64) {
+    let events = vec![Routed {
+        copy: Some(copy.into()),
+        hosts: Default::default(),
+        event,
+        destinations: vec!["ops".into()],
+    }];
+    store.ingest("test", events, at(second)).await.unwrap();
+}
+
+fn down() -> Event {
+    Event::Firing(details("db-1", Severity::Warning))
+}
+
+async fn copies_of(store: &dyn Store, id: i64) -> Vec<(String, bool, Timestamp)> {
+    let copies = store.copies(id).await.unwrap().into_iter();
+    copies
+        .map(|copy| (copy.name, copy.failing, copy.at))
+        .collect()
+}
+
+async fn none_open(store: &dyn Store) -> bool {
+    let all = all(store).await;
+    all.iter().all(|incident| incident.status != Status::Open)
+}
+
+pub async fn what_several_copies_report_ends_when_all_say_so<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let over = || Event::resolved("db-1");
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 1).await;
+    let first = pending(&store, 1).await.unwrap();
+    let sent = store.delivered("ops", &first, vec!["m1".into()]);
+    sent.await.unwrap();
+
+    send_from(&store, "a", over(), 2).await;
+    // One that did not report it, and the same one again.
+    send_from(&store, "c", over(), 3).await;
+    send_from(&store, "a", over(), 4).await;
+    let [open] = &all(&store).await[..] else {
+        panic!()
+    };
+    assert_eq!((open.status, open.count), (Status::Open, 2));
+    assert!(pending(&store, 5).await.is_none(), "nothing to tell");
+    let said = [
+        ("b".into(), true, at(1)),
+        ("a".into(), false, at(2)),
+        ("c".into(), false, at(3)),
+    ];
+    assert_eq!(copies_of(&store, open.id).await, said);
+
+    // It fails for the first one again, so it waits for both.
+    send_from(&store, "a", down(), 6).await;
+    send_from(&store, "b", over(), 7).await;
+    assert_eq!(all(&store).await[0].status, Status::Open);
+    send_from(&store, "a", over(), 8).await;
+    let ended = &all(&store).await[0];
+    assert_eq!(ended.status, Status::Resolved);
+    assert_eq!(ended.resolved_at, Some(at(8)));
+    assert!(ended.quiet().is_none());
+    assert!(copies_of(&store, ended.id).await.is_empty());
+    let end = pending(&store, 9).await.unwrap();
+    assert_eq!(end.incident.status, Status::Resolved);
+
+    // The next time does not remember who reported the one before.
+    send_from(&store, "a", down(), 10_000).await;
+    send_from(&store, "a", over(), 10_001).await;
+    assert!(none_open(&store).await);
+}
+
+pub async fn an_end_without_a_name_is_of_all_the_copies<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 1).await;
+    send(&store, Event::resolved("db-1"), 2).await;
+    assert_eq!(all(&store).await[0].status, Status::Resolved);
+
+    // And what somebody without a name reported is over for the first that says so.
+    send(&store, down(), 3).await;
+    send_from(&store, "a", Event::resolved("db-1"), 4).await;
+    assert!(none_open(&store).await);
+}
+
+pub async fn a_copy_that_is_there_no_more_does_not_keep_it_open<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let close = async |source: &str, now: i64| {
+        let before = vec![(source.to_owned(), at(now - 3_600))];
+        store.close_left(before, at(now)).await.unwrap()
+    };
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 0).await;
+    // It had failed for long without saying it again, which is no reason to close it now.
+    send_from(&store, "a", Event::resolved("db-1"), 10_000).await;
+    assert_eq!(close("test", 10_060).await, 0);
+    // Saying again that it is over does not put it off.
+    send_from(&store, "a", Event::resolved("db-1"), 13_000).await;
+    assert_eq!(close("test", 13_599).await, 0);
+    assert_eq!(close("other", 13_600).await, 0);
+    assert_eq!(close("test", 13_600).await, 1);
+    assert_eq!(close("test", 13_600).await, 0);
+    let closed = &all(&store).await[0];
+    assert_eq!(closed.status, Status::Resolved);
+    assert!(closed.quiet().is_some(), "nobody said that it ended");
+
+    // One that says it again is still there.
+    send_from(&store, "a", down(), 20_000).await;
+    send_from(&store, "b", down(), 20_000).await;
+    send_from(&store, "a", Event::resolved("db-1"), 20_001).await;
+    send_from(&store, "b", down(), 23_000).await;
+    assert_eq!(close("test", 26_599).await, 0);
+    assert_eq!(close("test", 26_600).await, 1);
+}
+
+pub async fn what_is_over_for_nobody_does_not_wait_for_silent_copies<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 0).await;
+    let before = vec![("test".to_owned(), at(100_000))];
+    assert_eq!(store.close_left(before, at(200_000)).await.unwrap(), 0);
+    assert_eq!(all(&store).await[0].status, Status::Open);
 }
 
 pub async fn a_change_and_the_end_are_delivered<S: Store>(new: impl AsyncFn() -> S) {
@@ -387,6 +518,7 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
 pub async fn what_waits_is_only_for_who_may_hear_of_its_source<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
     let routed = |event| Routed {
+        copy: None,
         event,
         hosts: Default::default(),
         destinations: vec!["ops".into(), "keep".into()],
@@ -449,6 +581,7 @@ pub async fn a_notice_that_changes_is_only_for_who_may_hear_of_it<S: Store>(
     let nobody = vec![("test".to_owned(), Vec::new())];
     assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
     let changed = Routed {
+        copy: None,
         event: notice("after"),
         hosts: Default::default(),
         destinations: Vec::new(),
@@ -470,6 +603,7 @@ pub async fn a_message_that_is_left_without_alerts_gets_no_new_ones<S: Store>(
     let nobody = vec![("test".to_owned(), Vec::new())];
     assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
     let new = Routed {
+        copy: None,
         event: Event::Firing(details("new", Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -485,6 +619,7 @@ pub async fn a_shared_message_goes_on_only_with_what_is_left<S: Store>(new: impl
     let store = new().await;
     let another = async |key: &str, second| {
         let new = Routed {
+            copy: None,
             event: Event::Firing(details(key, Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -534,6 +669,7 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     }
     let event = Event::Firing(details("old", Severity::Warning));
     let routed = Routed {
+        copy: None,
         hosts: Default::default(),
         event,
         destinations: vec!["ops".into(), "keep".into()],
@@ -932,6 +1068,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
         again: vec!["ops".into()],
     };
     let again = |title: &str| Routed {
+        copy: None,
         event: event(title),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -985,6 +1122,7 @@ pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<
         .await
         .unwrap();
     let elsewhere = Routed {
+        copy: None,
         event: event("two"),
         hosts: Default::default(),
         destinations: vec!["other".into()],
@@ -1008,6 +1146,7 @@ pub async fn what_takes_the_place_of_one_on_its_way_has_its_message<S: Store>(
         // Its first message is on its way.
         let first = pending(&store, 0).await.unwrap();
         let event = Routed {
+            copy: None,
             event: Event::Firing(details("new", Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -1039,6 +1178,7 @@ pub async fn one_on_its_way_has_its_message_after_two_changes<S: Store>(new: imp
     let mut last = first.incident.id;
     for (key, second) in [("two", 1), ("three", 2)] {
         let event = Routed {
+            copy: None,
             event: Event::Firing(details(key, Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -1059,6 +1199,7 @@ pub async fn what_is_told_again_while_another_takes_its_place_is_told_once<S: St
 ) {
     let store = new().await;
     let event = |key: &str| Routed {
+        copy: None,
         event: Event::Firing(details(key, Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -1119,6 +1260,7 @@ pub async fn what_takes_the_place_of_another_has_its_message<S: Store>(new: impl
     send(&store, Event::Firing(changed), 1).await;
     let late = pending(&store, 1).await.unwrap();
     let event = Routed {
+        copy: None,
         event: Event::Firing(details("new", Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -1336,6 +1478,7 @@ pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) 
         ("a", "z", 30),
     ] {
         let events = vec![Routed {
+            copy: None,
             hosts: Default::default(),
             event: Event::Notice(details(key, Severity::Info)),
             destinations: vec![],
@@ -2495,6 +2638,7 @@ async fn tell_as(
     }
     let event = Event::Firing(details);
     let events = vec![Routed {
+        copy: None,
         hosts: known.hosts_of(&event),
         event: known.read(event),
         destinations: vec!["ops".into()],

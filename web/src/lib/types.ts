@@ -88,11 +88,25 @@ same: Relatives,
  */
 nearby: Relatives, };
 
+export type AlertCopy = { name: string, 
+/**
+ * It has not said that it is over.
+ */
+failing: boolean, 
+/**
+ * When it last reported it, or said that it was over.
+ */
+at: string, };
+
 export type IncidentPage = { incident: Incident, 
 /**
  * Without what happened before Alertfold kept it.
  */
-changes: Array<Change>, related: Related, };
+changes: Array<Change>, 
+/**
+ * What each copy of its source says, while it is open. None if they have no names.
+ */
+copies: Array<AlertCopy>, related: Related, };
 
 export type Span = { id: number, source: string, service: string | null, title: string, status: Status, nature: Nature, severity: Severity, count: number, start: string, 
 /**

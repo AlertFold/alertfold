@@ -713,6 +713,7 @@ mod tests {
 
     async fn report(worker: &Worker, event: Event) {
         let events = vec![Routed {
+            copy: None,
             hosts: Default::default(),
             event,
             destinations: vec!["ops".into()],
@@ -826,6 +827,7 @@ mod tests {
         let worker = worker(&fake);
         let store = &worker.store;
         let event = Routed {
+            copy: None,
             hosts: Default::default(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
@@ -853,6 +855,7 @@ mod tests {
                 .unwrap()
         );
         let end = Routed {
+            copy: None,
             hosts: Default::default(),
             event: Event::resolved("backup"),
             destinations: Vec::new(),
@@ -893,6 +896,7 @@ mod tests {
         let now = Timestamp::now();
         let yesterday = now - SignedDuration::from_hours(24);
         let event = Routed {
+            copy: None,
             hosts: Default::default(),
             event: other("backup", Severity::Warning),
             destinations: vec!["ops".into()],
@@ -1127,6 +1131,7 @@ mod tests {
         // Ask what is due one second before the retry, regardless of how long the test takes.
         let before = retry - SignedDuration::from_secs(1);
         let event = Routed {
+            copy: None,
             hosts: Default::default(),
             event: other("cleanup", Severity::Warning),
             destinations: vec!["ops".into()],
@@ -1236,6 +1241,7 @@ mod tests {
         report(&worker, other("a", Severity::Warning)).await;
         let events = [Event::resolved("a"), other("b", Severity::Warning)];
         let events = events.map(|event| Routed {
+            copy: None,
             hosts: Default::default(),
             event,
             destinations: vec!["ops".into()],
@@ -1289,6 +1295,7 @@ mod tests {
         async fn arrive(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                copy: None,
                 hosts: Default::default(),
                 event,
                 destinations: vec!["ops".into()],
@@ -1302,6 +1309,7 @@ mod tests {
         async fn elsewhere(&self, minute: i64, events: Vec<Event>) {
             self.wait_until(minute * 60);
             let events = events.into_iter().map(|event| Routed {
+                copy: None,
                 hosts: Default::default(),
                 event,
                 destinations: Vec::new(),
@@ -1438,6 +1446,7 @@ mod tests {
             story.wait_until(second);
             let now = events.iter().filter(|(at, _)| *at == second);
             let now = now.map(|(_, event)| Routed {
+                copy: None,
                 hosts: Default::default(),
                 event: event.clone(),
                 destinations: vec!["ops".into()],
@@ -1687,6 +1696,7 @@ mod tests {
                         .await;
                     story.wait_until(minute * 60 + 30);
                     let end = vec![Routed {
+                        copy: None,
                         hosts: Default::default(),
                         event: Event::resolved("a"),
                         destinations: vec!["ops".into()],
@@ -1728,6 +1738,7 @@ mod tests {
             }
             for (_, event) in script.iter().filter(|(at, _)| *at == second) {
                 let routed = Routed {
+                    copy: None,
                     hosts: Default::default(),
                     event: event.clone(),
                     destinations: vec!["ops".into()],
@@ -2089,6 +2100,7 @@ mod tests {
                     events.push(other.about(SubjectKind::Server, "edge-1"));
                 }
                 let events = events.into_iter().map(Event::Firing).map(|event| Routed {
+                    copy: None,
                     hosts: known.hosts_of(&event),
                     event: known.read(event),
                     destinations: vec!["ops".into()],
@@ -3011,6 +3023,7 @@ mod tests {
             ] {
                 story.wait_until(minute * 60);
                 let events = vec![Routed {
+                    copy: None,
                     hosts: Default::default(),
                     event: other("a", severity),
                     destinations: destinations.into_iter().map(String::from).collect(),
@@ -3164,6 +3177,7 @@ mod tests {
         story.ends(35).await;
         story.wait_until(40 * 60);
         let events = vec![Routed {
+            copy: None,
             hosts: Default::default(),
             event: other("a", Severity::Info),
             destinations: Vec::new(),

@@ -149,6 +149,19 @@ const MIGRATIONS: &[&str] = &[
                AND o.held_until IS NULL
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
+    // 14: what several copies of the same tool say.
+    "-- Only of what is open.
+     CREATE TABLE copies (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         copy TEXT NOT NULL,
+         -- 0 once it said that it is over.
+         failing INTEGER NOT NULL,
+         -- When it last reported it, or first said that it is over.
+         at INTEGER NOT NULL,
+         PRIMARY KEY (incident_id, copy)
+     ) STRICT, WITHOUT ROWID;
+     -- Looked at every few seconds.
+     CREATE INDEX copies_over ON copies (at) WHERE NOT failing;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

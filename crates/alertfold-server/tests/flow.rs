@@ -262,6 +262,56 @@ async fn a_problem_is_one_message_that_ends_resolved() {
     assert_eq!(hook[1].1["count"], 2);
 }
 
+/// Whatever the tool is: it is in the address that it sends to.
+#[tokio::test]
+async fn an_alert_of_two_copies_ends_when_both_say_so() {
+    let running = start("copies", 200).await;
+    let gatus = async |copy: &str, status: &str| {
+        let body = format!("status={status}\nprobe=eu\ngroup=Core\nname=Web\nerrors=timeout");
+        let request = reqwest::Client::new()
+            .post(running.url(&format!("/api/v1/events{copy}")))
+            .bearer_auth(GATUS_TOKEN)
+            .body(body);
+        request.send().await.unwrap().status()
+    };
+    let status = async |id: i64| {
+        let page = running.read(&format!("incidents/{id}")).await;
+        (page["incident"]["status"].clone(), page["copies"].clone())
+    };
+    assert_eq!(gatus("?copy=app-1", "TRIGGERED").await, 202);
+    assert_eq!(gatus("?copy=app-2", "TRIGGERED").await, 202);
+    assert_eq!(gatus("?copy=app-1", "RESOLVED").await, 202);
+    let (is, copies) = status(1).await;
+    assert_eq!(is, "open");
+    assert_eq!(copies[0]["name"], "app-2");
+    assert_eq!(
+        (&copies[0]["failing"], &copies[1]["failing"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(gatus("?copy=app-2", "RESOLVED").await, 202);
+    assert_eq!(status(1).await, (json!("resolved"), json!([])));
+
+    // Without a name, as always. Nor if the variable that has it is not there.
+    for copy in ["", "?copy=", "?other=1"] {
+        assert_eq!(gatus(copy, "TRIGGERED").await, 202);
+        assert_eq!(gatus(copy, "RESOLVED").await, 202);
+    }
+    // An alert that is repeated takes a number too.
+    assert_eq!(status(5).await, (json!("resolved"), json!([])));
+    let long = format!("?copy={}", "x".repeat(101));
+    assert_eq!(gatus(&long, "TRIGGERED").await, 422);
+
+    // The same with the events of any program.
+    let (one, other) = (running.client().copy("one"), running.client().copy("other"));
+    for client in [&one, &other] {
+        client.send(&failure()).await.unwrap();
+    }
+    one.send(&Event::resolved("backup")).await.unwrap();
+    assert_eq!(status(6).await.0, "open");
+    other.send(&Event::resolved("backup")).await.unwrap();
+    assert_eq!(status(6).await.0, "resolved");
+}
+
 #[tokio::test]
 async fn a_destination_that_fails_does_not_stop_the_others() {
     let running = start("failing", 500).await;

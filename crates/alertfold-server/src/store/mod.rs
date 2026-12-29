@@ -61,6 +61,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// An event and where its incident has to be told.
 pub struct Routed {
     pub event: Event,
+    /// Which of the programs that say the same said it, if there are several.
+    pub copy: Option<String>,
     /// Why it is about each server.
     pub hosts: Hosts,
     pub destinations: Vec<String>,
@@ -181,6 +183,18 @@ pub struct Tally {
     pub count: usize,
 }
 
+/// One of several programs that report the same to a source.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AlertCopy"))]
+pub struct CopyState {
+    pub name: String,
+    /// It has not said that it is over.
+    pub failing: bool,
+    /// When it last reported it, or said that it was over.
+    #[cfg_attr(test, ts(type = "string"))]
+    pub at: Timestamp,
+}
+
 /// How a destination is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
@@ -226,12 +240,21 @@ pub trait Store: Send + Sync {
     /// that two of them are the same server. What is no longer said is not undone.
     async fn rename(&self, known: Known) -> Result<()>;
 
-    /// Records what a source sent: all of it, or nothing.
+    /// Records what a source sent: all of it, or nothing. What some copies reported is over
+    /// once all of them say so, or somebody without a name does.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 
     /// Closes what a source has not repeated since `before`. When it was last
     /// seen stays as it was: that is how to tell it from what really ended.
     async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize>;
+
+    /// Closes what is over for a copy, when the ones that still report it have been silent
+    /// since the time of its source, and it was already over for another then: they may be
+    /// there no more. As with `close_quiet`, when it was last seen stays as it was.
+    async fn close_left(&self, sources: Vec<(String, Timestamp)>, now: Timestamp) -> Result<usize>;
+
+    /// What each copy says of an open incident, if they have names.
+    async fn copies(&self, id: i64) -> Result<Vec<CopyState>>;
 
     /// What somebody does about open incidents, from a destination that has them or
     /// from the page, which has them all. False if there are none.

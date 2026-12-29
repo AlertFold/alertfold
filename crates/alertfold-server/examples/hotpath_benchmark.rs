@@ -213,6 +213,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     Event::Resolved { .. } => Vec::new(),
                 };
                 Routed {
+                    copy: None,
                     event,
                     hosts,
                     destinations,
