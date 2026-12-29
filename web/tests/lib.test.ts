@@ -402,6 +402,7 @@ describe('the websites', () => {
   test('are never rounded up to all the time', () => {
     expect(percent(99_999, 100_000, 'en')).toBe('99.99%')
     expect(percent(60, 60, 'en')).toBe('100%')
+    expect(percent(57, 100, 'en')).toBe('57%')
     expect(percent(0, 0, 'en')).toBeUndefined()
   })
   test('are down if nobody reached them, and in part if somebody did', () => {

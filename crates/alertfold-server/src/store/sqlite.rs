@@ -2807,8 +2807,23 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     }
     let mut gap = 0;
     let mut newest: Vec<(Moment, i64, String)> = Vec::new();
-    for mut line in recent.into_values() {
-        let moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
+    for (copy, mut line) in recent {
+        let mut moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
+        if let [only] = moments[..] {
+            // It may be checked every few hours.
+            let before: Option<i64> = t
+                .prepare_cached(
+                    "SELECT max(at) FROM checks
+                     WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4",
+                )?
+                .query_row(params![site, source, copy, only.at * 1_000], |row| {
+                    row.get(0)
+                })?;
+            if let Some(at) = before {
+                let at = at.div_euclid(1_000);
+                moments.insert(0, Moment { at, ..only });
+            }
+        }
         gap = gap.max(checks::gap(&moments));
         newest.extend(line.pop());
     }

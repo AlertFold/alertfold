@@ -5,7 +5,10 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -30,6 +33,8 @@ use wiremock::{
 struct Gatus {
     checks: Arc<Mutex<Vec<Value>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// It does not give the history of a website.
+    fails: Arc<AtomicBool>,
 }
 
 impl Gatus {
@@ -48,6 +53,7 @@ impl Gatus {
         Self {
             checks: Arc::new(Mutex::new(checks.collect())),
             asked: Arc::default(),
+            fails: Arc::default(),
         }
     }
 }
@@ -72,6 +78,9 @@ impl Respond for Gatus {
                 "gatus_results_certificate_expiration_seconds{key=\"apps_shop\"} 864000\n",
             ),
             "/api/v1/endpoints/statuses" => ResponseTemplate::new(200).set_body_json([shop]),
+            "/api/v1/endpoints/apps_shop/statuses" if self.fails.load(Ordering::Relaxed) => {
+                ResponseTemplate::new(500)
+            }
             "/api/v1/endpoints/apps_shop/statuses" => {
                 ResponseTemplate::new(200).set_body_json(shop)
             }
@@ -259,6 +268,29 @@ async fn a_copy_that_does_not_answer_does_not_stop_the_other() {
     assert_eq!(alert["incident"]["labels"]["group"], "Apps");
     let one = running.get("/api/v1/websites/apps_shop?days=1").await;
     assert_eq!(one["alerts"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_website_is_there_even_if_its_history_cannot_be_read() {
+    let gatus = Gatus::new(30, 5, |_| true);
+    gatus.fails.store(true, Ordering::Relaxed);
+    let server = serve(&gatus).await;
+    let read = || Some(format!("url = \"{}\"", server.uri()));
+    let store = store();
+    let running = start(&store, &[("near", read())], "").await;
+    let page = running.page(1).await;
+    assert_eq!(page["watchers"][0]["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(page["websites"][0]["name"], "Shop");
+    assert_eq!(page["websites"][0]["state"], "unknown");
+    assert_eq!(page["websites"][0]["total"]["checks"], 0);
+
+    // Once it can, none is missing.
+    drop(running);
+    gatus.fails.store(false, Ordering::Relaxed);
+    let running = start(&store, &[("near", read())], "").await;
+    let page = running.page(1).await;
+    assert_eq!(page["websites"][0]["state"], "up");
+    assert_eq!(page["websites"][0]["total"]["checks"], 30);
 }
 
 #[tokio::test]

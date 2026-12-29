@@ -92,6 +92,7 @@ macro_rules! store_suite {
             the_same_check_is_kept_once,
             a_website_is_up_if_some_copy_or_place_reaches_it,
             a_copy_that_stops_leaves_no_gap,
+            a_website_that_is_checked_seldom_is_still_known,
             old_checks_are_only_of_new_websites,
             checks_become_hours_and_hours_end,
             only_what_waits_after_a_failure_uses_the_early_attempt,
@@ -3463,6 +3464,18 @@ pub async fn a_copy_that_stops_leaves_no_gap<S: Store>(new: impl AsyncFn() -> S)
     let last = store.sites().await.unwrap()[0].last.clone().unwrap();
     assert!(last.ok);
     assert_eq!(last.took, Some(159));
+}
+
+pub async fn a_website_that_is_checked_seldom_is_still_known<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let checks = reading((0..4).map(|time| (time * 6 * 60, "a", true)));
+    let now = minute_of(18 * 60 + 1);
+    store.keep_checks("eu", vec![checks], now).await.unwrap();
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    let every = std::time::Duration::from_secs(60);
+    assert_eq!(last.gap, 6 * 3_600_000);
+    assert!(last.is_fresh(minute_of(24 * 60), every));
+    assert!(!last.is_fresh(minute_of(3 * 24 * 60), every));
 }
 
 pub async fn old_checks_are_only_of_new_websites<S: Store>(new: impl AsyncFn() -> S) {

@@ -1,7 +1,7 @@
 //! What a tool that checks websites says of each one, whichever tool it is. The store
 //! keeps each check for some days, and then only what each hour was like.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -81,9 +81,12 @@ pub struct Last {
 }
 
 impl Last {
-    /// Whether it still says how the website is.
-    pub fn is_fresh(&self, now: Timestamp) -> bool {
-        is_true(self.at.as_millisecond(), self.gap, now.as_millisecond())
+    /// Whether it still says how the website is. The next one may be there already, and
+    /// not be read until `every` has passed.
+    pub fn is_fresh(&self, now: Timestamp, every: Duration) -> bool {
+        let every = i64::try_from(every.as_millis()).unwrap_or(i64::MAX);
+        let now = now.as_millisecond().saturating_sub(every);
+        is_true(self.at.as_millisecond(), self.gap, now)
     }
 }
 
@@ -219,6 +222,23 @@ mod tests {
     fn what_was_known_before_the_hour_counts() {
         let slow = line([(-40, true), (-20, true), (0, false), (20, true), (40, true)]);
         assert_eq!(minutes(&[slow], 0, HOUR), Minutes { known: 60, up: 40 });
+    }
+
+    #[test]
+    fn what_is_read_seldom_is_still_fresh() {
+        let at = |minute: i64| Timestamp::from_second(minute * 60).unwrap();
+        let last = Last {
+            at: at(0),
+            ok: true,
+            since: at(0),
+            took: None,
+            why: String::new(),
+            gap: MINUTE,
+        };
+        let every = |minutes: u64| Duration::from_secs(minutes * 60);
+        assert!(last.is_fresh(at(6), every(1)));
+        assert!(!last.is_fresh(at(7), every(1)));
+        assert!(last.is_fresh(at(60), every(60)));
     }
 
     #[test]

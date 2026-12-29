@@ -24,7 +24,7 @@ export function placeNames(watchers: Pick<Watcher, 'source' | 'place'>[]) {
 /** Rounded down, because 100% means that it never failed. */
 export function percent(part: number, all: number, locale: Locale) {
   if (all <= 0) return undefined
-  const share = Math.floor((part / all) * 10_000) / 10_000
+  const share = Math.floor((part * 10_000) / all) / 10_000
   const format = new Intl.NumberFormat(regionalTag(locale), { style: 'percent', maximumFractionDigits: 2 })
   return format.format(share)
 }

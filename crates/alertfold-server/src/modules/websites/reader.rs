@@ -184,17 +184,24 @@ impl Reader {
                     let kept = now.checked_sub(KEPT).ok();
                     kept.filter(|_| is_known)
                 });
-                let more = match copy.before(&endpoint, from).await {
-                    Ok(more) => more,
-                    Err(error) => {
-                        // Not even the last ones, or nobody would know that some are missing.
-                        problems.insert(copy.name.clone(), error);
-                        continue;
-                    }
+                // Once it fails, the others do not wait for it again for each website.
+                let more = if problems.contains_key(&copy.name) {
+                    None
+                } else {
+                    let more = copy.before(&endpoint, from).await;
+                    more.map_err(|error| problems.insert(copy.name.clone(), error))
+                        .ok()
                 };
+                let is_missing = more.is_none();
                 let mut reading = endpoint.read(&copy.name);
+                if is_missing {
+                    // Not even the last ones, or nobody would know that some are missing.
+                    // But it still checks the website.
+                    reading.checks.clear();
+                }
                 let old = more
                     .into_iter()
+                    .flatten()
                     .flat_map(|more| more.read(&copy.name).checks);
                 reading.checks.extend(old);
                 reading.certificate_until = certificate;
@@ -207,19 +214,19 @@ impl Reader {
                     _ => readings.push(reading),
                 }
             }
-            if readings.iter().map(|one| one.checks.len()).sum::<usize>() >= MANY
-                && !self
-                    .keep(&**store, &mut readings, &mut new, memory, now)
-                    .await
-            {
-                return;
+            if readings.iter().map(|one| one.checks.len()).sum::<usize>() >= MANY {
+                let kept = self.keep(&**store, &mut readings, &mut new, memory, now);
+                if let Err(error) = kept.await {
+                    problems.insert(String::new(), error);
+                    self.settle(copies.len(), 0, problems, now);
+                    return;
+                }
             }
         }
-        if !self
-            .keep(&**store, &mut readings, &mut new, memory, now)
-            .await
-        {
-            return;
+        let kept = self.keep(&**store, &mut readings, &mut new, memory, now);
+        if let Err(error) = kept.await {
+            problems.insert(String::new(), error);
+            answered = 0;
         }
         self.settle(copies.len(), answered, problems, now);
     }
@@ -232,18 +239,12 @@ impl Reader {
         new: &mut Known,
         memory: &mut Memory,
         now: Timestamp,
-    ) -> bool {
+    ) -> Result<(), String> {
         let readings = std::mem::take(readings);
-        match store.keep_checks(&self.source, readings, now).await {
-            Ok(()) => {
-                memory.known.extend(new.drain());
-                true
-            }
-            Err(error) => {
-                warn!(source = self.source, %error, "cannot keep the checks");
-                false
-            }
-        }
+        let kept = store.keep_checks(&self.source, readings, now).await;
+        kept.map_err(|error| format!("cannot keep the checks: {error}"))?;
+        memory.known.extend(new.drain());
+        Ok(())
     }
 
     async fn copies(&self, memory: &mut Memory) -> Result<Vec<Copy>, String> {

@@ -3,7 +3,7 @@
 
 pub mod reader;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use alertfold_sdk::Severity;
 use axum::{
@@ -223,7 +223,7 @@ async fn read_all(app: &App, days: u32, now: Timestamp) -> Result<WebsitesPage, 
         .store
         .site_parts(None, span.from, span.hours, span.count);
     let parts = parts.await?;
-    let seen = current(app, app.store.sites().await?);
+    let seen = current(&watchers, app.store.sites().await?);
     let open = app.store.current(names(app), now).await?;
     let sum = Sum {
         app,
@@ -254,7 +254,7 @@ async fn read_one(
     now: Timestamp,
 ) -> Result<Option<WebsitePage>, StoreError> {
     let watchers = watchers(app);
-    let mut all = current(app, app.store.sites().await?);
+    let mut all = current(&watchers, app.store.sites().await?);
     let Some(seen) = all.remove(&site) else {
         return Ok(None);
     };
@@ -365,13 +365,20 @@ fn watchers(app: &App) -> Vec<Watcher> {
 }
 
 /// By website, what each source that is read now says of it, in the order of the
-/// configuration. Without those that a source no longer checks.
-fn current(app: &App, all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> {
+/// configuration. Without those that a source no longer checks. `watchers` are from
+/// before `all`, or what was read in between would seem old.
+fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> {
     let mut found: BTreeMap<String, Vec<Seen>> = BTreeMap::new();
-    for reader in &app.readers {
-        let its = all.iter().filter(|seen| seen.source == reader.source);
-        let last = its.clone().map(|seen| seen.read_at).max();
-        for seen in its.filter(|seen| Some(seen.read_at) == last) {
+    for watcher in watchers {
+        let its = all.iter().filter(|seen| seen.source == watcher.source);
+        // The last time that all of it was read: it is kept some websites at a time, and
+        // the rest are still there. Until there is one, that of before the restart.
+        let last = watcher
+            .read_at
+            .or(its.clone().map(|seen| seen.read_at).max());
+        // The store only keeps milliseconds.
+        let last = last.map(Timestamp::as_millisecond);
+        for seen in its.filter(|seen| Some(seen.read_at.as_millisecond()) >= last) {
             found
                 .entry(seen.site.clone())
                 .or_default()
@@ -480,7 +487,10 @@ impl Sum<'_> {
 
     fn view(&self, seen: &Seen) -> WebsiteView {
         let last = seen.last.as_ref();
-        let fresh = last.filter(|last| last.is_fresh(self.now));
+        let mut readers = self.app.readers.iter();
+        let reader = readers.find(|reader| reader.source == seen.source);
+        let every = reader.map_or(Duration::ZERO, |reader| reader.settings.every.duration());
+        let fresh = last.filter(|last| last.is_fresh(self.now, every));
         WebsiteView {
             source: seen.source.clone(),
             up: fresh.map(|last| last.ok),
