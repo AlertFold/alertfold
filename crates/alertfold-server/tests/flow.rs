@@ -1055,6 +1055,79 @@ async fn after_a_start_what_a_copy_said_goes_where_it_may_now() {
     assert_eq!(told, [before, ("/after".to_owned(), true)]);
 }
 
+/// An alert from before the copies had names goes where it would now, and not where the one
+/// that speaks sends its own.
+#[tokio::test]
+async fn what_had_no_name_goes_where_the_configuration_says_now() {
+    let hook = MockServer::start().await;
+    let answer = Mock::given(path_regex(".*")).respond_with(ResponseTemplate::new(200));
+    answer.mount(&hook).await;
+    let token = TempFile::new("nameless", EVENTS_TOKEN);
+    // It went to "a". Who may hear of it then, and what a copy says.
+    let warning = || {
+        let details = Details::new("db", Nature::Outage, Severity::Warning, "It is slow");
+        Event::Firing(details)
+    };
+    let stories = [
+        // One more may hear of it.
+        ("x", ("a\", \"b", "info"), warning()),
+        // Only of what is critical, and the copy says less.
+        ("y", ("a\", \"b", "critical"), warning()),
+        // The first one is there no more, and the copy says that it is over.
+        ("z", ("b", "info"), Event::resolved("db")),
+    ];
+    for (story, (allowed, least), event) in stories {
+        let store = Arc::new(Sqlite::in_memory().unwrap());
+        let say = async |allowed: &str, least: &str, copy: Option<&str>, event| {
+            let config = Config::parse(&format!(
+                r#"
+                [web]
+                no_password = true
+                [[sources]]
+                name = "script"
+                kind = "events"
+                token = {{ file = '{}' }}
+                allowed_destinations = ["{allowed}"]
+                [[destinations]]
+                name = "a"
+                webhook = {{ url = "{url}/{story}/a" }}
+                [[destinations]]
+                name = "b"
+                webhook = {{ url = "{url}/{story}/b" }}
+                [[routes]]
+                destinations = ["a"]
+                [[routes]]
+                min_severity = "{least}"
+                destinations = ["b"]
+                "#,
+                token.0.display(),
+                url = hook.uri(),
+            ));
+            let config = config.unwrap().read_secrets().unwrap();
+            let (stop, stopped) = watch::channel(false);
+            let started = App::start(config.access, config.settings, store.clone(), &stopped).await;
+            let (app, mut tasks) = started.unwrap();
+            let sent = app.ingest_from(&app.settings.sources[0], copy, vec![event]);
+            sent.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            stop.send(true).unwrap();
+            while tasks.join_next().await.is_some() {}
+        };
+        let details = Details::new("db", Nature::Outage, Severity::Critical, "It fails");
+        say("a", "info", None, Event::Firing(details)).await;
+        say(allowed, least, Some("one"), event).await;
+        let all = hook.received_requests().await.unwrap();
+        let of = format!("/{story}/");
+        let mut who: Vec<_> = all
+            .iter()
+            .filter_map(|request| request.url.path().strip_prefix(&of))
+            .collect();
+        who.sort_unstable();
+        who.dedup();
+        assert_eq!(who, ["a", "b"], "{story}");
+    }
+}
+
 #[tokio::test]
 async fn secrets_that_are_easy_to_guess_do_not_start() {
     let start = async |password: usize, token: usize, secret: usize| {

@@ -44,7 +44,7 @@ use crate::{
     routing,
     settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
-    store::{Routed, Sqlite, Store, StoreError},
+    store::{Report, Routed, Sqlite, Store, StoreError},
     subjects::Known,
     worker::Worker,
 };
@@ -301,7 +301,15 @@ impl App {
 
     /// The configuration may not be the one that there was when the copies said it.
     async fn route_again(&self) -> Result<(), StoreError> {
-        let all = self.store.reports().await?.into_iter().map(|report| {
+        let all = self.store.reports().await?;
+        self.send_again(all).await
+    }
+
+    async fn send_again(&self, all: Vec<Report>) -> Result<(), StoreError> {
+        if all.is_empty() {
+            return Ok(());
+        }
+        let all = all.into_iter().map(|report| {
             let mut sources = self.settings.sources.iter();
             let source = sources.find(|source| source.name == report.source);
             let to = source.map(|source| self.route(source, &report.details));
@@ -319,6 +327,15 @@ impl App {
     ) -> Result<(), StoreError> {
         // As with an empty `?copy=`.
         let copy = copy.filter(|copy| !copy.is_empty());
+        if copy.is_some() {
+            let keys = events.iter().filter_map(|event| match event {
+                Event::Firing(details) => Some(details.key.clone()),
+                Event::Resolved { key } => Some(key.clone()),
+                Event::Notice(_) => None,
+            });
+            let apart = self.store.set_apart(&source.name, keys.collect(), now);
+            self.send_again(apart.await?).await?;
+        }
         let events = events
             .into_iter()
             .map(|event| {

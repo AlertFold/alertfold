@@ -396,6 +396,27 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn set_apart(
+        &self,
+        source: &str,
+        keys: Vec<String>,
+        now: Timestamp,
+    ) -> Result<Vec<Report>> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let at = Place {
+                source: &source,
+                now: now.as_millisecond(),
+            };
+            let mut found = Vec::new();
+            for key in &keys {
+                found.extend(at.had_no_name(t, key)?);
+            }
+            Ok(found)
+        })
+        .await
+    }
+
     async fn reports(&self) -> Result<Vec<Report>> {
         self.run(|t| {
             let mut statement = t.prepare(
@@ -1447,7 +1468,7 @@ impl Place<'_> {
 
     /// What was reported without a name, before anybody with one said something, is of one
     /// more copy. Before what is said now is written, or it would seem to be from now.
-    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<Option<Report>> {
         let known = t
             .prepare_cached(
                 "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
@@ -1473,7 +1494,7 @@ impl Place<'_> {
             })
             .optional()?;
         let Some((id, last_seen, mut details)) = known else {
-            return Ok(());
+            return Ok(None);
         };
         let mut all = Hosts::new();
         let mut subjects = t.prepare_cached("SELECT * FROM subjects WHERE incident_id = ?1")?;
@@ -1501,33 +1522,12 @@ impl Place<'_> {
             "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
         )?
         .execute(params![id, last_seen, to_json(&said)?])?;
-        Ok(())
-    }
-
-    /// If nobody hears of what was reported without a name, because that was forbidden, it goes
-    /// where this one does: only if any route of this one is also of that.
-    fn goes_too(&self, t: &Transaction<'_>, now: &Said) -> Result<()> {
-        let nameless = t
-            .prepare_cached(
-                "SELECT c.incident_id, c.said FROM copies c JOIN incidents i ON i.id = c.incident_id
-                 WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
-                   AND c.copy = '' AND c.failing AND c.said IS NOT NULL",
-            )?
-            .query_row(params![self.source, now.details.key], |row| {
-                Ok((row.get::<_, i64>(0)?, json::<Said>(row, "said")?))
-            })
-            .optional()?;
-        let Some((id, mut said)) = nameless else {
-            return Ok(());
-        };
-        let is_as_bad = now.details.nature == said.details.nature
-            && now.details.severity <= said.details.severity;
-        if is_as_bad && said.destinations.is_empty() && !now.destinations.is_empty() {
-            said.destinations.clone_from(&now.destinations);
-            t.prepare_cached("UPDATE copies SET said = ?2 WHERE incident_id = ?1 AND copy = ''")?
-                .execute(params![id, to_json(&said)?])?;
-        }
-        Ok(())
+        Ok(Some(Report {
+            incident: id,
+            source: self.source.to_owned(),
+            copy: String::new(),
+            details: said.details,
+        }))
     }
 
     fn has_copies(&self, t: &Transaction<'_>, key: &str) -> Result<bool> {
@@ -1577,7 +1577,6 @@ impl Place<'_> {
         let key = &said.details.key;
         if copy.is_some() {
             self.had_no_name(t, key)?;
-            self.goes_too(t, said)?;
         } else if !self.has_copies(t, key)? {
             // Without names there is nothing to keep apart.
             return self.report(t, Status::Open, said, true);

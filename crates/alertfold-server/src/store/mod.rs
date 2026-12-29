@@ -267,6 +267,16 @@ pub trait Store: Send + Sync {
     /// `close_quiet`, when it was last seen stays as it was.
     async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize>;
 
+    /// Before one with a name says something of these: what was reported of them without a name
+    /// is of one more copy from now on. Returns it, to say again where it goes, as that may not
+    /// be where it went.
+    async fn set_apart(
+        &self,
+        source: &str,
+        keys: Vec<String>,
+        now: Timestamp,
+    ) -> Result<Vec<Report>>;
+
     /// What each copy still reports, to say again where it goes.
     async fn reports(&self) -> Result<Vec<Report>>;
 

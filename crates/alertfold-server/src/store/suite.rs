@@ -40,9 +40,7 @@ macro_rules! store_suite {
             an_alert_goes_where_the_copy_that_it_is_about_sends_it,
             the_end_of_another_time_is_not_of_this_one,
             who_has_an_alert_hears_of_it_until_it_ends,
-            what_had_no_name_goes_where_the_next_one_does,
             what_the_copies_said_gets_the_new_names_too,
-            what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
             what_is_over_for_nobody_does_not_wait_for_silent_copies,
@@ -421,6 +419,9 @@ pub async fn what_a_copy_said_before_does_not_go_where_it_no_longer_may<S: Store
         // The configuration changes, and it starts again.
         let allowed = vec![("test".to_owned(), vec!["keep".to_owned()])];
         assert_eq!(store.retain_allowed(allowed).await.unwrap(), 1);
+        // As the app does before one with a name speaks.
+        let apart = store.set_apart("test", vec!["db-1".to_owned()], at(1));
+        assert_eq!(apart.await.unwrap().len(), usize::from(first.is_none()));
         route_again(&store, "keep").await;
         say(Some("b"), of(Severity::Warning), "keep", 1).await;
         assert_eq!(all(&store).await[0].severity, Severity::Critical);
@@ -464,61 +465,6 @@ pub async fn an_alert_goes_where_the_copy_that_it_is_about_sends_it<S: Store>(
     say("a", Event::resolved("db-1"), &[], 2).await;
     assert_eq!(all(&store).await[0].severity, Severity::Warning);
     assert!(next("outages", 2).await && !next("gone", 2).await);
-}
-
-pub async fn what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own<S: Store>(
-    new: impl AsyncFn() -> S,
-) {
-    let hears = async |nature, severity| {
-        let store = new().await;
-        let say = async |copy: Option<&str>, details, to: &[&str], second| {
-            let one = Routed {
-                copy: copy.map(str::to_owned),
-                event: Event::Firing(details),
-                hosts: Default::default(),
-                destinations: to.iter().map(|to| (*to).to_owned()).collect(),
-            };
-            store.ingest("test", vec![one], at(second)).await.unwrap();
-        };
-        let mut first = details("db-1", severity);
-        first.nature = nature;
-        say(None, first, &[], 0).await;
-        let mut other = details("db-1", Severity::Warning);
-        other.nature = Nature::Outage;
-        say(Some("b"), other, &["ops"], 1).await;
-        pending(&store, 1).await.map(|one| one.incident.severity)
-    };
-    // It has the same routes, and maybe more.
-    let critical = Severity::Critical;
-    assert_eq!(hears(Nature::Outage, critical).await, Some(critical));
-    // It is for others.
-    assert_eq!(hears(Nature::Security, critical).await, None);
-    // What is told is what the copy says.
-    let warning = Some(Severity::Warning);
-    assert_eq!(hears(Nature::Outage, Severity::Info).await, warning);
-}
-
-pub async fn what_had_no_name_goes_where_the_next_one_does<S: Store>(new: impl AsyncFn() -> S) {
-    let store = new().await;
-    let say = async |copy: Option<&str>, event, to: &[&str], second| {
-        let one = Routed {
-            copy: copy.map(str::to_owned),
-            event,
-            hosts: Default::default(),
-            destinations: to.iter().map(|to| (*to).to_owned()).collect(),
-        };
-        store.ingest("test", vec![one], at(second)).await.unwrap();
-    };
-    let of = |severity| Event::Firing(details("db-1", severity));
-    say(None, of(Severity::Critical), &["old"], 0).await;
-    // It starts again with another destination, and the first one to speak says that it is over.
-    let names = vec!["ops".to_owned()];
-    store.retain_destinations(names).await.unwrap();
-    say(Some("a"), Event::resolved("db-1"), &[], 1).await;
-    assert!(pending(&store, 1).await.is_none());
-    say(Some("b"), of(Severity::Warning), &["ops"], 2).await;
-    let told = pending(&store, 2).await.unwrap();
-    assert_eq!(told.incident.severity, Severity::Critical);
 }
 
 pub async fn what_the_copies_said_gets_the_new_names_too<S: Store>(new: impl AsyncFn() -> S) {
