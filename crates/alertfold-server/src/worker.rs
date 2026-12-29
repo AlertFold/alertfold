@@ -3277,6 +3277,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nothing_waits_for_a_server_that_joins_a_message_that_failed() {
+        for ends in [true, false] {
+            let story = Story::new(true, "wait_for_server = true\nby = [\"source\"]");
+            for (second, server) in [(0, "db-1"), (1, "db-2")] {
+                // It is not tried again for an hour.
+                let broken = ChannelError::Wait(Duration::from_secs(3_600));
+                story.fake.errors.lock().unwrap().push(broken);
+                assert_eq!(soon(&story, second, server_down(server)).await, [""; 0]);
+            }
+            // The worker sees all of this at once.
+            story.wait_until(2);
+            let slow = on(&["edge-1"], "slow", Nature::Degradation);
+            story.report(slow).await;
+            story.wait_until(50);
+            story.report(server_down("edge-1")).await;
+            if ends {
+                story.wait_until(55);
+                story.report(Event::resolved("slow")).await;
+            }
+            story.wait_until(62);
+            let status = if ends { "resolved" } else { "open" };
+            let told = story.work().await;
+            assert_eq!(told, [format!("send {status} critical")]);
+            assert!(story.fake.titles.lock().unwrap().contains("slow"));
+        }
+    }
+
+    #[tokio::test]
     async fn what_ended_waits_until_they_know_of_all_that_explains_it() {
         use crate::store::Action;
         for fails in [false, true] {

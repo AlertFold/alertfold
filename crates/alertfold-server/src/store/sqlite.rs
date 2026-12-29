@@ -460,9 +460,14 @@ impl Store for Sqlite {
     ) -> Result<Option<Next>> {
         let destination = destination.to_owned();
         self.run(move |t| {
-            hold(t, &destination, &grouping, now.as_millisecond())?;
+            let expects = hold(t, &destination, &grouping, now.as_millisecond())?;
             // At once, or what comes in between would not share.
             share(t, &destination, &grouping, now)?;
+            if expects {
+                // The server may be now in a message that failed, and nothing waits for it.
+                hold(t, &destination, &grouping, now.as_millisecond())?;
+                share(t, &destination, &grouping, now)?;
+            }
             let next = t
                 .query_row(
                     "SELECT i.*, d.attempts, d.revision AS told_revision, d.status AS told_status, d.severity AS told_severity, d.again AS told_again,
@@ -1615,8 +1620,9 @@ fn record(
 /// What fails in a server that a destination knows is down waits until the server is back.
 /// If it ended by then, there is nothing to tell. It is only for what was not told yet.
 /// What fails in any other server waits a moment, in case it is the server. That a server
-/// is down is told before what fails in it, however late it is.
-fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
+/// is down is told before what fails in it, however late it is. Says whether something
+/// waits for a server that is about to be told.
+fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<bool> {
     let natures = grouping.iter().filter(|(nature, rules)| {
         rules.wait_for_server && matches!(nature, Nature::Outage | Nature::Degradation)
     });
@@ -1624,7 +1630,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
     let holds = "SELECT EXISTS (SELECT 1 FROM deliveries
                                 WHERE destination = ?1 AND held_until IS NOT NULL)";
     if natures.is_empty() && !t.query_row(holds, params![destination], |row| row.get(0))? {
-        return Ok(());
+        return Ok(false);
     }
     let waiting = t
         .prepare(
@@ -1742,6 +1748,8 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
             },
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let expects = |one: &Waiting| one.until.is_some() && !one.known;
+    let expects = waiting.iter().any(expects);
     for one in waiting {
         let id = params![one.incident, destination];
         let unsure = one.may_be_server && one.is_open && one.sure_at > now;
@@ -1788,7 +1796,7 @@ fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -
             _ => {}
         }
     }
-    Ok(())
+    Ok(expects)
 }
 
 /// What a destination was not told of yet, and until when it has to wait now.
@@ -2356,7 +2364,7 @@ impl Previous {
                        SELECT value ->> 0, value ->> 1
                        FROM json_each(coalesce(d.earlier, p.earlier))) e
                      JOIN incidents i ON i.id = e.incident
-                 WHERE i.resolved_at > n.first_seen - ?4)
+                 WHERE i.resolved_at > n.first_seen - ?4 AND i.labels ->> 'down' = 'server')
              FROM deliveries p, incidents n
              WHERE d.incident_id = ?3 AND d.destination = ?2 AND n.id = d.incident_id
                AND p.incident_id = ?1 AND p.destination = ?2
