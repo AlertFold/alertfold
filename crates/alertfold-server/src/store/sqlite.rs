@@ -14,8 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::de::DeserializeOwned;
 
 use super::{
-    Action, CALM, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, REPEATS, RESET_AFTER,
-    Result, Routed, Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
+    Action, CALM, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending, PendingGroup,
+    REPEATS, RESET_AFTER, Result, Routed, STARTS_AGAIN, Store, StoreError, Tally, Target, Tells,
+    ToldMany, migrations::migrate,
 };
 use crate::{
     grouping::{self, By, Grouping, Key, Rules},
@@ -414,6 +415,7 @@ impl Store for Sqlite {
     ) -> Result<Option<Next>> {
         let destination = destination.to_owned();
         self.run(move |t| {
+            hold(t, &destination, &grouping, now.as_millisecond())?;
             // At once, or what comes in between would not share.
             share(t, &destination, &grouping, now)?;
             let next = t
@@ -914,6 +916,8 @@ impl Store for Sqlite {
                 "SELECT count(*), max(d.last_error)
                  FROM known_deliveries d JOIN known_incidents i ON i.id = d.incident_id
                  WHERE d.destination = ?1
+                   -- That is on purpose.
+                   AND d.held_until IS NULL
                    -- Or what was left for later, and failed when it was time.
                    AND (d.revision < i.revision
                        OR d.attempts > 0 AND d.late_at IS NOT NULL AND i.silenced_by IS NULL)
@@ -1563,6 +1567,113 @@ fn record(
     Ok(())
 }
 
+/// What fails in a server that a destination knows is down waits until the server is back.
+/// If it ended by then, there is nothing to tell. It is only for what was not told yet.
+fn hold(t: &Transaction<'_>, destination: &str, grouping: &Grouping, now: i64) -> Result<()> {
+    let natures = grouping.iter().filter(|(nature, rules)| {
+        rules.wait_for_server && matches!(nature, Nature::Outage | Nature::Degradation)
+    });
+    let natures: Vec<_> = natures.map(|(nature, _)| nature.as_str()).collect();
+    let holds = "SELECT EXISTS (SELECT 1 FROM deliveries
+                                WHERE destination = ?1 AND held_until IS NOT NULL)";
+    if natures.is_empty() && !t.query_row(holds, params![destination], |row| row.get(0))? {
+        return Ok(());
+    }
+    let waiting = t
+        .prepare(
+            "WITH down AS (
+                 -- Each server that is down, or was until a moment ago.
+                 SELECT o.value AS server,
+                        max(iif(r.status = 'open', ?3 + ?5, r.resolved_at + ?4)) AS until
+                 FROM incidents r JOIN deliveries told ON told.incident_id = r.id
+                     JOIN subjects o ON o.incident_id = r.id AND o.kind = 'server'
+                 WHERE told.destination = ?1 AND told.status IS NOT NULL
+                   AND r.nature = 'outage' AND r.severity = 'critical'
+                   AND r.labels ->> 'down' = 'server'
+                   AND (r.status = 'open' OR r.status = 'resolved' AND r.resolved_at > ?3 - ?4)
+                 GROUP BY o.value)
+             SELECT d.incident_id, d.held_until, d.next_attempt_at, i.status, d.shared_id,
+                    CASE WHEN i.nature IN (SELECT value FROM json_each(?2))
+                              AND ifnull(i.labels ->> 'down', '') <> 'server'
+                              AND i.first_seen > ?3 - ?5 THEN (
+                        -- If it is about several, all of them.
+                        SELECT iif(count(*) = count(down.until),
+                                   min(min(down.until), i.first_seen + ?5), NULL)
+                        FROM subjects m LEFT JOIN down ON down.server = m.value
+                        WHERE m.incident_id = i.id AND m.kind = 'server') END AS until
+             FROM deliveries d JOIN incidents i ON i.id = d.incident_id
+                 LEFT JOIN shared_messages s ON s.id = d.shared_id
+             WHERE d.destination = ?1 AND d.status IS NULL AND d.refs = '[]'
+               AND i.status <> 'notice' AND NOT ifnull(s.sent, 0)",
+        )?
+        .query_map(
+            params![
+                destination,
+                to_json(&natures)?,
+                now,
+                STARTS_AGAIN.as_millis() as i64,
+                LONGEST_HOLD.as_millis() as i64,
+            ],
+            |row| {
+                Ok(Waiting {
+                    incident: row.get("incident_id")?,
+                    held: row.get("held_until")?,
+                    next: row.get("next_attempt_at")?,
+                    is_open: row.get::<_, String>("status")? == "open",
+                    shared: row.get("shared_id")?,
+                    until: row.get("until")?,
+                })
+            },
+        )?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for one in waiting {
+        let id = params![one.incident, destination];
+        match (one.held, one.until) {
+            (Some(_), _) if !one.is_open => {
+                t.execute(
+                    "DELETE FROM deliveries WHERE incident_id = ?1 AND destination = ?2",
+                    id,
+                )?;
+            }
+            (Some(held), Some(until)) if held == until && one.next == until => {}
+            (_, Some(until)) if one.is_open => {
+                if let Some(message) = one.shared {
+                    leave(t, destination, one.incident)?;
+                    t.execute(
+                        "DELETE FROM shared_messages WHERE id = ?1 AND NOT EXISTS (
+                             SELECT 1 FROM deliveries WHERE shared_id = ?1)",
+                        params![message],
+                    )?;
+                }
+                t.execute(
+                    "UPDATE deliveries SET held_until = ?3, next_attempt_at = ?3
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    params![one.incident, destination, until],
+                )?;
+            }
+            (Some(_), None) => {
+                t.execute(
+                    "UPDATE deliveries SET held_until = NULL, next_attempt_at = 0
+                     WHERE incident_id = ?1 AND destination = ?2",
+                    id,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// What a destination was not told of yet, and until when it has to wait now.
+struct Waiting {
+    incident: i64,
+    held: Option<i64>,
+    next: i64,
+    is_open: bool,
+    shared: Option<i64>,
+    until: Option<i64>,
+}
+
 /// Finds a message to share for what a destination has not been told about. The
 /// rest is left alone.
 #[hotpath::measure]
@@ -1580,7 +1691,7 @@ fn share(
         .prepare(
             "SELECT i.* FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
              WHERE d.destination = ?1 AND d.shared_id IS NULL AND d.status IS NULL
-               AND d.refs = '[]' AND i.silenced_by IS NULL
+               AND d.refs = '[]' AND i.silenced_by IS NULL AND d.held_until IS NULL
              ORDER BY i.id",
         )?
         .query_map(params![destination], incident)?

@@ -54,7 +54,8 @@ And how many times you are notified in other cases, where messages can be edited
 
 With all of them, you are notified when an alert gets worse, keeps coming back or spreads, and
 a critical alert that is still open doesn't wait for `wait_seconds`. A critical alert that ended
-before it could be sent waits like the others, but you are always told about it.
+before it could be sent waits like the others, but you are always told about it. The only
+exception is [`wait_for_server`](#when-a-server-is-down), if you turn it on.
 
 A critical alert doesn't wait for `update_seconds` either. If the group already told you about
 another critical alert, it waits until a minute after the last notification, so that many of them
@@ -275,6 +276,41 @@ Use `remind_after` to change when they are sent, and `remind_from` to change for
 alerts. Alerts that `alone_from` sends in a message of their own have reminders too.
 Destinations without grouping have none.
 
+## When a server is down
+
+If a server goes down, so does all that runs on it, and each tool that checks something there
+says so. With `wait_for_server`, you hear that the server is down, and the rest waits:
+
+```toml
+[destinations.grouping]
+wait_for_server = true
+```
+
+- Outages and degradation on that server aren't sent while it is down, **even if they are
+  critical**. The other natures are sent as always, and so are the alerts about other servers.
+- When the server is back, what runs on it has 5 minutes to start. What is still failing by
+  then is sent, and what was resolved never is.
+- Nothing waits for more than 24 hours.
+- An alert only waits if this destination was told that the server is down. What you had already
+  received goes on as before.
+- If an alert is about several servers, it only waits if all of them are down.
+
+The web interface lists the alerts that are waiting like any other, also in the
+[related ones](sources.md#related-alerts) of the server. The message about the server doesn't say
+how many there are.
+
+It is off by default, with every preset. Alertfold has to know two things:
+
+- **That the server is down, and not something on it.** It does with Beszel, with a ping monitor
+  of Uptime Kuma, and with a Gatus endpoint that starts with `icmp://`. For Alertmanager, add the
+  label `down: server` to the rule that says it, and for custom events the same label. It has to be
+  a critical outage. A port that is closed or a website that fails isn't enough.
+- **What is on that server.** Alerts that name the server are, whichever
+  [name](sources.md#names-of-servers) they use. For websites, list them in the `sites` of the
+  server.
+
+A server that runs on another one, such as a virtual machine, is sent when it goes down too.
+
 ## Attacks
 
 A server exposed to the internet is attacked all day, and CrowdSec and fail2ban block most of it.
@@ -447,6 +483,7 @@ First look in the web interface to see if Alertfold received it. If it did:
   notified when warnings join.
 - It was over before `wait_seconds`, and `skip_brief` is on, as in `"quiet"`.
 - It keeps coming back, and you were already notified. See `quiet_after`.
+- It is on a server that is down, and [`wait_for_server`](#when-a-server-is-down) is on.
 - It is silenced, or no route sends it to that destination.
 - The message was sent without a sound. In Telegram and Discord, set `sound_from = "warning"`
   to hear warnings too.
@@ -499,6 +536,7 @@ First look in the web interface to see if Alertfold received it. If it did:
 | `quiet_after` | `3` | `0`, or `2` to `1000` | Number of times in a row that an alert can come back before it stops making a sound. `0` to always notify. See [Alerts that keep coming back](#alerts-that-keep-coming-back) |
 | `remind_after` | `[60, 240, 1440]` | Each from `30` to `43200` | Minutes after which an alert that is still open, and that nobody has acknowledged, notifies you again. The highest one repeats. `[]` to never do it. See [Reminders](#reminders) |
 | `remind_from` | `"critical"` | A severity or `"never"` | Send reminders of alerts of this severity or higher |
+| `wait_for_server` | `false` | | Don't send what fails on a server that is down until it is back, even if it is critical. See [When a server is down](#when-a-server-is-down) |
 | `attacks` | `"daily"` | `"each"`, `"daily"`, `"surges"` | How to hear of what CrowdSec and fail2ban block. See [Attacks](#attacks) |
 
 The severities are `"critical"`, `"warning"` and `"info"`.
