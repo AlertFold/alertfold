@@ -1,6 +1,7 @@
 import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { drawn } from '../scripts/map'
 import { countryName, readAttackFilter } from '../src/lib/attacks'
 import { glows, newest, pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
@@ -355,6 +356,16 @@ test('says what is wrong with CrowdSec and what is only good to know', () => {
   expect(found[1].what).toContain('ssh-time-based-bf, ssh-slow-bf')
   expect(originName('lists:example', en)).toBe('Other blocklists')
   expect(originName('something', en)).toBe('something')
+})
+
+test('the map is the one that its script draws', () => {
+  const { projection, ...rest } = drawn
+  const { projection: kept, ...others } = world
+  // One by one, or a failure would print the whole map.
+  for (const key of ['width', 'height', 'shapes', 'middles', 'dots', 'rest'] as const)
+    expect([key, Bun.deepEquals(rest[key], others[key])]).toEqual([key, true])
+  // Its last decimals can be others on another machine.
+  for (const key of ['scale', 'x', 'y'] as const) expect(projection[key]).toBeCloseTo(kept[key], 6)
 })
 
 test('the map has every country once, and the small ones as points', () => {

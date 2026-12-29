@@ -117,12 +117,13 @@ for (const country of found) {
 }
 // Some islands have the code of a country that is somewhere else.
 for (const code of Object.keys(shapes)) delete dots[code]
-const file = new URL('../src/lib/world.json', import.meta.url)
 // For the pages to put something else on it.
 const [x, y] = projection.translate()
 const placed = { scale: projection.scale(), x, y }
-await Bun.write(
-  file,
-  `${JSON.stringify({ width: WIDTH, height: HEIGHT, projection: placed, shapes, middles, dots, rest })}\n`,
-)
-console.log(Object.keys(shapes).length, 'shapes,', Object.keys(dots).length, 'dots,', Bun.file(file).size, 'bytes')
+export const drawn = { width: WIDTH, height: HEIGHT, projection: placed, shapes, middles, dots, rest }
+
+if (import.meta.main) {
+  const file = new URL('../src/lib/world.json', import.meta.url)
+  await Bun.write(file, `${JSON.stringify(drawn)}\n`)
+  console.log(Object.keys(shapes).length, 'shapes,', Object.keys(dots).length, 'dots,', Bun.file(file).size, 'bytes')
+}
