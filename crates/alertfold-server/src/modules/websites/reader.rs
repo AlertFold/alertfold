@@ -272,8 +272,6 @@ impl Reader {
                         // Also if it starts again before it can.
                         reading.missing.push((copy.name.clone(), from));
                     }
-                } else {
-                    reading.missing.push((copy.name.clone(), None));
                 }
                 let old = more
                     .into_iter()
@@ -292,6 +290,8 @@ impl Reader {
                     problems
                         .entry(copy.name.clone())
                         .or_insert_with(|| error.to_owned());
+                } else if !is_missing {
+                    reading.missing.push((copy.name.clone(), None));
                 }
                 // What is missing is asked for again, also when it no longer waits.
                 let last = reading.checks.iter().map(|check| check.at).max();
@@ -679,6 +679,25 @@ mod tests {
         reader.read(&store, &mut memory).await;
         assert!(reader.state().problems.is_empty());
         assert!(store.sites().await.unwrap()[0].last.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_is_ahead_does_not_say_that_nothing_is_missing() {
+        let bad = gatus(FEW as i64, true).await;
+        let (reader, store) = (reader(vec![bad.uri()]), store());
+        let mut memory = None;
+        for _ in 0..=MAX_WAITS {
+            reader.read(&store, &mut memory).await;
+        }
+        let since = store.last_checks("near").await.unwrap();
+        assert!(since[0].2 < Timestamp::now() - jiff::SignedDuration::from_hours(47));
+        // All that it says is there, but its clock is wrong.
+        bad.reset().await;
+        let wrong = Mock::given(any()).respond_with(say(&[("_shop", -15..3)]));
+        wrong.mount(&bad).await;
+        reader.read(&store, &mut memory).await;
+        assert!(reader.state().problems[0].error.contains("clock"));
+        assert_eq!(store.last_checks("near").await.unwrap(), since);
     }
 
     #[tokio::test]
