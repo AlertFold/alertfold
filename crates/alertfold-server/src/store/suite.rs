@@ -39,6 +39,7 @@ macro_rules! store_suite {
             what_a_copy_said_before_does_not_go_where_it_no_longer_may,
             an_alert_goes_where_the_copy_that_it_is_about_sends_it,
             the_end_of_another_time_is_not_of_this_one,
+            who_has_an_alert_hears_of_it_until_it_ends,
             what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
@@ -493,6 +494,57 @@ pub async fn what_nobody_was_to_hear_of_does_not_go_where_a_copy_sends_its_own<S
     // What is told is what the copy says.
     let warning = Some(Severity::Warning);
     assert_eq!(hears(Nature::Outage, Severity::Info).await, warning);
+}
+
+/// Routes say who receives it, and not who hears of what changes.
+pub async fn who_has_an_alert_hears_of_it_until_it_ends<S: Store>(new: impl AsyncFn() -> S) {
+    for (first, second) in [(None, None), (Some("a"), Some("b"))] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, to: &[&str], second| {
+            let one = Routed {
+                copy: copy.map(str::to_owned),
+                event,
+                hosts: Default::default(),
+                destinations: to.iter().map(|to| (*to).to_owned()).collect(),
+            };
+            store.ingest("test", vec![one], at(second)).await.unwrap();
+        };
+        let hears = async |destination: &str, second| {
+            let next = store.next_pending(destination, Arc::default(), at(second));
+            let Some(Next::One(one)) = next.await.unwrap() else {
+                return None;
+            };
+            let refs = vec![destination.to_owned()];
+            let told = store.delivered(destination, &one, refs);
+            told.await.unwrap();
+            Some((one.incident.status, one.incident.nature))
+        };
+        let of = |nature, severity| {
+            let mut details = details("db-1", severity);
+            details.nature = nature;
+            Event::Firing(details)
+        };
+        let outage = of(Nature::Outage, Severity::Warning);
+        say(first, outage, &["hook"], 0).await;
+        assert_eq!(hears("hook", 0).await, Some((Status::Open, Nature::Outage)));
+        let task = of(Nature::Task, Severity::Critical);
+        say(second, task, &["ops"], 1).await;
+        for destination in ["hook", "ops"] {
+            let heard = hears(destination, 1).await;
+            assert_eq!(heard, Some((Status::Open, Nature::Task)), "{destination}");
+        }
+        for (copy, second) in [(first, 2), (second, 3)] {
+            say(copy, Event::resolved("db-1"), &[], second).await;
+        }
+        for destination in ["hook", "ops"] {
+            let heard = hears(destination, 3).await;
+            assert_eq!(
+                heard,
+                Some((Status::Resolved, Nature::Task)),
+                "{destination}"
+            );
+        }
+    }
 }
 
 pub async fn the_end_of_another_time_is_not_of_this_one<S: Store>(new: impl AsyncFn() -> S) {
