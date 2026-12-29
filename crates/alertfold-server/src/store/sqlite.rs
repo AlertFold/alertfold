@@ -2878,13 +2878,20 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     let oldest = oldest.as_millisecond();
     let to = now.as_millisecond() + AHEAD.as_millis() as i64;
     let mut hours = BTreeSet::new();
+    let mut new = BTreeSet::new();
+    let said = reading.checks.iter().map(|check| &check.copy);
+    let answer = reading.missing.iter().map(|(copy, _)| copy);
+    let answer: BTreeSet<_> = answer.chain(said).collect();
+    let answer = to_json(&answer)?;
     let mut insert = t.prepare_cached(
-        // A copy that comes back with another address says again all that it said.
+        // A copy that comes back with another address says again all that it said. One that
+        // answers now is another one, also if it says the same.
         "INSERT INTO checks (site, at, source, copy, ok, took, why)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
          WHERE NOT EXISTS (SELECT 1 FROM checks
                            WHERE site = ?1 AND at = ?2 AND source = ?3
-                             AND ok = ?5 AND took = ?6 AND why = ?7)
+                             AND ok = ?5 AND took = ?6 AND why = ?7
+                             AND copy NOT IN (SELECT value FROM json_each(?8)))
          ON CONFLICT DO NOTHING",
     )?;
     for check in &reading.checks {
@@ -2907,10 +2914,22 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
             copy,
             ok,
             took.max(&0),
-            why
+            why,
+            answer
         ])? > 0
         {
             hours.insert(checks::hour(at));
+            new.insert(copy);
+        }
+    }
+    let copies = copies_of(t, site)?;
+    for copy in copies.iter().filter(|copy| copy.source == source) {
+        // With one more it may be known how often it checks, and so for how long the first
+        // ones were true.
+        if new.contains(&copy.name)
+            && last_moments(t, source, site, &copy.name, copy.last + 1)?.len() < ENOUGH
+        {
+            hours.insert(checks::hour(copy.first));
         }
     }
     for (copy, since) in &reading.missing {
@@ -2940,7 +2959,6 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         let last = hours.last().map_or(this, |last| this.max(*last));
         hours.extend((first..=last).step_by(HOUR as usize));
     }
-    let copies = copies_of(t, site)?;
     for hour in &hours {
         let mut hour = *hour;
         let mut is_known = count_hour(t, source, site, &copies, hour, hour >= from, now)?;
@@ -3077,13 +3095,42 @@ fn moments(
         let is_enough = lines.get(&which).is_some_and(|line| line.len() > 1);
         if !is_enough && copy.first < end && copy.last >= kept {
             // All of them, or there may be too few to know how often it checks.
-            let line = last_moments(t, &copy.source, site, &copy.name, end)?;
+            let mut line = last_moments(t, &copy.source, site, &copy.name, end)?;
+            if line.len() < ENOUGH {
+                line.extend(next_moments(t, copy, site, end, ENOUGH - line.len())?);
+            }
             if !line.is_empty() {
                 lines.insert(which, line);
             }
         }
     }
     Ok(lines.into_values().collect())
+}
+
+/// How many checks tell how often a copy does them.
+const ENOUGH: usize = 5;
+
+/// The first checks of a copy from `start` on.
+fn next_moments(
+    t: &Transaction<'_>,
+    copy: &CopyOf,
+    site: &str,
+    start: i64,
+    count: usize,
+) -> Result<Vec<Moment>> {
+    let mut statement = t.prepare_cached(
+        "SELECT at / 1000, ok FROM checks
+         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at >= ?4
+         ORDER BY at LIMIT ?5",
+    )?;
+    let which = params![site, copy.source, copy.name, start * 1_000, count as i64];
+    let moments = statement.query_map(which, |row| {
+        Ok(Moment {
+            at: row.get(0)?,
+            ok: row.get(1)?,
+        })
+    })?;
+    Ok(moments.collect::<std::result::Result<_, _>>()?)
 }
 
 /// The last checks of a copy before `end`. Some of them, to know how often it checks also
@@ -3098,9 +3145,10 @@ fn last_moments(
     let mut statement = t.prepare_cached(
         "SELECT at / 1000, ok FROM checks
          WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4
-         ORDER BY at DESC LIMIT 5",
+         ORDER BY at DESC LIMIT ?5",
     )?;
-    let moments = statement.query_map(params![site, source, copy, end * 1_000], |row| {
+    let which = params![site, source, copy, end * 1_000, ENOUGH as i64];
+    let moments = statement.query_map(which, |row| {
         Ok(Moment {
             at: row.get(0)?,
             ok: row.get(1)?,

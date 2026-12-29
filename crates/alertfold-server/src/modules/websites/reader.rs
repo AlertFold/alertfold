@@ -585,8 +585,9 @@ mod tests {
     /// It says these checks of a website, but not its history if it `fails`.
     async fn gatus(checks: i64, fails: bool) -> MockServer {
         let server = MockServer::start().await;
+        // The same ones each time that it is asked, however long the test takes.
+        let now = Timestamp::now().as_second();
         let answer = move |request: &Request| {
-            let now = Timestamp::now().as_second();
             let results = (0..checks).map(|ago| {
                 let at = Timestamp::from_second(now - ago * 60).unwrap();
                 json!({"timestamp": at, "duration": 1_000_000, "success": true})
@@ -763,7 +764,7 @@ mod tests {
             reader.read(&store, &mut memory).await;
         }
         // It no longer waits, but it still says that something is missing.
-        assert!((20..=21).contains(&checks().await));
+        assert_eq!(checks().await, FEW as i64);
         assert!(
             reader.state().problems[0]
                 .error
@@ -773,8 +774,8 @@ mod tests {
         reader.read(&store, &mut None).await;
         memory = None;
         bad.reset().await;
-        let answer = |request: &Request| {
-            let now = Timestamp::now().as_second();
+        let now = Timestamp::now().as_second();
+        let answer = move |request: &Request| {
             let results = (0..100).map(|ago| {
                 let at = Timestamp::from_second(now - ago * 60).unwrap();
                 json!({"timestamp": at, "duration": 1_000_000, "success": true})

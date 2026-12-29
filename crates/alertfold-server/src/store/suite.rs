@@ -104,6 +104,8 @@ macro_rules! store_suite {
             this_hour_goes_on_without_new_checks,
             it_is_up_for_as_long_as_the_check_that_says_so,
             two_checks_do_not_say_that_it_is_checked_seldom,
+            what_comes_later_says_how_often_it_was_checked,
+            two_copies_that_say_the_same_are_both_kept,
             what_it_met_never_says_the_opposite,
             one_that_is_checked_each_day_is_known,
             what_was_known_stays_when_a_late_check_comes_after_pruning,
@@ -3592,10 +3594,9 @@ pub async fn old_checks_that_are_far_apart_count_until_nothing_is_known<S: Store
     kept.await.unwrap();
     let parts = store.site_parts(None, minute_of(0), 24, 4).await.unwrap();
     let known: i64 = parts.minutes.values().map(|minutes| minutes.known).sum();
-    // How often it is checked is not known from the first one alone, and two of them may be
-    // from before and after a stop. The last one is true for three times as long as there is
-    // between them.
-    assert_eq!(known, 5 + 3 * 60 + 3 * 360);
+    // The later ones say how often it is checked. The last one before the year is true for
+    // three times as long as there is between them.
+    assert_eq!(known, 2 * 360 + 3 * 360);
 
     // One that is read for the first time some hours after its last check.
     let store = new().await;
@@ -3604,7 +3605,7 @@ pub async fn old_checks_that_are_far_apart_count_until_nothing_is_known<S: Store
     kept.await.unwrap();
     let parts = store.site_parts(None, minute_of(0), 24, 1).await.unwrap();
     let known: i64 = parts.minutes.values().map(|minutes| minutes.known).sum();
-    assert_eq!(known, 5 + 3 * 60 + 240);
+    assert_eq!(known, 960);
 }
 
 pub async fn one_that_comes_back_while_it_is_down_does_not_say_since_when<S: Store>(
@@ -3660,6 +3661,47 @@ pub async fn each_copy_is_true_for_as_long_as_it_usually_is<S: Store>(new: impl 
     let kept = store.keep_checks("eu", vec![reading([])], minute_of(66));
     kept.await.unwrap();
     assert!(!store.sites().await.unwrap()[0].last.as_ref().unwrap().ok);
+}
+
+pub async fn what_comes_later_says_how_often_it_was_checked<S: Store>(new: impl AsyncFn() -> S) {
+    // Every six hours, all at once or one by one.
+    let checks: Vec<_> = (0..6).map(|n| (n * 6 * 60, "a", true)).collect();
+    for size in [checks.len(), 1] {
+        let store = new().await;
+        for some in checks.chunks(size) {
+            let now = minute_of(some.last().unwrap().0);
+            let read = vec![reading(some.iter().copied())];
+            store.keep_checks("eu", read, now).await.unwrap();
+        }
+        for hour in 0..30 {
+            let known = hour_of(&store, hour).await.0;
+            assert_eq!(known, Minutes { known: 60, up: 60 }, "{size}: hour {hour}");
+        }
+    }
+}
+
+pub async fn two_copies_that_say_the_same_are_both_kept<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let both = |minutes: std::ops::Range<i64>| {
+        let all = minutes.flat_map(|minute| [(minute, "a", true), (minute, "b", true)]);
+        reading(all)
+    };
+    let now = minute_of(10);
+    store
+        .keep_checks("eu", vec![both(0..10)], now)
+        .await
+        .unwrap();
+    let more = [(10, "a", false), (10, "b", true)];
+    let now = minute_of(11);
+    store
+        .keep_checks("eu", vec![reading(more)], now)
+        .await
+        .unwrap();
+    assert_eq!(hour_of(&store, 0).await.1, 22);
+    // With another address it says again all that it said.
+    let again = reading((0..11).map(|minute| (minute, "c", true)));
+    store.keep_checks("eu", vec![again], now).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.1, 22);
 }
 
 pub async fn one_that_seldom_checks_counts_for_as_long_as_it_usually_does<S: Store>(
