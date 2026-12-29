@@ -19,7 +19,7 @@ use crate::{
     incident::{Change, Incident, Related, Span, Status},
     jobs, modules,
     settings::{Place, SourceKind},
-    store::{Filter, StoreError, Tally},
+    store::{CopyState, Filter, StoreError, Tally},
 };
 
 const MAX_INCIDENTS: u32 = 500;
@@ -69,6 +69,8 @@ pub struct IncidentPage {
     incident: Incident,
     /// Without what happened before Alertfold kept it.
     changes: Vec<Change>,
+    /// What each copy of its source says, while it is open. None if they have no names.
+    copies: Vec<CopyState>,
     related: Related,
 }
 
@@ -145,10 +147,12 @@ pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Respo
             return Ok(None);
         };
         let changes = app.store.changes(id).await?;
+        let copies = app.store.copies(id).await?;
         let related = app.store.related(id).await?;
         Ok(Some(IncidentPage {
             incident,
             changes,
+            copies,
             related,
         }))
     };
@@ -284,6 +288,7 @@ mod tests {
             Relative::decl(&config),
             Relatives::decl(&config),
             Related::decl(&config),
+            CopyState::decl(&config),
             IncidentPage::decl(&config),
             Span::decl(&config),
             History::decl(&config),

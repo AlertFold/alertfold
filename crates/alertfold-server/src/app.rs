@@ -45,12 +45,18 @@ use crate::{
     routing,
     settings::{Destination, Secret, Settings, Source, SourceKind},
     sources::github,
-    store::{Routed, Sqlite, Store, StoreError},
+    store::{Report, Routed, Sqlite, Store, StoreError},
     subjects::Known,
     worker::Worker,
 };
 
 type Hash = [u8; 32];
+
+/// How long a copy that reported something can be silent once it is over for another one.
+/// More than a day, for those that repeat what is going on once a day.
+const LEFT_AFTER: SignedDuration = SignedDuration::from_hours(48);
+/// After a start, the copies may still have to say what they could not while it was down.
+const HEARD_AFTER: Duration = Duration::from_secs(60 * 60);
 
 pub struct App {
     pub access: Access,
@@ -196,6 +202,7 @@ impl App {
             }
         }
         tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
+        tasks.spawn(close_left(store.clone(), bells.clone(), stop.clone()));
         tasks.spawn(prune(store.clone(), settings.retention_days, stop.clone()));
         let app = Arc::new(Self {
             access,
@@ -215,6 +222,7 @@ impl App {
         });
         // What was still to be told may not be for them any more.
         attacks::watch::withdraw_all(&app).await?;
+        app.route_again().await?;
         for worker in workers {
             tasks.spawn(worker.run(stop.clone()));
         }
@@ -271,34 +279,88 @@ impl App {
         self.ingest_at(source, events, Timestamp::now()).await
     }
 
+    /// From one of several programs that report the same.
+    pub async fn ingest_from(
+        &self,
+        source: &Source,
+        copy: Option<&str>,
+        events: Vec<Event>,
+    ) -> Result<(), StoreError> {
+        self.take(source, copy, events, Timestamp::now()).await
+    }
+
     pub async fn ingest_at(
         &self,
         source: &Source,
         events: Vec<Event>,
         now: Timestamp,
     ) -> Result<(), StoreError> {
+        self.take(source, None, events, now).await
+    }
+
+    /// Who hears of it.
+    fn route(&self, source: &Source, details: &Details) -> Vec<String> {
+        let mut all = routing::destinations(&self.settings, source, details);
+        if attacks::tool(source.kind).is_some()
+            && attacks::watch::is_attack(details)
+            && attacks::watch::is_blocked(details)
+        {
+            // The others hear of it with the rest.
+            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
+        }
+        all
+    }
+
+    /// The configuration may not be the one that there was when the copies said it.
+    async fn route_again(&self) -> Result<(), StoreError> {
+        let all = self.store.reports().await?;
+        self.send_again(all).await
+    }
+
+    async fn send_again(&self, all: Vec<Report>) -> Result<(), StoreError> {
+        if all.is_empty() {
+            return Ok(());
+        }
+        let all = all.into_iter().map(|report| {
+            let mut sources = self.settings.sources.iter();
+            let source = sources.find(|source| source.name == report.source);
+            let to = source.map(|source| self.route(source, &report.details));
+            (report, to.unwrap_or_default())
+        });
+        self.store.send_reports(all.collect()).await
+    }
+
+    async fn take(
+        &self,
+        source: &Source,
+        copy: Option<&str>,
+        events: Vec<Event>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        // As with an empty `?copy=`.
+        let copy = copy.filter(|copy| !copy.is_empty());
+        if copy.is_some() {
+            let keys = events.iter().filter_map(|event| match event {
+                Event::Firing(details) => Some(details.key.clone()),
+                Event::Resolved { key } => Some(key.clone()),
+                Event::Notice(_) => None,
+            });
+            let apart = self.store.set_apart(&source.name, keys.collect(), now);
+            self.send_again(apart.await?).await?;
+        }
         let events = events
             .into_iter()
             .map(|event| {
                 let hosts = self.known.hosts_of(&event);
                 let event = self.known.read(event);
                 let destinations = match &event {
-                    Event::Firing(details) | Event::Notice(details) => {
-                        let mut all = routing::destinations(&self.settings, source, details);
-                        if attacks::tool(source.kind).is_some()
-                            && attacks::watch::is_attack(details)
-                            && attacks::watch::is_blocked(details)
-                        {
-                            // The others hear of it with the rest.
-                            all.retain(|name| self.attacks(name, details.nature) == Attacks::Each);
-                        }
-                        all
-                    }
+                    Event::Firing(details) | Event::Notice(details) => self.route(source, details),
                     // Told wherever the problem was.
                     Event::Resolved { .. } => Vec::new(),
                 };
                 Routed {
                     event,
+                    copy: copy.map(str::to_owned),
                     hosts,
                     destinations,
                 }
@@ -555,6 +617,31 @@ fn channel(
 /// Comparing hashes takes the same time however much of the secret is right.
 fn hash(secret: &str) -> Hash {
     Sha256::digest(secret.as_bytes()).into()
+}
+
+/// Closes what only copies that are there no more still reported.
+async fn close_left(
+    store: Arc<dyn Store>,
+    bells: Vec<Arc<Notify>>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut wait = HEARD_AFTER;
+    while !*stop.borrow() {
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = stop.changed() => return,
+        }
+        wait = Duration::from_secs(10 * 60);
+        let now = Timestamp::now();
+        match store.close_left(now - LEFT_AFTER, now).await {
+            Ok(0) => {}
+            Ok(closed) => {
+                info!(closed, "closed what only copies that are silent reported");
+                bells.iter().for_each(|bell| bell.notify_one());
+            }
+            Err(error) => warn!(%error, "cannot close what silent copies reported"),
+        }
+    }
 }
 
 /// Ends the silences on time.

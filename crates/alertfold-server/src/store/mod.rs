@@ -8,7 +8,7 @@ pub mod suite;
 
 use std::{path::PathBuf, sync::Arc};
 
-use alertfold_sdk::{Event, Nature, Severity};
+use alertfold_sdk::{Details, Event, Nature, Severity};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 
@@ -65,9 +65,20 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// An event and where its incident has to be told.
 pub struct Routed {
     pub event: Event,
+    /// Which of the programs that say the same said it, if there are several.
+    pub copy: Option<String>,
     /// Why it is about each server.
     pub hosts: Hosts,
     pub destinations: Vec<String>,
+}
+
+/// What a copy still reports of an open incident.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub incident: i64,
+    pub source: String,
+    pub copy: String,
+    pub details: Details,
 }
 
 /// An incident that a destination has not been told about, or not all of it.
@@ -185,6 +196,19 @@ pub struct Tally {
     pub count: usize,
 }
 
+/// One of several programs that report the same to a source.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AlertCopy"))]
+pub struct CopyState {
+    /// Empty for whoever reported it without one.
+    pub name: String,
+    /// It has not said that it is over.
+    pub failing: bool,
+    /// When it last reported it, or said that it was over.
+    #[cfg_attr(test, ts(type = "string"))]
+    pub at: Timestamp,
+}
+
 /// How a destination is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
@@ -230,12 +254,39 @@ pub trait Store: Send + Sync {
     /// that two of them are the same server. What is no longer said is not undone.
     async fn rename(&self, known: Known) -> Result<()>;
 
-    /// Records what a source sent: all of it, or nothing.
+    /// Records what a source sent: all of it, or nothing. What some copies reported is over
+    /// once all of them say so, or somebody without a name does. What was reported without a
+    /// name is of one more copy.
     async fn ingest(&self, source: &str, events: Vec<Routed>, now: Timestamp) -> Result<()>;
 
     /// Closes what a source has not repeated since `before`. When it was last
     /// seen stays as it was: that is how to tell it from what really ended.
     async fn close_quiet(&self, source: &str, before: Timestamp, now: Timestamp) -> Result<usize>;
+
+    /// Closes what is over for a copy, when the ones that still report it have been silent
+    /// since then, and it was already over for another: they may be there no more. As with
+    /// `close_quiet`, when it was last seen stays as it was.
+    async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize>;
+
+    /// Before one with a name says something of these: what was reported of them without a name
+    /// is of one more copy from now on. Returns it, to say again where it goes, as that may not
+    /// be where it went.
+    async fn set_apart(
+        &self,
+        source: &str,
+        keys: Vec<String>,
+        now: Timestamp,
+    ) -> Result<Vec<Report>>;
+
+    /// What each copy still reports, to say again where it goes.
+    async fn reports(&self) -> Result<Vec<Report>>;
+
+    /// Where each of these goes from now on, once somebody reports it again or it is what is
+    /// left of its incident. Not if its copy has said something else since it was asked.
+    async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()>;
+
+    /// What each copy says of an open incident, if they have names.
+    async fn copies(&self, id: i64) -> Result<Vec<CopyState>>;
 
     /// What somebody does about open incidents, from a destination that has them or
     /// from the page, which has them all. False if there are none.

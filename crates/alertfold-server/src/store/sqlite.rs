@@ -11,12 +11,12 @@ use alertfold_sdk::{Details, Event, Nature, Severity, Subject, SubjectKind};
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    Action, CALM, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending, PendingGroup,
-    REPEATS, RESET_AFTER, Result, Routed, SAID_LAST, STARTS_AGAIN, Store, StoreError, Tally,
-    Target, Tells, ToldMany, migrations::migrate,
+    Action, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending,
+    PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN, Store,
+    StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     checks::{
@@ -205,6 +205,25 @@ impl Store for Sqlite {
                     messages.insert(row.get("id")?, row.get("key")?);
                 }
             }
+            // What each copy said may be told again.
+            let mut said = t.prepare(
+                "SELECT c.incident_id, c.copy, c.said FROM copies c
+                 JOIN incidents i ON i.id = c.incident_id
+                 WHERE i.status = 'open' AND c.said IS NOT NULL",
+            )?;
+            let said = said.query_map([], |row| {
+                let which = (row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+                Ok((which, json::<Said>(row, "said")?))
+            })?;
+            let said = said.collect::<std::result::Result<Vec<_>, _>>()?;
+            for ((id, copy), mut said) in said {
+                if rename_said(&known, &mut said) {
+                    t.execute(
+                        "UPDATE copies SET said = ?3 WHERE incident_id = ?1 AND copy = ?2",
+                        params![id, copy, to_json(&said)?],
+                    )?;
+                }
+            }
             for (id, key) in messages {
                 if let Some(key) = grouping::renamed(&key, &known) {
                     t.execute(
@@ -353,6 +372,119 @@ impl Store for Sqlite {
                 at.ended(t, *id)?;
             }
             Ok(closed.len())
+        })
+        .await
+    }
+
+    async fn close_left(&self, before: Timestamp, now: Timestamp) -> Result<usize> {
+        self.run(move |t| {
+            // From the copies, which are few, and never through all the incidents.
+            let left = t
+                .prepare_cached(
+                    "SELECT DISTINCT i.id, i.source
+                     FROM copies c CROSS JOIN incidents i ON i.id = c.incident_id
+                     WHERE NOT c.failing AND c.at <= ?1 AND i.status = 'open'
+                       AND NOT EXISTS (SELECT 1 FROM copies
+                                       WHERE incident_id = i.id AND failing AND at > ?1)",
+                )?
+                .query_map(params![before.as_millisecond()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<std::result::Result<Vec<(i64, String)>, _>>()?;
+            for (id, source) in &left {
+                let now = now.as_millisecond();
+                Place { source, now }.close(t, *id)?;
+            }
+            Ok(left.len())
+        })
+        .await
+    }
+
+    async fn set_apart(
+        &self,
+        source: &str,
+        keys: Vec<String>,
+        now: Timestamp,
+    ) -> Result<Vec<Report>> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let at = Place {
+                source: &source,
+                now: now.as_millisecond(),
+            };
+            let mut found = Vec::new();
+            for key in &keys {
+                found.extend(at.had_no_name(t, key)?);
+            }
+            Ok(found)
+        })
+        .await
+    }
+
+    async fn reports(&self) -> Result<Vec<Report>> {
+        self.run(|t| {
+            let mut statement = t.prepare(
+                "SELECT c.incident_id, i.source, c.copy, c.said
+                 FROM copies c JOIN incidents i ON i.id = c.incident_id
+                 WHERE c.said IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(Report {
+                    incident: row.get(0)?,
+                    source: row.get(1)?,
+                    copy: row.get(2)?,
+                    details: json::<Said>(row, "said")?.details,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn send_reports(&self, all: Vec<(Report, Vec<String>)>) -> Result<()> {
+        self.run(move |t| {
+            for (report, destinations) in all {
+                let which = params![report.incident, report.copy];
+                let said = t
+                    .prepare_cached(
+                        "SELECT said FROM copies
+                         WHERE incident_id = ?1 AND copy = ?2 AND said IS NOT NULL",
+                    )?
+                    .query_row(which, |row| json::<Said>(row, "said"))
+                    .optional()?;
+                // It may have said something else since, and that has its own.
+                let Some(mut said) = said.filter(|said| said.details == report.details) else {
+                    continue;
+                };
+                said.destinations = destinations;
+                t.prepare_cached(
+                    "UPDATE copies SET said = ?3 WHERE incident_id = ?1 AND copy = ?2",
+                )?
+                .execute(params![
+                    report.incident,
+                    report.copy,
+                    to_json(&said)?
+                ])?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn copies(&self, id: i64) -> Result<Vec<CopyState>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT copy, failing, at FROM copies WHERE incident_id = ?1
+                 ORDER BY failing DESC, copy",
+            )?;
+            let rows = statement.query_map(params![id], |row| {
+                Ok(CopyState {
+                    name: row.get(0)?,
+                    failing: row.get(1)?,
+                    at: time(row.get(2)?)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
     }
@@ -1287,22 +1419,55 @@ fn act(
     Ok(true)
 }
 
+/// With the names of now, and whether they are others.
+fn rename_said(known: &Known, said: &mut Said) -> bool {
+    let (servers, about): (Vec<_>, Vec<_>) = said
+        .details
+        .about
+        .iter()
+        .cloned()
+        .partition(|subject| subject.kind == SubjectKind::Server);
+    let hosts = servers.into_iter().map(|Subject { value, .. }| {
+        let its = said.hosts.get(&value).cloned();
+        let its = its.unwrap_or_else(|| [value.clone()].into());
+        (value, its)
+    });
+    let hosts: Hosts = hosts.collect();
+    let (mut about, hosts) = known.settle_again(about, &hosts);
+    about.sort();
+    let mut before = said.details.about.clone();
+    before.sort();
+    if about == before && hosts == said.hosts {
+        return false;
+    }
+    said.details.about = about;
+    said.hosts = hosts;
+    true
+}
+
+/// What was reported, and where that goes by the configuration of now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Said {
+    details: Details,
+    hosts: Hosts,
+    destinations: Vec<String>,
+}
+
 struct Place<'a> {
     source: &'a str,
     now: i64,
 }
 
 impl Place<'_> {
-    /// Opens the incident, or updates the one there is.
+    /// Opens the incident, or updates the one there is. It `is_new` if somebody reports it now,
+    /// and not if it is what is left once another one says that it ended.
     #[hotpath::measure]
-    fn report(
-        &self,
-        t: &Transaction<'_>,
-        status: Status,
-        details: &Details,
-        hosts: &Hosts,
-        destinations: &[String],
-    ) -> Result<()> {
+    fn report(&self, t: &Transaction<'_>, status: Status, said: &Said, is_new: bool) -> Result<()> {
+        let Said {
+            details,
+            hosts,
+            destinations,
+        } = said;
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
         let before: Option<String> = t
             .query_row(
@@ -1333,7 +1498,8 @@ impl Place<'_> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)
              ON CONFLICT (source, key, status) WHERE status IN ('open', 'notice')
              DO UPDATE SET
-                 count = count + 1, last_seen = excluded.last_seen, labels = excluded.labels,
+                 count = count + ?14, last_seen = iif(?14, excluded.last_seen, last_seen),
+                 labels = excluded.labels,
                  revision = revision + ((nature, severity, title, summary, links)
                      IS NOT (excluded.nature, excluded.severity, excluded.title,
                              excluded.summary, excluded.links)
@@ -1355,6 +1521,7 @@ impl Place<'_> {
                 self.now,
                 run.map_or(1, |(episode, _, _)| episode + 1),
                 run.map(|(_, since, _)| since),
+                is_new,
             ],
             |row| row.get(0),
         )?;
@@ -1369,7 +1536,9 @@ impl Place<'_> {
             Some(severity) if severity != details.severity.as_str() => ChangeKind::Severity,
             Some(_) => ChangeKind::Repeated,
         };
-        self.record(t, id, kind, None)?;
+        if is_new || kind != ChangeKind::Repeated {
+            self.record(t, id, kind, None)?;
+        }
         self.is_now_about(t, id, &details.about, hosts)?;
         let mut added = 0;
         for destination in destinations {
@@ -1444,6 +1613,167 @@ impl Place<'_> {
         Ok(())
     }
 
+    /// Nobody said that it ended, so when it was last seen stays as it was.
+    fn close(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.execute(
+            "UPDATE incidents SET status = 'resolved', resolved_at = ?2, revision = revision + 1
+             WHERE id = ?1",
+            params![id, self.now],
+        )?;
+        self.record(t, id, ChangeKind::Quiet, None)?;
+        self.ended(t, id)
+    }
+
+    /// What was reported without a name, before anybody with one said something, is of one
+    /// more copy. Before what is said now is written, or it would seem to be from now.
+    fn had_no_name(&self, t: &Transaction<'_>, key: &str) -> Result<Option<Report>> {
+        let known = t
+            .prepare_cached(
+                "SELECT * FROM incidents i WHERE source = ?1 AND key = ?2 AND status = 'open'
+                   AND NOT EXISTS (SELECT 1 FROM copies WHERE incident_id = i.id)",
+            )?
+            .query_row(params![self.source, key], |row| {
+                let details = Details {
+                    key: key.to_owned(),
+                    nature: required(row, "nature", parse)?,
+                    severity: required(row, "severity", parse)?,
+                    title: row.get("title")?,
+                    summary: row.get("summary")?,
+                    service: row.get("service")?,
+                    labels: json(row, "labels")?,
+                    links: json(row, "links")?,
+                    about: Vec::new(),
+                };
+                Ok((
+                    row.get::<_, i64>("id")?,
+                    row.get::<_, i64>("last_seen")?,
+                    details,
+                ))
+            })
+            .optional()?;
+        let Some((id, last_seen, mut details)) = known else {
+            return Ok(None);
+        };
+        let mut all = Hosts::new();
+        let mut subjects = t.prepare_cached("SELECT * FROM subjects WHERE incident_id = ?1")?;
+        let mut rows = subjects.query(params![id])?;
+        while let Some(row) = rows.next()? {
+            let (kind, value) = (
+                required(row, "kind", parse)?,
+                row.get::<_, String>("value")?,
+            );
+            if row.get::<_, Option<String>>("hosts")?.is_some() {
+                all.insert(value.clone(), json(row, "hosts")?);
+            }
+            details.about.push(Subject { kind, value });
+        }
+        let destinations = t
+            .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
+            .query_map(params![id], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        let said = Said {
+            details,
+            hosts: all,
+            destinations,
+        };
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
+        )?
+        .execute(params![id, last_seen, to_json(&said)?])?;
+        Ok(Some(Report {
+            incident: id,
+            source: self.source.to_owned(),
+            copy: String::new(),
+            details: said.details,
+        }))
+    }
+
+    fn has_copies(&self, t: &Transaction<'_>, key: &str) -> Result<bool> {
+        let mut statement = t.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM incidents i JOIN copies c ON c.incident_id = i.id
+                            WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open')",
+        )?;
+        Ok(statement.query_row(params![self.source, key], |row| row.get(0))?)
+    }
+
+    /// Keeps what a copy reports, if its incident is there. Empty is one without a name.
+    fn is_reported_by(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at, said)
+             SELECT id, ?3, 1, ?4, ?5 FROM incidents
+             WHERE source = ?1 AND key = ?2 AND status = 'open'
+             ON CONFLICT DO UPDATE SET failing = 1, at = excluded.at, said = excluded.said",
+        )?
+        .execute(params![
+            self.source,
+            said.details.key,
+            copy.unwrap_or_default(),
+            self.now,
+            to_json(said)?
+        ])?;
+        Ok(())
+    }
+
+    /// The worst that the copies still report, and the last one of those that are as bad.
+    /// None if none of them does.
+    fn worst(&self, t: &Transaction<'_>, key: &str) -> Result<Option<Said>> {
+        let mut statement = t.prepare_cached(
+            "SELECT c.said FROM copies c JOIN incidents i ON i.id = c.incident_id
+             WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
+               AND c.failing AND c.said IS NOT NULL
+             ORDER BY c.at, c.copy",
+        )?;
+        let all =
+            statement.query_map(params![self.source, key], |row| json::<Said>(row, "said"))?;
+        let all = all.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(all.into_iter().max_by_key(|said| said.details.severity))
+    }
+
+    /// A copy that says less than another one does not change what is known, nor who hears of
+    /// it: what is told is what the other one says, and it may not be for them.
+    fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
+        let key = &said.details.key;
+        if copy.is_some() {
+            self.had_no_name(t, key)?;
+        } else if !self.has_copies(t, key)? {
+            // Without names there is nothing to keep apart.
+            return self.report(t, Status::Open, said, true);
+        }
+        self.is_reported_by(t, copy, said)?;
+        let worst = self.worst(t, key)?;
+        self.report(t, Status::Open, worst.as_ref().unwrap_or(said), true)?;
+        if worst.is_none() {
+            // It was not there until now.
+            self.is_reported_by(t, copy, said)?;
+        }
+        Ok(())
+    }
+
+    /// Whether no other copy still reports it, now that this one says that it ended.
+    fn is_over_for(&self, t: &Transaction<'_>, key: &str, copy: &str) -> Result<bool> {
+        self.had_no_name(t, key)?;
+        // It may say it again and again, and it is over since the first time. One that never
+        // reported it may speak of another time, unless it did so before it had a name.
+        t.prepare_cached(
+            "INSERT INTO copies (incident_id, copy, failing, at)
+             SELECT id, ?3, 0, ?4 FROM incidents i
+             WHERE source = ?1 AND key = ?2 AND status = 'open'
+               AND EXISTS (SELECT 1 FROM copies
+                           WHERE incident_id = i.id AND (copy = ?3 OR copy = '' AND failing))
+             ON CONFLICT DO UPDATE SET failing = 0, at = excluded.at, said = NULL
+                 WHERE failing",
+        )?
+        .execute(params![self.source, key, copy, self.now])?;
+        let others: bool = t
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM copies c JOIN incidents i ON i.id = c.incident_id
+                                WHERE i.source = ?1 AND i.key = ?2 AND i.status = 'open'
+                                  AND c.failing)",
+            )?
+            .query_row(params![self.source, key], |row| row.get(0))?;
+        Ok(!others)
+    }
+
     fn resolve(&self, t: &Transaction<'_>, key: &str) -> Result<()> {
         let id: Option<i64> = t
             .query_row(
@@ -1475,6 +1805,8 @@ impl Place<'_> {
     /// Whoever was not told of it because of a silence does not hear of its end. One
     /// with messages was told before, and `told` brings back one that was on its way.
     fn ended(&self, t: &Transaction<'_>, id: i64) -> Result<()> {
+        t.prepare_cached("DELETE FROM copies WHERE incident_id = ?1")?
+            .execute(params![id])?;
         t.execute(
             "DELETE FROM deliveries WHERE incident_id = ?1 AND status IS NULL AND refs = '[]' AND EXISTS (
                  SELECT 1 FROM incidents i JOIN silences s ON s.source = i.source AND s.key = i.key
@@ -1539,6 +1871,7 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
     )?;
     for Routed {
         event,
+        copy,
         hosts,
         destinations,
     } in events
@@ -1547,10 +1880,25 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
             source,
             now: now.as_millisecond(),
         };
+        let said = |details: &Details| Said {
+            details: details.clone(),
+            hosts: hosts.clone(),
+            destinations: destinations.clone(),
+        };
         match event {
-            Event::Firing(details) => at.report(t, Status::Open, details, hosts, destinations)?,
-            Event::Notice(details) => at.report(t, Status::Notice, details, hosts, destinations)?,
-            Event::Resolved { key } => at.resolve(t, key)?,
+            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details))?,
+            Event::Notice(details) => at.report(t, Status::Notice, &said(details), true)?,
+            Event::Resolved { key } => {
+                let is_over = match copy {
+                    Some(copy) => at.is_over_for(t, key, copy)?,
+                    None => true,
+                };
+                if is_over {
+                    at.resolve(t, key)?;
+                } else if let Some(worst) = at.worst(t, key)? {
+                    at.report(t, Status::Open, &worst, false)?;
+                }
+            }
         }
     }
     Ok(())

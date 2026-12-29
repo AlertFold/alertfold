@@ -34,6 +34,18 @@ macro_rules! store_suite {
         $crate::store_suite! { $new =>
             repeats_are_one_incident_and_one_delivery,
             what_is_not_repeated_is_closed_without_an_end,
+            what_several_copies_report_ends_when_all_say_so,
+            an_end_without_a_name_is_of_all_the_copies,
+            it_is_as_bad_as_the_worst_that_a_copy_still_reports,
+            what_a_copy_said_before_does_not_go_where_it_no_longer_may,
+            an_alert_goes_where_the_copy_that_it_is_about_sends_it,
+            the_end_of_another_time_is_not_of_this_one,
+            who_has_an_alert_hears_of_it_until_it_ends,
+            what_is_said_meanwhile_keeps_its_own_destinations,
+            what_the_copies_said_gets_the_new_names_too,
+            a_report_without_a_name_is_of_one_more_copy,
+            a_copy_that_is_there_no_more_does_not_keep_it_open,
+            what_is_over_for_nobody_does_not_wait_for_silent_copies,
             a_change_and_the_end_are_delivered,
             a_change_during_a_delivery_stays_pending,
             a_problem_that_comes_back_is_a_new_incident,
@@ -177,6 +189,7 @@ pub fn details(key: &str, severity: Severity) -> Details {
 
 pub async fn send(store: &dyn Store, event: Event, second: i64) {
     let events = vec![Routed {
+        copy: None,
         hosts: Default::default(),
         event,
         destinations: vec!["ops".into()],
@@ -273,6 +286,428 @@ pub async fn what_is_not_repeated_is_closed_without_an_end<S: Store>(new: impl A
     .await;
     let open = store.incidents(true, Filter::default(), 9).await.unwrap();
     assert_eq!(open.len(), 2);
+}
+
+async fn send_from(store: &dyn Store, copy: &str, event: Event, second: i64) {
+    let events = vec![Routed {
+        copy: Some(copy.into()),
+        hosts: Default::default(),
+        event,
+        destinations: vec!["ops".into()],
+    }];
+    store.ingest("test", events, at(second)).await.unwrap();
+}
+
+fn down() -> Event {
+    Event::Firing(details("db-1", Severity::Warning))
+}
+
+async fn copies_of(store: &dyn Store, id: i64) -> Vec<(String, bool, Timestamp)> {
+    let copies = store.copies(id).await.unwrap().into_iter();
+    copies
+        .map(|copy| (copy.name, copy.failing, copy.at))
+        .collect()
+}
+
+async fn none_open(store: &dyn Store) -> bool {
+    let all = all(store).await;
+    all.iter().all(|incident| incident.status != Status::Open)
+}
+
+pub async fn what_several_copies_report_ends_when_all_say_so<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let over = || Event::resolved("db-1");
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 1).await;
+    let first = pending(&store, 1).await.unwrap();
+    let sent = store.delivered("ops", &first, vec!["m1".into()]);
+    sent.await.unwrap();
+
+    send_from(&store, "a", over(), 2).await;
+    // One that did not report it, and the same one again.
+    send_from(&store, "c", over(), 3).await;
+    send_from(&store, "a", over(), 4).await;
+    let [open] = &all(&store).await[..] else {
+        panic!()
+    };
+    assert_eq!((open.status, open.count), (Status::Open, 2));
+    assert!(pending(&store, 5).await.is_none(), "nothing to tell");
+    let said = [("b".into(), true, at(1)), ("a".into(), false, at(2))];
+    assert_eq!(copies_of(&store, open.id).await, said);
+
+    // It fails for the first one again, so it waits for both.
+    send_from(&store, "a", down(), 6).await;
+    send_from(&store, "b", over(), 7).await;
+    assert_eq!(all(&store).await[0].status, Status::Open);
+    send_from(&store, "a", over(), 8).await;
+    let ended = &all(&store).await[0];
+    assert_eq!(ended.status, Status::Resolved);
+    assert_eq!(ended.resolved_at, Some(at(8)));
+    assert!(ended.quiet().is_none());
+    assert!(copies_of(&store, ended.id).await.is_empty());
+    let end = pending(&store, 9).await.unwrap();
+    assert_eq!(end.incident.status, Status::Resolved);
+
+    // The next time does not remember who reported the one before.
+    send_from(&store, "a", down(), 10_000).await;
+    send_from(&store, "a", over(), 10_001).await;
+    assert!(none_open(&store).await);
+}
+
+pub async fn it_is_as_bad_as_the_worst_that_a_copy_still_reports<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let of = |severity, title: &str| {
+        let mut details = details("db-1", severity);
+        details.title = title.to_owned();
+        details.about = vec![alertfold_sdk::Subject {
+            kind: SubjectKind::Server,
+            value: title.to_owned(),
+        }];
+        Event::Firing(details)
+    };
+    let over = || Event::resolved("db-1");
+    // The first one may have no name.
+    for first in [Some("a"), None] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, second| match copy {
+            Some(copy) => send_from(&store, copy, event, second).await,
+            None => send(&store, event, second).await,
+        };
+        let now = async || {
+            let one = all(&store).await.remove(0);
+            (
+                one.status,
+                one.severity,
+                one.title,
+                one.count,
+                one.last_seen,
+            )
+        };
+        say(first, of(Severity::Critical, "all"), 0).await;
+        say(Some("b"), of(Severity::Warning, "some"), 1).await;
+        let bad = (Status::Open, Severity::Critical, "all".to_owned());
+        let bad = (bad.0, bad.1, bad.2, 2, at(1));
+        assert_eq!(now().await, bad, "{first:?}");
+        say(Some("b"), over(), 2).await;
+        assert_eq!(now().await, bad, "{first:?}");
+    }
+
+    // It gets better when the one that said the worst does, and is told.
+    let store = new().await;
+    send_from(&store, "a", of(Severity::Critical, "all"), 0).await;
+    send_from(&store, "b", of(Severity::Warning, "some"), 1).await;
+    let told = pending(&store, 1).await.unwrap();
+    store
+        .delivered("ops", &told, vec!["m1".into()])
+        .await
+        .unwrap();
+    send_from(&store, "a", over(), 2).await;
+    let left = all(&store).await.remove(0);
+    assert_eq!(
+        (left.severity, left.title.as_str()),
+        (Severity::Warning, "some")
+    );
+    assert_eq!((left.count, left.last_seen), (2, at(1)));
+    assert_eq!(left.about[0].value, "some");
+    let told = pending(&store, 3).await.unwrap();
+    assert_eq!(told.incident.severity, Severity::Warning);
+    // And worse if that one says so.
+    send_from(&store, "b", of(Severity::Critical, "all"), 4).await;
+    assert_eq!(all(&store).await[0].severity, Severity::Critical);
+    send_from(&store, "b", over(), 5).await;
+    assert!(none_open(&store).await);
+}
+
+async fn route_again(store: &dyn Store, to: &str) {
+    let all = store.reports().await.unwrap().into_iter();
+    let all = all.map(|report| (report, vec![to.to_owned()]));
+    store.send_reports(all.collect()).await.unwrap();
+}
+
+pub async fn what_a_copy_said_before_does_not_go_where_it_no_longer_may<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    // The first one may have no name.
+    for first in [Some("a"), None] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, to: &str, second| {
+            let one = Routed {
+                copy: copy.map(str::to_owned),
+                event,
+                hosts: Default::default(),
+                destinations: vec![to.to_owned()],
+            };
+            store.ingest("test", vec![one], at(second)).await.unwrap();
+        };
+        let of = |severity| Event::Firing(details("db-1", severity));
+        let next = async |destination: &str, second| {
+            let next = store.next_pending(destination, Arc::default(), at(second));
+            next.await.unwrap().is_some()
+        };
+        say(first, of(Severity::Critical), "ops", 0).await;
+        assert!(next("ops", 0).await);
+        // The configuration changes, and it starts again.
+        let allowed = vec![("test".to_owned(), vec!["keep".to_owned()])];
+        assert_eq!(store.retain_allowed(allowed).await.unwrap(), 1);
+        // As the app does before one with a name speaks.
+        let apart = store.set_apart("test", vec!["db-1".to_owned()], at(1));
+        assert_eq!(apart.await.unwrap().len(), usize::from(first.is_none()));
+        route_again(&store, "keep").await;
+        say(Some("b"), of(Severity::Warning), "keep", 1).await;
+        assert_eq!(all(&store).await[0].severity, Severity::Critical);
+        assert!(next("keep", 1).await && !next("ops", 1).await);
+        say(Some("b"), Event::resolved("db-1"), "keep", 2).await;
+        assert!(next("keep", 2).await && !next("ops", 2).await);
+    }
+}
+
+pub async fn an_alert_goes_where_the_copy_that_it_is_about_sends_it<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let say = async |copy: &str, event, to: &[&str], second| {
+        let one = Routed {
+            copy: Some(copy.to_owned()),
+            event,
+            hosts: Default::default(),
+            destinations: to.iter().map(|to| (*to).to_owned()).collect(),
+        };
+        store.ingest("test", vec![one], at(second)).await.unwrap();
+    };
+    let of = |severity| Event::Firing(details("db-1", severity));
+    let next = async |destination: &str, second| {
+        let next = store.next_pending(destination, Arc::default(), at(second));
+        next.await.unwrap().is_some()
+    };
+    say("a", of(Severity::Critical), &["security"], 0).await;
+    say("b", of(Severity::Warning), &["outages", "gone"], 1).await;
+    assert!(next("security", 1).await && !next("outages", 1).await);
+    // It starts again, and each one goes to another place.
+    let all_said = store.reports().await.unwrap().into_iter().map(|report| {
+        let to = match report.details.severity {
+            Severity::Critical => "security",
+            _ => "outages",
+        };
+        (report, vec![to.to_owned()])
+    });
+    store.send_reports(all_said.collect()).await.unwrap();
+    // Now it is about what the other one says.
+    say("a", Event::resolved("db-1"), &[], 2).await;
+    assert_eq!(all(&store).await[0].severity, Severity::Warning);
+    assert!(next("outages", 2).await && !next("gone", 2).await);
+}
+
+pub async fn what_the_copies_said_gets_the_new_names_too<S: Store>(new: impl AsyncFn() -> S) {
+    use SubjectKind::{Server as Machine, Site};
+    let store = new().await;
+    let of = |severity| {
+        let details = details("db-1", severity).about(Machine, "10.20.0.11");
+        Event::Firing(details.about(Site, "shop.example.com"))
+    };
+    send_from(&store, "a", of(Severity::Critical), 0).await;
+    let server = Server {
+        name: "edge-1".into(),
+        aliases: vec!["10.20.0.11".into()],
+        sites: vec!["shop.example.com".into()],
+    };
+    let known = Known::new(&[server]).unwrap();
+    store.rename(known.clone()).await.unwrap();
+    let about = async || {
+        let mut about = all(&store).await.remove(0).about;
+        about.sort();
+        about
+    };
+    let renamed = about().await;
+    assert!(renamed.iter().any(|one| one.value == "edge-1"));
+    // The first one is still the worst, and it is told again as it was said.
+    let event = of(Severity::Warning);
+    let one = Routed {
+        copy: Some("b".to_owned()),
+        hosts: known.hosts_of(&event),
+        event: known.read(event),
+        destinations: vec!["ops".to_owned()],
+    };
+    store.ingest("test", vec![one], at(1)).await.unwrap();
+    assert_eq!(all(&store).await[0].severity, Severity::Critical);
+    assert_eq!(about().await, renamed);
+}
+
+pub async fn what_is_said_meanwhile_keeps_its_own_destinations<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let say = async |copy: Option<&str>, nature, severity, to: &str, second| {
+        let mut details = details("db-1", severity);
+        details.nature = nature;
+        let one = Routed {
+            copy: copy.map(str::to_owned),
+            event: Event::Firing(details),
+            hosts: Default::default(),
+            destinations: vec![to.to_owned()],
+        };
+        store.ingest("test", vec![one], at(second)).await.unwrap();
+    };
+    say(None, Nature::Outage, Severity::Warning, "old", 0).await;
+    let apart = store.set_apart("test", vec!["db-1".to_owned()], at(1));
+    let apart = apart.await.unwrap();
+    // It changes before anybody says where that goes.
+    say(None, Nature::Task, Severity::Critical, "tasks", 1).await;
+    let to = vec!["ops".to_owned()];
+    let all = apart.into_iter().map(|report| (report, to.clone()));
+    store.send_reports(all.collect()).await.unwrap();
+    say(Some("a"), Nature::Outage, Severity::Warning, "old", 2).await;
+    assert!(pending(&store, 2).await.is_none());
+}
+
+/// Routes say who receives it, and not who hears of what changes.
+pub async fn who_has_an_alert_hears_of_it_until_it_ends<S: Store>(new: impl AsyncFn() -> S) {
+    for (first, second) in [(None, None), (Some("a"), Some("b"))] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, to: &[&str], second| {
+            let one = Routed {
+                copy: copy.map(str::to_owned),
+                event,
+                hosts: Default::default(),
+                destinations: to.iter().map(|to| (*to).to_owned()).collect(),
+            };
+            store.ingest("test", vec![one], at(second)).await.unwrap();
+        };
+        let hears = async |destination: &str, second| {
+            let next = store.next_pending(destination, Arc::default(), at(second));
+            let Some(Next::One(one)) = next.await.unwrap() else {
+                return None;
+            };
+            let refs = vec![destination.to_owned()];
+            let told = store.delivered(destination, &one, refs);
+            told.await.unwrap();
+            Some((one.incident.status, one.incident.nature))
+        };
+        let of = |nature, severity| {
+            let mut details = details("db-1", severity);
+            details.nature = nature;
+            Event::Firing(details)
+        };
+        let outage = of(Nature::Outage, Severity::Warning);
+        say(first, outage, &["hook"], 0).await;
+        assert_eq!(hears("hook", 0).await, Some((Status::Open, Nature::Outage)));
+        let task = of(Nature::Task, Severity::Critical);
+        say(second, task, &["ops"], 1).await;
+        for destination in ["hook", "ops"] {
+            let heard = hears(destination, 1).await;
+            assert_eq!(heard, Some((Status::Open, Nature::Task)), "{destination}");
+        }
+        for (copy, second) in [(first, 2), (second, 3)] {
+            say(copy, Event::resolved("db-1"), &[], second).await;
+        }
+        for destination in ["hook", "ops"] {
+            let heard = hears(destination, 3).await;
+            assert_eq!(
+                heard,
+                Some((Status::Resolved, Nature::Task)),
+                "{destination}"
+            );
+        }
+    }
+}
+
+pub async fn the_end_of_another_time_is_not_of_this_one<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send_from(&store, "a", down(), 0).await;
+    // It comes late, and this one never reported it.
+    send_from(&store, "b", Event::resolved("db-1"), 1).await;
+    let open = all(&store).await[0].id;
+    assert_eq!(copies_of(&store, open).await, [("a".into(), true, at(0))]);
+    assert_eq!(store.close_left(at(100_000), at(200_000)).await.unwrap(), 0);
+    assert!(!none_open(&store).await);
+}
+
+pub async fn an_end_without_a_name_is_of_all_the_copies<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 1).await;
+    send(&store, Event::resolved("db-1"), 2).await;
+    assert_eq!(all(&store).await[0].status, Status::Resolved);
+}
+
+pub async fn a_report_without_a_name_is_of_one_more_copy<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let over = || Event::resolved("db-1");
+    // Before the one with a name, after it, and when that one never reported it.
+    let stories: [&[Option<&str>]; 3] = [&[None, Some("a")], &[Some("a"), None], &[None]];
+    for (story, reports) in stories.into_iter().enumerate() {
+        let start = 10_000 * i64::try_from(story).unwrap();
+        let mut nameless = start;
+        for (copy, second) in reports.iter().zip(start..) {
+            match copy {
+                Some(copy) => send_from(&store, copy, down(), second).await,
+                None => {
+                    send(&store, down(), second).await;
+                    nameless = second;
+                }
+            }
+        }
+        send_from(&store, "a", over(), start + 5).await;
+        assert!(!none_open(&store).await, "{reports:?}");
+        let open = all(&store).await[0].id;
+        let copies = copies_of(&store, open).await;
+        assert_eq!(copies[0], (String::new(), true, at(nameless)));
+        send(&store, over(), start + 6).await;
+        assert!(none_open(&store).await, "{reports:?}");
+    }
+
+    // Without any name there is nothing to keep.
+    send(&store, down(), 50_000).await;
+    send(&store, down(), 50_001).await;
+    let open = all(&store).await[0].id;
+    assert!(copies_of(&store, open).await.is_empty());
+}
+
+pub async fn a_copy_that_is_there_no_more_does_not_keep_it_open<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let close = async |now: i64| {
+        let closed = store.close_left(at(now - 3_600), at(now)).await;
+        closed.unwrap()
+    };
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 0).await;
+    // It had failed for long without saying it again, which is no reason to close it now.
+    send_from(&store, "a", Event::resolved("db-1"), 10_000).await;
+    assert_eq!(close(10_060).await, 0);
+    // Saying again that it is over does not put it off.
+    send_from(&store, "a", Event::resolved("db-1"), 13_000).await;
+    assert_eq!(close(13_599).await, 0);
+    assert_eq!(close(13_600).await, 1);
+    assert_eq!(close(13_600).await, 0);
+    let closed = &all(&store).await[0];
+    assert_eq!(closed.status, Status::Resolved);
+    assert!(closed.quiet().is_some(), "nobody said that it ended");
+
+    // One that says it again is still there.
+    send_from(&store, "a", down(), 20_000).await;
+    send_from(&store, "b", down(), 20_000).await;
+    send_from(&store, "a", Event::resolved("db-1"), 20_001).await;
+    send_from(&store, "b", down(), 23_000).await;
+    assert_eq!(close(26_599).await, 0);
+    assert_eq!(close(26_600).await, 1);
+
+    // Nor does it close what is still reported, if a copy lost its name.
+    send_from(&store, "a", down(), 40_000).await;
+    send_from(&store, "b", down(), 40_000).await;
+    send_from(&store, "a", Event::resolved("db-1"), 40_001).await;
+    send(&store, down(), 43_000).await;
+    assert_eq!(close(46_599).await, 0);
+    assert_eq!(close(46_600).await, 1);
+}
+
+pub async fn what_is_over_for_nobody_does_not_wait_for_silent_copies<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    send_from(&store, "a", down(), 0).await;
+    send_from(&store, "b", down(), 0).await;
+    assert_eq!(store.close_left(at(100_000), at(200_000)).await.unwrap(), 0);
+    assert_eq!(all(&store).await[0].status, Status::Open);
 }
 
 pub async fn a_change_and_the_end_are_delivered<S: Store>(new: impl AsyncFn() -> S) {
@@ -417,6 +852,7 @@ pub async fn a_failure_waits_but_retries_continue_after_a_hundred_attempts<S: St
 pub async fn what_waits_is_only_for_who_may_hear_of_its_source<S: Store>(new: impl AsyncFn() -> S) {
     let store = new().await;
     let routed = |event| Routed {
+        copy: None,
         event,
         hosts: Default::default(),
         destinations: vec!["ops".into(), "keep".into()],
@@ -479,6 +915,7 @@ pub async fn a_notice_that_changes_is_only_for_who_may_hear_of_it<S: Store>(
     let nobody = vec![("test".to_owned(), Vec::new())];
     assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
     let changed = Routed {
+        copy: None,
         event: notice("after"),
         hosts: Default::default(),
         destinations: Vec::new(),
@@ -500,6 +937,7 @@ pub async fn a_message_that_is_left_without_alerts_gets_no_new_ones<S: Store>(
     let nobody = vec![("test".to_owned(), Vec::new())];
     assert_eq!(store.retain_allowed(nobody).await.unwrap(), 1);
     let new = Routed {
+        copy: None,
         event: Event::Firing(details("new", Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -515,6 +953,7 @@ pub async fn a_shared_message_goes_on_only_with_what_is_left<S: Store>(new: impl
     let store = new().await;
     let another = async |key: &str, second| {
         let new = Routed {
+            copy: None,
             event: Event::Firing(details(key, Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -564,6 +1003,7 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     }
     let event = Event::Firing(details("old", Severity::Warning));
     let routed = Routed {
+        copy: None,
         hosts: Default::default(),
         event,
         destinations: vec!["ops".into(), "keep".into()],
@@ -962,6 +1402,7 @@ pub async fn what_is_told_again_on_its_way_is_a_new_message<S: Store>(new: impl 
         again: vec!["ops".into()],
     };
     let again = |title: &str| Routed {
+        copy: None,
         event: event(title),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -1015,6 +1456,7 @@ pub async fn who_may_not_hear_of_it_does_not_come_back_with_what_was_on_its_way<
         .await
         .unwrap();
     let elsewhere = Routed {
+        copy: None,
         event: event("two"),
         hosts: Default::default(),
         destinations: vec!["other".into()],
@@ -1038,6 +1480,7 @@ pub async fn what_takes_the_place_of_one_on_its_way_has_its_message<S: Store>(
         // Its first message is on its way.
         let first = pending(&store, 0).await.unwrap();
         let event = Routed {
+            copy: None,
             event: Event::Firing(details("new", Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -1069,6 +1512,7 @@ pub async fn one_on_its_way_has_its_message_after_two_changes<S: Store>(new: imp
     let mut last = first.incident.id;
     for (key, second) in [("two", 1), ("three", 2)] {
         let event = Routed {
+            copy: None,
             event: Event::Firing(details(key, Severity::Warning)),
             hosts: Default::default(),
             destinations: vec!["ops".into()],
@@ -1089,6 +1533,7 @@ pub async fn what_is_told_again_while_another_takes_its_place_is_told_once<S: St
 ) {
     let store = new().await;
     let event = |key: &str| Routed {
+        copy: None,
         event: Event::Firing(details(key, Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -1149,6 +1594,7 @@ pub async fn what_takes_the_place_of_another_has_its_message<S: Store>(new: impl
     send(&store, Event::Firing(changed), 1).await;
     let late = pending(&store, 1).await.unwrap();
     let event = Routed {
+        copy: None,
         event: Event::Firing(details("new", Severity::Warning)),
         hosts: Default::default(),
         destinations: vec!["ops".into()],
@@ -1366,6 +1812,7 @@ pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) 
         ("a", "z", 30),
     ] {
         let events = vec![Routed {
+            copy: None,
             hosts: Default::default(),
             event: Event::Notice(details(key, Severity::Info)),
             destinations: vec![],
@@ -2525,6 +2972,7 @@ async fn tell_as(
     }
     let event = Event::Firing(details);
     let events = vec![Routed {
+        copy: None,
         hosts: known.hosts_of(&event),
         event: known.read(event),
         destinations: vec!["ops".into()],

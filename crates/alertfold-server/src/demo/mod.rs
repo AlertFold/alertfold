@@ -208,6 +208,7 @@ async fn before(
         What::Tells(event) => {
             let destinations = Vec::new();
             let told = Routed {
+                copy: None,
                 hosts: known.hosts_of(&event),
                 event: known.read(event),
                 destinations,

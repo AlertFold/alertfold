@@ -3,6 +3,13 @@
 A destination is where Alertfold sends alerts. You can have several, and use routes to
 decide what goes to each one.
 
+- Routes decide which destinations receive an alert. If it changes and matches other routes,
+  their destinations receive it too.
+- A destination that already has an alert keeps receiving its changes and its end, even if its
+  routes no longer match.
+- `allowed_destinations` in a source is a strict limit: its alerts never go anywhere else.
+  Use it for alerts that some destinations must not see.
+
 [Telegram](#telegram) · [Slack](#slack) · [Discord](#discord) · [ntfy](#ntfy) · [Gotify](#gotify) · [Email](#email) · [Webhook](#webhook) · [Removing or renaming a destination](#removing-or-renaming-a-destination)
 
 ## Telegram

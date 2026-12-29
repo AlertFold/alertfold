@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     body::{self, Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -20,6 +20,7 @@ use crate::{
 const MAX_BODY: usize = 1024 * 1024;
 /// A report of Trivy has megabytes. Only for who has a token.
 const MAX_EVENTS: usize = 16 * 1024 * 1024;
+const MAX_COPY: usize = 100;
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
@@ -68,8 +69,22 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+/// Which one sent it, of several programs that report the same. In the address, because it is
+/// what any tool lets people write. Without anything after the `=`, a variable of its
+/// configuration may be missing: it is better to have the alert.
+fn copy(query: &[(String, String)]) -> Option<&str> {
+    let named = query.iter().filter(|(name, _)| name == "copy");
+    let mut copies = named.map(|(_, copy)| copy.trim());
+    copies.find(|copy| !copy.is_empty())
+}
+
 /// For every kind of source: the token says which one it is, or the signature.
-async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
+async fn events(
+    State(app): State<Arc<App>>,
+    Query(query): Query<Vec<(String, String)>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let token = authorization(&headers, "Bearer").and_then(|token| app.source(token));
     let signature = text("x-hub-signature-256");
@@ -85,6 +100,13 @@ async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
     let Some(source) = token.or_else(|| app.signer(signature?, &body)) else {
         return (StatusCode::UNAUTHORIZED, "unknown signature").into_response();
     };
+    // Each job is one, wherever it runs.
+    let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);
+    if copy.is_some_and(|copy| copy.chars().count() > MAX_COPY) {
+        let error = format!("copy is longer than {MAX_COPY} characters");
+        warn!(source = source.name, error, "refused");
+        return (StatusCode::UNPROCESSABLE_ENTITY, error).into_response();
+    }
     let events = match sources::parse(source, text("x-github-event"), &body) {
         Ok(events) => events,
         Err(error) => {
@@ -99,7 +121,7 @@ async fn events(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
     let kept = if source.kind == SourceKind::Jobs {
         app.jobs.report(&app, source, events).await
     } else {
-        app.ingest(source, events).await
+        app.ingest_from(source, copy, events).await
     };
     match kept {
         Ok(()) => StatusCode::ACCEPTED.into_response(),

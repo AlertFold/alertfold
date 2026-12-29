@@ -225,6 +225,22 @@ const MIGRATIONS: &[&str] = &[
          up_in INTEGER NOT NULL,
          PRIMARY KEY (site, hour)
      ) STRICT, WITHOUT ROWID;",
+    // 16: what several copies of the same tool say.
+    "-- Only of what is open.
+     CREATE TABLE copies (
+         incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
+         -- Empty for whoever has no name, only if others have one.
+         copy TEXT NOT NULL,
+         -- 0 once it said that it is over.
+         failing INTEGER NOT NULL,
+         -- When it last reported it, or first said that it is over.
+         at INTEGER NOT NULL,
+         -- What it still reports.
+         said TEXT,
+         PRIMARY KEY (incident_id, copy)
+     ) STRICT, WITHOUT ROWID;
+     -- Looked at every few minutes.
+     CREATE INDEX copies_over ON copies (at) WHERE NOT failing;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

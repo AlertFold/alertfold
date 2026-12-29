@@ -196,6 +196,7 @@ pub async fn withdraw_all(app: &App) -> Result<(), StoreError> {
 
 fn routed(event: Event, destinations: Vec<String>) -> Routed {
     Routed {
+        copy: None,
         event,
         hosts: Default::default(),
         destinations,

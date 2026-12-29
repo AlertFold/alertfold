@@ -58,6 +58,33 @@ A `resolved` event only needs `status` and `key`.
 A `notice` is delivered once per key. Use a different key for each occurrence, such as
 `deploy/1.4.2`.
 
+## Several copies of a tool
+
+If you run two copies of a tool for high availability, both report the same problems, and the
+first one that recovers would resolve the alert for both. To avoid it, give each copy a name in
+the address that it sends to. It works with every kind of source except `jobs`:
+
+```
+https://alerts.example.com/api/v1/events?copy=app-1
+```
+
+- Both copies share one alert, and it is resolved when every copy that reported it says so. The
+  page of the alert shows which ones still report it.
+- If the copies don't say the same of a problem, the alert shows the most severe of what they
+  still report, and goes to the destinations of that report. As with any alert that changes,
+  a destination that already has it keeps receiving it until it ends.
+- Use a name that stays the same when the copy restarts, such as that of its server, and at
+  most 100 characters.
+- A copy that is removed never says that its problems ended. An alert is closed 48 hours after
+  it ended for another copy, if the ones that still reported it have said nothing in that time.
+  Have your tool repeat its active alerts at least once a day, so that a copy that still sees
+  the problem isn't taken for a removed one.
+- Reports without `copy` count as one more copy. A `resolved` event without it resolves the
+  alert for all of them.
+
+Don't name the copies of tools that already agree on what to send, such as an Alertmanager
+cluster: any of them may send the end of an alert that another one reported.
+
 ## What alerts are about
 
 Alertfold reads from each alert the things that other tools may also report on. The page of
@@ -265,8 +292,18 @@ alerting:
 The body uses plain text because Gatus doesn't escape placeholders, which could produce
 invalid JSON. Keep `errors` as the last line.
 
-`probe` is optional. Use it to tell instances apart when several of them monitor the same
-endpoints.
+`probe` is optional. Use it to tell apart instances that check the same endpoints from
+different places: each one has its own alerts.
+
+Gatus has no high availability mode, so two copies with the same configuration check and
+report everything twice. Keep the same `probe` in both, and
+[name each copy](#several-copies-of-a-tool) in `url`. Gatus reads environment variables there:
+
+```yaml
+    url: https://alerts.example.com/api/v1/events?copy=${GATUS_COPY}
+    default-alert:
+      minimum-reminder-interval: 1h   # says again what is still failing
+```
 
 ### Reading its checks
 
@@ -726,7 +763,8 @@ Respond with any 2xx status to confirm delivery. Otherwise, Alertfold retries th
 The same alert can be delivered more than once, so make your handler idempotent.
 
 If `resolved_at` is later than `last_seen`, the source never reported the resolution and
-the alert was closed by `stale_after_hours`.
+the alert was closed by `stale_after_hours`, or because the only
+[copies](#several-copies-of-a-tool) that still reported it went silent.
 
 An alert that comes back within 30 minutes has a new `id`, and `episode` says which time in
 a row it is. `recurring_since` is when the first of them began.
