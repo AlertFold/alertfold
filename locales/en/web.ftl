@@ -557,3 +557,85 @@ origin-capi = Community blocklist
 origin-cscli = Added by hand
 origin-lists = Other blocklists
 origin-console = CrowdSec console
+
+## Websites
+websites-title = Websites
+websites-all = All websites
+websites-see-all = See websites
+websites-empty-config = No source says how your websites are. Let Alertfold read your Gatus:
+websites-empty-hidden = If it already does, the page is hidden with
+websites-headline-none = No websites yet
+websites-not-asked = The websites could not be asked for. It is tried again on its own.
+websites-outdated = The websites could not be asked for again.
+websites-headline-up = All websites are up
+websites-headline-some = { $count ->
+    [one] { $count } website is up, and nothing is known of the rest
+   *[other] { $count } websites are up, and nothing is known of the rest
+}
+websites-headline-unknown = Nothing is known of the websites now
+websites-headline-down = { $count ->
+    [one] { $count } website is down
+   *[other] { $count } websites are down
+}
+websites-headline-partial = { $count ->
+    [one] { $count } website fails from some places
+   *[other] { $count } websites fail from some places
+}
+websites-wrong = Not well
+websites-no-group = Others
+websites-none-so = There are none like that now.
+websites-only-all = All
+websites-only-down = Down
+websites-only-partial = Only from some places
+websites-only-certificate = Certificate ends soon
+websites-not-read = { $place }: could not be read for { $duration }.
+websites-uptime = Uptime
+websites-uptime-of = Uptime { $uptime }
+websites-response = Response time
+websites-certificate = Certificate
+websites-certificate-over = Ended
+websites-certificates-soon = { $count ->
+    [one] { $count } certificate ends soon
+   *[other] { $count } certificates end soon
+}
+websites-days = { $count ->
+    [one] { $count } day
+   *[other] { $count } days
+}
+websites-state-up = Up
+websites-state-down = Down
+websites-state-down-for = Down for { $duration }
+websites-state-partial = Fails from { $places }
+websites-state-unknown = Not checked lately
+websites-untold-short = no alert
+websites-untold = No alert came for this. Check that its source sends them here.
+websites-no-checks = No checks
+websites-part-down = Down for { $duration }
+websites-part-down-some = { $count ->
+    [one] { $count } website was down
+   *[other] { $count } websites were down
+}
+websites-part-failed = { $failed } of { $count } checks failed
+websites-part-well = All checks went well
+websites-part-took = { $time } on average
+websites-bars = Something failed in { $failed } of { $count } parts of the time
+websites-bars-last = The last time was { $when }: { $what }
+websites-line = Response time from { $place }
+websites-view-down = Does not reach it
+websites-view-last = Last checked { $ago }
+websites-reached = { $share } of { $count } checks went well
+websites-open = Open
+websites-alerts = Alerts
+websites-no-alerts = None in this time.
+websites-lasted = Lasted { $duration }
+websites-still-open = Still open
+websites-failures = Latest failed checks
+websites-no-failures = None in the last two days.
+websites-conditions = What is checked
+websites-condition-met = Met
+websites-condition-failed = Not met
+websites-gone = No source checks this website now.
+websites-band-uptime = { $days ->
+    [one] { $uptime } uptime in 24 hours
+   *[other] { $uptime } uptime in { $days } days
+}

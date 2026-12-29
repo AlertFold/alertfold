@@ -12,6 +12,8 @@ import type { Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
 import { createTranslator } from '../src/lib/i18n'
 import world from '../src/lib/world.json'
+import type { Website } from '../src/lib/types'
+import { conditionsOf, look, path, percent, placeNames } from '../src/lib/websites'
 
 const en = createTranslator(
   'en',
@@ -392,4 +394,50 @@ test('what two alerts share is named, but not all of it', () => {
   expect(shared(flaws(1), en, 'en')).toBe('CVE-0')
   expect(shared(flaws(3), en, 'en')).toBe('CVE-0, CVE-1 and CVE-2')
   expect(shared(flaws(5), en, 'en')).toBe('CVE-0, CVE-1 and 3 more')
+})
+
+describe('the websites', () => {
+  const part = (known: number, up: number, checks: number, ok: number) =>
+    ({ known, up, checks, ok, average: null, slowest: null })
+  test('are never rounded up to all the time', () => {
+    expect(percent(99_999, 100_000, 'en')).toBe('99.99%')
+    expect(percent(60, 60, 'en')).toBe('100%')
+    expect(percent(57, 100, 'en')).toBe('57%')
+    expect(percent(0, 0, 'en')).toBeUndefined()
+  })
+  test('are down if nobody reached them, and in part if somebody did', () => {
+    expect(look(part(0, 0, 0, 0))).toEqual({ look: 'unknown', share: 0 })
+    expect(look(part(60, 60, 120, 120)).look).toBe('up')
+    expect(look(part(60, 60, 120, 90))).toEqual({ look: 'partial', share: 0.25 })
+    expect(look(part(60, 30, 120, 60))).toEqual({ look: 'down', share: 0.5 })
+    expect(look(part(0, 0, 60, 30))).toEqual({ look: 'down', share: 0.5 })
+  })
+  test('have a line that is cut where nothing is known', () => {
+    expect(path([50, 100, null, 0], 100)).toBe('M0.5 50L1.5 0M3.5 100h0')
+    expect(path([null, null], 100)).toBe('')
+  })
+  test('are read from places that can be told apart', () => {
+    const watchers = [
+      { source: 'a', place: 'Lisbon' },
+      { source: 'b', place: 'Lisbon' },
+      { source: 'c', place: 'c' },
+    ]
+    expect([...placeNames(watchers).values()]).toEqual(['Lisbon (a)', 'Lisbon (b)', 'c'])
+  })
+  test('say each condition once, with what fails', () => {
+    const view = (text: string, ok: boolean, up: boolean | null = ok) =>
+      ({ up, conditions: [{ text, ok }] }) as Website['views'][number]
+    const views = [view('[STATUS] == 200', true), view('[STATUS] (502) == 200', false)]
+    expect(conditionsOf({ views })).toEqual([{ text: '[STATUS] (502) == 200', ok: false }])
+    const old = view('[STATUS] (502) == 200', false, null)
+    expect(conditionsOf({ views: [views[0], old] })).toEqual([{ text: '[STATUS] == 200', ok: true }])
+    expect(conditionsOf({ views: [old] })).toEqual([{ text: '[STATUS] == 200', ok: null }])
+    const texts = (...all: string[]) => conditionsOf({ views: all.map((text) => view(text, false, null)) })
+    // What it was asked for may have parentheses too.
+    expect(texts('[BODY] == pat(*a (b)*)', '[BODY] (none (x)) == pat(*a (c)*)').map(({ text }) => text)).toEqual([
+      '[BODY] == pat(*a (b)*)',
+      '[BODY] == pat(*a (c)*)',
+    ])
+    expect(texts('[CERTIFICATE_EXPIRATION] > 48h', '[CERTIFICATE_EXPIRATION] (3600000) > 48h (172800000)')).toHaveLength(1)
+  })
 })

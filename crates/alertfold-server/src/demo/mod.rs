@@ -7,6 +7,7 @@
 
 mod metrics;
 mod story;
+mod websites;
 
 use std::{
     net::SocketAddr,
@@ -130,11 +131,15 @@ impl Round {
                 store.ingest(&activity, Vec::new(), last).await?;
             }
         }
+        websites::month_before(&*store, &config.settings, start).await?;
         let (stop, stopped) = watch::channel(false);
         let (app, tasks) = App::start(config.access, config.settings, store, &stopped).await?;
         let mut meter = Meter::default();
         for engine in &app.engines {
             meter.day_before(engine, start);
+        }
+        for reader in &app.readers {
+            reader.take(1, start);
         }
         Ok(Self {
             app,
@@ -167,6 +172,10 @@ impl Round {
             What::Metrics => {
                 for engine in &self.app.engines {
                     self.meter.minute(engine, now);
+                }
+                websites::minute(&*self.app.store, &self.app.settings, now).await?;
+                for reader in &self.app.readers {
+                    reader.take(1, now);
                 }
             }
             What::Tells(event) => {
@@ -292,7 +301,7 @@ mod tests {
             let alike = tallies.iter().filter(|t| t.status == status);
             alike.map(|t| t.count).sum::<usize>()
         };
-        assert!((5..=10).contains(&count(Status::Open)));
+        assert!((5..=11).contains(&count(Status::Open)));
         assert!(count(Status::Resolved) > 300 && count(Status::Notice) > 1_000);
 
         let filter = Filter::default();

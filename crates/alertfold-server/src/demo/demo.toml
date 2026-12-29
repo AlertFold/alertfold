@@ -13,6 +13,20 @@ token = { env = "TOKEN" }
 name = "gatus"
 kind = "gatus"
 token = { env = "TOKEN" }
+# Never read: the demo makes up what it would say.
+[sources.read]
+url = "http://gatus.invalid"
+place = "Lisbon"
+open = "https://status.example.com"
+
+[[sources]]
+name = "gatus-singapore"
+kind = "gatus"
+token = { env = "TOKEN" }
+[sources.read]
+url = "http://gatus-singapore.invalid"
+place = "Singapore"
+open = "https://status.example.com"
 
 [[sources]]
 name = "beszel"

@@ -152,8 +152,11 @@ impl From<reqwest::Error> for ChannelError {
 
 /// For every request to a channel.
 pub fn http_client() -> reqwest::Result<reqwest::Client> {
+    http_builder().build()
+}
+
+pub fn http_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
-        .build()
 }

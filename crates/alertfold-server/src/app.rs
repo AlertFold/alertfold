@@ -40,6 +40,7 @@ use crate::{
             watch::{Audience, Listens},
         },
         crowdsec::health::Engine,
+        websites::reader::Reader,
     },
     routing,
     settings::{Destination, Secret, Settings, Source, SourceKind},
@@ -66,6 +67,8 @@ pub struct App {
     groupings: Vec<Arc<Grouping>>,
     /// Each CrowdSec that says how it is doing.
     pub engines: Vec<Arc<Engine>>,
+    /// Each source that is read to know how the websites are.
+    pub readers: Vec<Arc<Reader>>,
     pub jobs: Jobs,
     /// When the playground last sent something.
     pub last_test: Mutex<Option<Instant>>,
@@ -174,7 +177,7 @@ impl App {
         store.rename(known.clone()).await?;
 
         let mut tasks = JoinSet::new();
-        let mut engines = Vec::new();
+        let (mut engines, mut readers) = (Vec::new(), Vec::new());
         for source in &settings.sources {
             if let Some(url) = &source.metrics_url {
                 let engine = Arc::new(Engine::new(source.name.clone(), url.clone()));
@@ -182,6 +185,14 @@ impl App {
                     tasks.spawn(Arc::clone(&engine).run(http.clone(), stop.clone()));
                 }
                 engines.push(engine);
+            }
+            // Nobody would see it if the page is hidden.
+            if let Some(read) = source.read.as_ref().filter(|_| settings.pages.websites) {
+                let reader = Arc::new(Reader::new(source.name.clone(), read.clone()));
+                if !settings.demo {
+                    tasks.spawn(Arc::clone(&reader).run(store.clone(), stop.clone()));
+                }
+                readers.push(reader);
             }
         }
         tasks.spawn(wake(store.clone(), bells.clone(), stop.clone()));
@@ -197,6 +208,7 @@ impl App {
             channels,
             groupings,
             engines,
+            readers,
             jobs: Jobs::default(),
             last_test: Mutex::default(),
             inboxes,
@@ -563,10 +575,14 @@ async fn wake(store: Arc<dyn Store>, bells: Vec<Arc<Notify>>, mut stop: watch::R
 async fn prune(store: Arc<dyn Store>, days: u32, mut stop: watch::Receiver<bool>) {
     while !*stop.borrow() {
         let before = Timestamp::now().checked_sub(SignedDuration::from_hours(i64::from(days) * 24));
-        match store.prune(before.unwrap_or(Timestamp::MIN)).await {
+        let before = before.unwrap_or(Timestamp::MIN);
+        match store.prune(before).await {
             Ok(0) => {}
             Ok(count) => info!(count, "deleted old incidents"),
             Err(error) => warn!(%error, "cannot delete old incidents"),
+        }
+        if let Err(error) = store.prune_checks(before, Timestamp::now()).await {
+            warn!(%error, "cannot delete old checks");
         }
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(3_600)) => {}

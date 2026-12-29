@@ -5,7 +5,7 @@ mod beszel;
 pub mod crowdsec;
 pub mod diun;
 pub mod fail2ban;
-mod gatus;
+pub mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
@@ -133,6 +133,7 @@ mod tests {
             allowed_destinations: None,
             stale_after_hours: None,
             metrics_url: None,
+            read: None,
             jobs: Vec::new(),
         }
     }
