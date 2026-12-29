@@ -1,0 +1,105 @@
+# A short look at what a pull request changes, without the images of ClusterFuzzLite, which
+# compile everything each time. The long one of each week is `cflite-batch.yml`.
+name: Fuzz
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      # Only the code: no target reads the templates or the fixtures of the tests.
+      # The fuzzers have their own lock file, in fuzz.
+      - crates/**/*.rs
+      # What no target runs. That it compiles is seen in ci.yml.
+      - '!crates/*/tests/**'
+      - '!crates/*/examples/**'
+      - '!crates/alertfold-server/src/demo/**'
+      - crates/**/Cargo.toml
+      - fuzz/**
+      - Cargo.toml
+      - .github/workflows/fuzz.yml
+  # Only main saves what the pull requests read: the dependencies when they change, and
+  # twice a week what was found, as a cache that nobody reads is deleted after a week.
+  push:
+    branches: [main]
+    paths: [fuzz/**, .github/workflows/fuzz.yml]
+  schedule:
+    - cron: '45 2 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The one of .clusterfuzzlite/Dockerfile.
+  RUSTUP_TOOLCHAIN: nightly-2026-11-07
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  # cargo-fuzz comes compiled for musl, and would build for it too.
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-fuzz
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      # The same options as in .clusterfuzzlite/build.sh.
+      - run: cargo fuzz build --target "$TARGET" -O --debug-assertions --codegen-units 16
+      - name: Run all the fuzzers at once
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && 30 || 300 }}
+        run: |
+          mkdir -p fuzz/artifacts
+          declare -A running
+          for target in $(cargo fuzz list); do
+            mkdir -p "fuzz/corpus/$target" "fuzz/corpus_seeds/$target"
+            "fuzz/target/$TARGET/release/$target" "fuzz/corpus/$target" "fuzz/corpus_seeds/$target" \
+              -max_total_time="$SECONDS_EACH" -timeout=25 -rss_limit_mb=2560 -print_final_stats=1 \
+              -artifact_prefix="fuzz/artifacts/$target-" > "$RUNNER_TEMP/$target.log" 2>&1 &
+            running[$target]=$!
+          done
+          failed=0
+          for target in "${!running[@]}"; do
+            if wait "${running[$target]}"; then
+              echo "$target: $(grep -E 'INITED|stat::number_of_executed_units' "$RUNNER_TEMP/$target.log" | tr -s '\n ' ' ')"
+            else
+              failed=1
+              echo "::error::$target found something"
+              tail -n 60 "$RUNNER_TEMP/$target.log"
+            fi
+          done
+          exit "$failed"
+      - name: Upload what made them fail
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+      # Without the inputs that add nothing to the others.
+      - name: Make the corpus smaller
+        if: github.event_name != 'pull_request'
+        run: for target in $(cargo fuzz list); do cargo fuzz cmin --target "$TARGET" -O --debug-assertions --codegen-units 16 "$target"; done
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}

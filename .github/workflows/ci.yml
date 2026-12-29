@@ -63,19 +63,27 @@ jobs:
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: nextest,cargo-llvm-cov
-      - name: Clippy
+      # Each one compiles a few large crates, mostly on one core and in its own folder, so
+      # Clippy ends when the tests begin. Many of these wait more than they compute, so there
+      # are two for each core.
+      - name: Clippy and tests
         run: |
           mkdir -p target
-          if ! cargo clippy --workspace --all-targets --locked --message-format=json -- -D warnings > target/clippy-report.json; then
+          cargo clippy --workspace --all-targets --locked --message-format=json -- -D warnings > target/clippy-report.json &
+          clippy=$!
+          failed=0
+          cargo llvm-cov --no-report nextest --workspace --locked --test-threads "$(( $(nproc) * 2 ))" || failed=1
+          if ! wait "$clippy"; then
             jq -r 'select(.reason == "compiler-message") | .message.rendered' target/clippy-report.json
-            exit 1
+            failed=1
           fi
-      - run: cargo llvm-cov --no-report nextest --workspace --locked
+          exit "$failed"
       - run: cargo llvm-cov test --no-report -p alertfold-sdk --no-default-features --lib --locked
       - run: |
           mkdir -p target/llvm-cov
           cargo llvm-cov report --lcov --output-path target/llvm-cov/rust.lcov
-      - run: cargo test --doc --workspace --locked
+      # Only the SDK has examples that run. Main looks at all, in case the server gets one.
+      - run: cargo test --doc ${{ github.event_name == 'pull_request' && '-p alertfold-sdk' || '--workspace' }} --locked
       - run: >-
           node --test --experimental-test-coverage
           --test-reporter=spec --test-reporter-destination=stdout
