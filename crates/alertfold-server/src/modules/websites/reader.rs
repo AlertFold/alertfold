@@ -1,0 +1,439 @@
+//! Asks a tool what it knows of the websites that it checks. It may be several copies of
+//! the same program, each with its own history: all of them are asked, and what they say
+//! is kept together.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use jiff::Timestamp;
+use reqwest::Url;
+use serde::{Serialize, de::DeserializeOwned};
+use tokio::{sync::watch, task::JoinSet};
+use tracing::warn;
+
+use crate::{
+    channels::{http_builder, http_client},
+    checks::{KEPT, Reading},
+    settings::{Copies, Read},
+    sources::gatus::{Endpoint, certificates},
+    store::Store,
+};
+
+const MAX_BODY: usize = 16 * 1024 * 1024;
+/// How many checks of each website are asked for each time. If some are missing, they are
+/// asked for apart.
+const FEW: usize = 20;
+/// How many are asked for at once then, and how many times: two weeks of one each minute.
+const MANY: usize = 500;
+const MAX_PAGES: usize = 40;
+
+/// A source that is read.
+pub struct Reader {
+    pub source: String,
+    pub settings: Read,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    read_at: Option<Timestamp>,
+    /// How many copies there were the last time.
+    copies: usize,
+    problems: BTreeMap<String, Problem>,
+}
+
+/// Something that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ReadProblem"))]
+pub struct Problem {
+    /// Its address, or none if there is no copy at all.
+    pub copy: Option<String>,
+    pub error: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub since: Timestamp,
+}
+
+/// How a source is doing.
+pub struct State {
+    /// When one of its copies last answered.
+    pub read_at: Option<Timestamp>,
+    pub copies: usize,
+    pub problems: Vec<Problem>,
+}
+
+/// One of the programs that answer for a source.
+#[derive(Clone)]
+struct Copy {
+    name: String,
+    /// Without a slash at the end.
+    base: String,
+    http: reqwest::Client,
+    sign_in: Option<(String, String)>,
+}
+
+/// By website and copy.
+type Known = HashMap<(String, String), Timestamp>;
+
+/// What stays from one time to the next.
+struct Memory {
+    /// The last check that is kept, with all those before it.
+    known: Known,
+    clients: HashMap<SocketAddr, reqwest::Client>,
+    plain: reqwest::Client,
+}
+
+impl Reader {
+    pub fn new(source: String, settings: Read) -> Self {
+        Self {
+            source,
+            settings,
+            seen: Mutex::default(),
+        }
+    }
+
+    /// What people call where it checks from.
+    pub fn place(&self) -> &str {
+        self.settings.place.as_deref().unwrap_or(&self.source)
+    }
+
+    pub fn state(&self) -> State {
+        let seen = self.lock();
+        State {
+            read_at: seen.read_at,
+            copies: seen.copies,
+            problems: seen.problems.values().cloned().collect(),
+        }
+    }
+
+    pub async fn run(self: Arc<Self>, store: Arc<dyn Store>, mut stop: watch::Receiver<bool>) {
+        let mut memory = None;
+        while !*stop.borrow() {
+            tokio::select! {
+                () = self.read(&store, &mut memory) => {}
+                _ = stop.changed() => break,
+            }
+            tokio::select! {
+                () = tokio::time::sleep(self.settings.every.duration()) => {}
+                _ = stop.changed() => {}
+            }
+        }
+    }
+
+    /// As if this had been said, for the demo.
+    pub fn take(&self, copies: usize, now: Timestamp) {
+        self.settle(copies, copies, BTreeMap::new(), now);
+    }
+
+    async fn read(&self, store: &Arc<dyn Store>, memory: &mut Option<Memory>) {
+        let now = Timestamp::now();
+        let memory = match memory {
+            Some(memory) => memory,
+            None => match Memory::new(&self.source, &**store).await {
+                Ok(new) => memory.insert(new),
+                Err(error) => {
+                    self.settle(0, 0, BTreeMap::from([(String::new(), error)]), now);
+                    return;
+                }
+            },
+        };
+        let mut problems = BTreeMap::new();
+        let copies = match self.copies(memory).await {
+            Ok(copies) => copies,
+            Err(error) => {
+                self.settle(0, 0, BTreeMap::from([(String::new(), error)]), now);
+                return;
+            }
+        };
+        let mut asked = JoinSet::new();
+        for copy in &copies {
+            let copy = copy.clone();
+            asked.spawn(async move {
+                let said = copy.websites(now).await;
+                (copy, said)
+            });
+        }
+        let mut answered = 0;
+        // Together, because the first time that a website is seen all its history is taken.
+        let mut sites: BTreeMap<String, Vec<(Copy, Endpoint, Option<Timestamp>)>> = BTreeMap::new();
+        while let Some(done) = asked.join_next().await {
+            let Ok((copy, said)) = done else { continue };
+            match said {
+                Ok(said) => {
+                    answered += 1;
+                    for (endpoint, certificate) in said {
+                        let all = sites.entry(endpoint.key.clone()).or_default();
+                        all.push((copy.clone(), endpoint, certificate));
+                    }
+                }
+                Err(error) => {
+                    problems.insert(copy.name, error);
+                }
+            }
+        }
+        let known_sites: BTreeSet<_> = memory.known.keys().map(|(site, _)| site.clone()).collect();
+        let mut readings = Vec::new();
+        let mut new = Known::new();
+        for (site, all) in sites {
+            let is_known = known_sites.contains(&site);
+            for (copy, endpoint, certificate) in all {
+                let which = (site.clone(), copy.name.clone());
+                let from = memory.known.get(&which).copied().or_else(|| {
+                    let kept = now.checked_sub(KEPT).ok();
+                    kept.filter(|_| is_known)
+                });
+                let more = match copy.before(&endpoint, from).await {
+                    Ok(more) => more,
+                    Err(error) => {
+                        // Not even the last ones, or nobody would know that some are missing.
+                        problems.insert(copy.name.clone(), error);
+                        continue;
+                    }
+                };
+                let mut reading = endpoint.read(&copy.name);
+                let old = more
+                    .into_iter()
+                    .flat_map(|more| more.read(&copy.name).checks);
+                reading.checks.extend(old);
+                reading.certificate_until = certificate;
+                if let Some(last) = reading.checks.iter().map(|check| check.at).max() {
+                    new.insert(which, last);
+                }
+                // The checks of all the copies have to be there before any is old.
+                match readings.last_mut() {
+                    Some(last) if is_same(last, &reading) => join(last, reading),
+                    _ => readings.push(reading),
+                }
+            }
+            if readings.iter().map(|one| one.checks.len()).sum::<usize>() >= MANY
+                && !self
+                    .keep(&**store, &mut readings, &mut new, memory, now)
+                    .await
+            {
+                return;
+            }
+        }
+        if !self
+            .keep(&**store, &mut readings, &mut new, memory, now)
+            .await
+        {
+            return;
+        }
+        self.settle(copies.len(), answered, problems, now);
+    }
+
+    /// Some at a time, so that the alerts do not have to wait for all of them.
+    async fn keep(
+        &self,
+        store: &dyn Store,
+        readings: &mut Vec<Reading>,
+        new: &mut Known,
+        memory: &mut Memory,
+        now: Timestamp,
+    ) -> bool {
+        let readings = std::mem::take(readings);
+        match store.keep_checks(&self.source, readings, now).await {
+            Ok(()) => {
+                memory.known.extend(new.drain());
+                true
+            }
+            Err(error) => {
+                warn!(source = self.source, %error, "cannot keep the checks");
+                false
+            }
+        }
+    }
+
+    async fn copies(&self, memory: &mut Memory) -> Result<Vec<Copy>, String> {
+        let settings = &self.settings;
+        let sign_in = settings.username.clone().zip(settings.password.as_ref());
+        let sign_in = sign_in.map(|(name, password)| (name, password.expose().to_owned()));
+        let copy = |name: String, url: &str, http: reqwest::Client| Copy {
+            name,
+            base: url.trim_end_matches('/').to_owned(),
+            http,
+            sign_in: sign_in.clone(),
+        };
+        if settings.copies == Copies::One {
+            let all = settings.addresses().map(|url| {
+                let name = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+                copy(
+                    name.trim_end_matches('/').to_owned(),
+                    url,
+                    memory.plain.clone(),
+                )
+            });
+            return Ok(all.collect());
+        }
+        let Some(url) = &settings.url else {
+            return Ok(Vec::new());
+        };
+        let parsed = Url::parse(url).map_err(|error| error.to_string())?;
+        let host = parsed.host_str().unwrap_or_default().to_owned();
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let found = tokio::net::lookup_host((host.trim_matches(['[', ']']), port)).await;
+        let found = found.map_err(|error| format!("cannot look up its name: {error}"))?;
+        let found: BTreeSet<SocketAddr> = found.collect();
+        if found.is_empty() {
+            return Err("its name has no address".to_owned());
+        }
+        memory.clients.retain(|address, _| found.contains(address));
+        let mut copies = Vec::new();
+        for address in found {
+            let client = match memory.clients.get(&address) {
+                Some(client) => client.clone(),
+                None => {
+                    // The name is still what it is asked for, and what its certificate says.
+                    let client = http_builder().resolve(&host, address).build();
+                    let client = client.map_err(|error| error.to_string())?;
+                    memory.clients.insert(address, client.clone());
+                    client
+                }
+            };
+            copies.push(copy(address.ip().to_string(), url, client));
+        }
+        Ok(copies)
+    }
+
+    fn settle(
+        &self,
+        copies: usize,
+        answered: usize,
+        problems: BTreeMap<String, String>,
+        now: Timestamp,
+    ) {
+        let mut seen = self.lock();
+        for (copy, error) in &problems {
+            if !seen.problems.contains_key(copy) {
+                warn!(
+                    source = self.source,
+                    copy, error, "cannot read the websites"
+                );
+            }
+        }
+        let since = |copy: &String| seen.problems.get(copy).map_or(now, |before| before.since);
+        let problems = problems.into_iter().map(|(copy, error)| {
+            let problem = Problem {
+                error,
+                since: since(&copy),
+                copy: Some(copy.clone()).filter(|copy| !copy.is_empty()),
+            };
+            (copy, problem)
+        });
+        let problems = problems.collect();
+        seen.problems = problems;
+        seen.copies = copies;
+        if answered > 0 {
+            seen.read_at = Some(now);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Memory {
+    async fn new(source: &str, store: &dyn Store) -> Result<Self, String> {
+        let known = store.last_checks(source).await;
+        let known = known.map_err(|error| error.to_string())?.into_iter();
+        Ok(Self {
+            known: known.map(|(site, copy, at)| ((site, copy), at)).collect(),
+            clients: HashMap::new(),
+            plain: http_client().map_err(|error| error.to_string())?,
+        })
+    }
+}
+
+fn is_same(one: &Reading, other: &Reading) -> bool {
+    one.site == other.site
+}
+
+/// What another copy says of the same website.
+fn join(one: &mut Reading, other: Reading) {
+    let is_newer = |a: &Reading, b: &Reading| {
+        let last = |reading: &Reading| reading.checks.iter().map(|check| check.at).max();
+        last(a) > last(b)
+    };
+    if is_newer(&other, one) {
+        one.conditions = other.conditions;
+    }
+    one.certificate_until = one.certificate_until.or(other.certificate_until);
+    one.checks.extend(other.checks);
+}
+
+impl Copy {
+    /// Each website with its last checks, and until when its certificate is good.
+    async fn websites(&self, now: Timestamp) -> Result<Vec<(Endpoint, Option<Timestamp>)>, String> {
+        let path = format!("/api/v1/endpoints/statuses?page=1&pageSize={FEW}");
+        let all: Vec<Endpoint> = self.json(&path).await?;
+        // It may not have metrics, and it is not a problem.
+        let metrics = self.get("/metrics").await.unwrap_or_default();
+        let mut until = certificates(&String::from_utf8_lossy(&metrics), now);
+        let all = all.into_iter().map(|endpoint| {
+            let until = until.remove(&endpoint.key);
+            (endpoint, until)
+        });
+        Ok(all.collect())
+    }
+
+    /// The checks that there were between `from` and those of `endpoint`, or all that
+    /// there were.
+    async fn before(
+        &self,
+        endpoint: &Endpoint,
+        from: Option<Timestamp>,
+    ) -> Result<Vec<Endpoint>, String> {
+        let reaches = |some: &Endpoint| {
+            some.oldest()
+                .is_none_or(|oldest| from.is_some_and(|from| oldest <= from))
+        };
+        let mut found = Vec::new();
+        if endpoint.count() < FEW || reaches(endpoint) {
+            return Ok(found);
+        }
+        let key: String = form_urlencoded::byte_serialize(endpoint.key.as_bytes()).collect();
+        for page in 1..=MAX_PAGES {
+            let path = format!("/api/v1/endpoints/{key}/statuses?page={page}&pageSize={MANY}");
+            let some: Endpoint = self.json(&path).await?;
+            let is_last = some.count() < MANY || reaches(&some);
+            found.push(some);
+            if is_last {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    async fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        let body = self.get(path).await?;
+        serde_json::from_slice(&body).map_err(|_| "what it answered is not from Gatus".to_owned())
+    }
+
+    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        // Without the address, which is already known.
+        let failed = |error: reqwest::Error| {
+            let error = error.without_url();
+            let cause = std::error::Error::source(&error).map(|cause| format!(": {cause}"));
+            format!("{error}{}", cause.unwrap_or_default())
+        };
+        let mut request = self.http.get(format!("{}{path}", self.base));
+        if let Some((name, password)) = &self.sign_in {
+            request = request.basic_auth(name, Some(password));
+        }
+        let response = request.send().await;
+        let mut response = response
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(failed)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_BODY {
+                return Err("it answered too much".to_owned());
+            }
+        }
+        Ok(body)
+    }
+}

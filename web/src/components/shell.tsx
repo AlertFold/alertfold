@@ -6,6 +6,7 @@ import {
   Bell,
   ChartColumn,
   Check,
+  Globe,
   Languages,
   type LucideIcon,
   Moon,
@@ -73,6 +74,14 @@ export function Shell() {
               notice={worst && { severity: worst, count: open, text: t('nav-open-notice', { count: open }) }}
             />
             <Item to="/trends" icon={ChartColumn} title={t('nav-trends')} active={pathname === '/trends'} />
+            {data?.websites && (
+              <Item
+                to="/websites"
+                icon={Globe}
+                title={t('websites-title')}
+                active={inside(pathname, '/websites')}
+              />
+            )}
             {hasSoftware(data) && (
               <Item to="/software" icon={Package} title={t('software-title')} active={pathname === '/software'} />
             )}
@@ -221,7 +230,7 @@ const inside = (pathname: string, area: string) =>
   pathname === area || pathname.startsWith(`${area}/`)
 
 function Item(props: {
-  to: '/' | '/alerts' | '/trends' | '/software' | '/attacks' | '/config'
+  to: '/' | '/alerts' | '/trends' | '/websites' | '/software' | '/attacks' | '/config'
   icon: LucideIcon
   title: string
   active: boolean

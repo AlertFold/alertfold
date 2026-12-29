@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::{api, app::App, sources::crowdsec::rule};
+use crate::{api, app::App, samples::Sample, sources::crowdsec::rule};
 
 const EVERY: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -445,71 +445,6 @@ impl Reading {
             (read + logs.read, understood + logs.understood)
         })
     }
-}
-
-/// A line of the format of Prometheus.
-struct Sample<'a> {
-    name: &'a str,
-    labels: BTreeMap<&'a str, String>,
-    value: f64,
-}
-
-impl<'a> Sample<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
-        let line = line.trim();
-        if line.starts_with('#') {
-            return None;
-        }
-        let end = line.find(['{', ' '])?;
-        let (name, mut rest) = line.split_at(end);
-        let mut labels = BTreeMap::new();
-        if let Some(inside) = rest.strip_prefix('{') {
-            rest = inside;
-            loop {
-                rest = rest.trim_start_matches([',', ' ']);
-                if let Some(after) = rest.strip_prefix('}') {
-                    rest = after;
-                    break;
-                }
-                let (label, after) = rest.split_once("=\"")?;
-                let (value, after) = quoted(after)?;
-                labels.insert(label, value);
-                rest = after;
-            }
-        }
-        let value = rest.split_whitespace().next()?.parse().ok()?;
-        Some(Self {
-            name,
-            labels,
-            value,
-        })
-    }
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "it counts things, and `as` keeps to the limits"
-    )]
-    fn count(&self) -> u64 {
-        self.value as u64
-    }
-}
-
-/// The text until its closing quote, and what is after it.
-fn quoted(text: &str) -> Option<(String, &str)> {
-    let mut value = String::new();
-    let mut chars = text.char_indices();
-    while let Some((at, char)) = chars.next() {
-        match char {
-            '"' => return Some((value, &text[at + 1..])),
-            '\\' => match chars.next()?.1 {
-                'n' => value.push('\n'),
-                other => value.push(other),
-            },
-            other => value.push(other),
-        }
-    }
-    None
 }
 
 /// For the pages.

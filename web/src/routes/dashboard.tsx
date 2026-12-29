@@ -7,6 +7,7 @@ import { Legend } from '@/components/severity'
 import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
+import { WebsitesBand } from '@/components/websites'
 import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
 import { listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
@@ -69,6 +70,7 @@ export function Dashboard() {
             <p className="pt-3 text-sm text-muted-foreground">{t('dashboard-truncated')}</p>
           )}
         </Panel>
+        {overview?.websites && <WebsitesBand days={days} />}
         {modulesOf(overview).some(({ id }) => id === 'attacks') && <AttacksBand days={days} />}
       </div>
     </Area>

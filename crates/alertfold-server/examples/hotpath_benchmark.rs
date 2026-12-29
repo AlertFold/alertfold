@@ -14,7 +14,7 @@ use alertfold::{
     grouping::{Grouping, GroupingConfig},
     incident::Group,
     routing,
-    settings::{Destination, Job, Route, Server, Settings, Silence, Source, SourceKind},
+    settings::{Destination, Job, Pages, Route, Server, Settings, Silence, Source, SourceKind},
     sources,
     store::{Filter, Next, Routed, Sqlite, Store},
     subjects::Known,
@@ -57,6 +57,7 @@ fn source(name: &str) -> Result<Source, Box<dyn Error>> {
         allowed_destinations: None,
         stale_after_hours: None,
         metrics_url: None,
+        read: None,
         jobs,
     })
 }
@@ -127,6 +128,7 @@ fn settings(sources: Vec<Source>) -> Settings {
             aliases: vec!["10.20.0.21".to_owned()],
             sites: vec!["shop.example.com".to_owned()],
         }],
+        pages: Pages::default(),
         demo: false,
     }
 }

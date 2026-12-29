@@ -1,0 +1,303 @@
+//! From what a Gatus says of its websites to what the page gets.
+
+#![allow(clippy::unwrap_used, reason = "the helpers are test code too")]
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use alertfold::{
+    app::App,
+    config::Config,
+    http,
+    settings::Secret,
+    store::{Sqlite, Store},
+};
+use alertfold_sdk::{Details, Event, Nature, Severity};
+use jiff::{SignedDuration, Timestamp};
+use serde_json::{Value, json};
+use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use wiremock::{
+    Mock, MockServer, Request, Respond, ResponseTemplate,
+    matchers::{any, basic_auth},
+};
+
+/// The checks of one website, the oldest first, as Gatus gives them.
+#[derive(Clone, Default)]
+struct Gatus {
+    checks: Arc<Mutex<Vec<Value>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Gatus {
+    /// One each minute until now, that go well or not by how many minutes ago they were.
+    fn new(minutes: i64, seconds: i64, ok: impl Fn(i64) -> bool) -> Self {
+        let now = Timestamp::now() - SignedDuration::from_secs(seconds);
+        let checks = (0..minutes).rev().map(|ago| {
+            let ok = ok(ago);
+            json!({
+                "timestamp": now - SignedDuration::from_mins(ago),
+                "duration": 120_000_000,
+                "success": ok,
+                "conditionResults": [{"condition": "[STATUS] == 200", "success": ok}],
+            })
+        });
+        Self {
+            checks: Arc::new(Mutex::new(checks.collect())),
+            asked: Arc::default(),
+        }
+    }
+}
+
+impl Respond for Gatus {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(request.url.path().to_owned());
+        let query: HashMap<_, _> = request.url.query_pairs().into_owned().collect();
+        let number = |name: &str| query.get(name).map_or(1, |n| n.parse::<usize>().unwrap());
+        let (page, size) = (number("page"), number("pageSize"));
+        let checks = self.checks.lock().unwrap();
+        let end = checks.len().saturating_sub((page - 1) * size);
+        let results = &checks[end.saturating_sub(size)..end];
+        let shop = json!({
+            "name": "Shop", "group": "Apps", "key": "apps_shop", "results": results,
+        });
+        match request.url.path() {
+            "/metrics" => ResponseTemplate::new(200).set_body_string(
+                "gatus_results_certificate_expiration_seconds{key=\"apps_shop\"} 864000\n",
+            ),
+            "/api/v1/endpoints/statuses" => ResponseTemplate::new(200).set_body_json([shop]),
+            "/api/v1/endpoints/apps_shop/statuses" => {
+                ResponseTemplate::new(200).set_body_json(shop)
+            }
+            _ => ResponseTemplate::new(404),
+        }
+    }
+}
+
+async fn serve(gatus: &Gatus) -> MockServer {
+    let server = MockServer::start().await;
+    let mock = Mock::given(any()).and(basic_auth("alertfold", "a-password-of-gatus"));
+    mock.respond_with(gatus.clone()).mount(&server).await;
+    server
+}
+
+struct Running {
+    address: SocketAddr,
+    app: Arc<App>,
+    _stop: watch::Sender<bool>,
+    _tasks: JoinSet<()>,
+}
+
+/// With what each source has in `read`, if it is read.
+async fn start(store: &Arc<dyn Store>, sources: &[(&str, Option<String>)], web: &str) -> Running {
+    let mut text = format!("[web]\nno_password = true\n{web}\n");
+    for (name, read) in sources {
+        text += &format!(
+            "[[sources]]\nname = \"{name}\"\nkind = \"gatus\"\ntoken = {{ env = \"{name}\" }}\n"
+        );
+        if let Some(read) = read {
+            text += &format!(
+                "[sources.read]\n{read}\nusername = \"alertfold\"\npassword = {{ env = \"GATUS\" }}\n"
+            );
+        }
+    }
+    let config = Config::parse(&text).unwrap();
+    let config = config.with_secrets(|secret| {
+        let name = format!("{secret:?}");
+        Ok(if name.contains("GATUS") {
+            Secret::from("a-password-of-gatus")
+        } else {
+            Secret::from(&*format!("{name}-0123456789-0123456789-0123456789"))
+        })
+    });
+    let config = config.unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let started = App::start(config.access, config.settings, Arc::clone(store), &stopped);
+    let (app, tasks) = started.await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = http::router(Arc::clone(&app));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Running {
+        address,
+        app,
+        _stop: stop,
+        _tasks: tasks,
+    }
+}
+
+impl Running {
+    async fn get(&self, path: &str) -> Value {
+        let response = reqwest::get(format!("http://{}{path}", self.address));
+        response.await.unwrap().json().await.unwrap()
+    }
+
+    /// Once all the sources have been read.
+    async fn page(&self, days: u32) -> Value {
+        for _ in 0..600 {
+            let page = self.get(&format!("/api/v1/websites?days={days}")).await;
+            let mut watchers = page["watchers"].as_array().unwrap().iter();
+            if watchers.all(|one| one["read_at"].is_string() || one["problems"] != json!([])) {
+                return page;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the sources were not read")
+    }
+}
+
+fn store() -> Arc<dyn Store> {
+    Arc::new(Sqlite::in_memory().unwrap())
+}
+
+#[tokio::test]
+async fn two_copies_and_another_place_are_one_website() {
+    // One of the copies started yesterday, and the other one has not reached it lately.
+    let (one, other) = (
+        Gatus::new(26 * 60, 5, |_| true),
+        Gatus::new(4 * 24 * 60, 25, |ago| ago > 10),
+    );
+    let away = Gatus::new(60, 15, |ago| ago > 30);
+    let (a, b, c) = (serve(&one).await, serve(&other).await, serve(&away).await);
+    let both = format!(
+        "place = \"Lisbon\"\nurls = [\"{}\", \"{}/\"]\nopen = \"https://status.example.com\"",
+        a.uri(),
+        b.uri()
+    );
+    let away = format!("url = \"{}\"", c.uri());
+    let store = store();
+    let running = start(&store, &[("near", Some(both)), ("far", Some(away))], "").await;
+
+    let page = running.page(7).await;
+    assert_eq!(page["watchers"][0]["place"], "Lisbon");
+    assert_eq!(page["watchers"][0]["copies"], 2);
+    assert_eq!(page["watchers"][1]["place"], "far");
+    let shop = &page["websites"][0];
+    assert_eq!(page["websites"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&shop["name"], &shop["group"]),
+        (&json!("Shop"), &json!("Apps"))
+    );
+    assert_eq!(shop["state"], "partial");
+    assert_eq!(shop["views"][0]["up"], true);
+    assert_eq!(shop["views"][1]["up"], false);
+    assert_eq!(shop["views"][1]["why"], "[STATUS] == 200");
+    assert_eq!(shop["certificate_soon"], true);
+    // All the history of both, and each check once.
+    let all = 26 * 60 + 4 * 24 * 60 + 60;
+    assert_eq!(shop["total"]["checks"], all);
+    assert_eq!(shop["total"]["ok"], all - 11 - 31);
+    // Somebody always reached it.
+    assert_eq!(shop["total"]["up"], shop["total"]["known"]);
+    let known = shop["total"]["known"].as_i64().unwrap();
+    assert!(
+        (4 * 24 * 60 - 2..=4 * 24 * 60 + 1).contains(&known),
+        "{known}"
+    );
+    assert_eq!(running.get("/api/v1/overview").await["websites"], true);
+
+    let one = running.get("/api/v1/websites/apps_shop?days=1").await;
+    assert_eq!(one["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(one["failures"].as_array().unwrap().len(), 11 + 31);
+    let missing = reqwest::get(format!("http://{}/api/v1/websites/no", running.address));
+    assert_eq!(missing.await.unwrap().status(), 404);
+
+    // After a restart, nothing is counted twice, and the old checks are not asked for.
+    drop(running);
+    other.asked.lock().unwrap().clear();
+    let (both, away) = (
+        format!("urls = [\"{}\", \"{}\"]", a.uri(), b.uri()),
+        format!("url = \"{}\"", c.uri()),
+    );
+    let running = start(&store, &[("near", Some(both)), ("far", Some(away))], "").await;
+    let page = running.page(7).await;
+    assert_eq!(page["websites"][0]["total"]["checks"], all);
+    let asked = other.asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().all(|path| !path.contains("apps_shop")),
+        "{asked:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_copy_that_does_not_answer_does_not_stop_the_other() {
+    let gatus = Gatus::new(30, 5, |ago| ago > 20);
+    let good = serve(&gatus).await;
+    let read = format!("urls = [\"http://127.0.0.1:9\", \"{}\"]", good.uri());
+    let store = store();
+    let running = start(&store, &[("near", Some(read))], "").await;
+    let page = running.page(1).await;
+    let watcher = &page["watchers"][0];
+    assert!(watcher["read_at"].is_string());
+    assert_eq!(watcher["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(watcher["problems"][0]["copy"], "127.0.0.1:9");
+    let shop = &page["websites"][0];
+    assert_eq!(
+        (&shop["state"], &shop["untold"]),
+        (&json!("down"), &json!(true))
+    );
+
+    // An alert says so, and it is linked. That of another group is of another website.
+    let source = &running.app.settings.sources[0];
+    for (key, group) in [("other", "Web"), ("shop", "Apps")] {
+        let details = Details::new(key, Nature::Outage, Severity::Critical, "Shop is failing");
+        let details = details.service("Shop").label("group", group);
+        let events = vec![Event::Firing(details)];
+        running.app.ingest(source, events).await.unwrap();
+    }
+    let shop = running.page(1).await["websites"][0].clone();
+    assert_eq!(shop["untold"], false);
+    let alert = running
+        .get(&format!("/api/v1/incidents/{}", shop["alert"]["id"]))
+        .await;
+    assert_eq!(alert["incident"]["labels"]["group"], "Apps");
+    let one = running.get("/api/v1/websites/apps_shop?days=1").await;
+    assert_eq!(one["alerts"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_can_have_an_address_for_each_copy() {
+    let gatus = Gatus::new(30, 5, |_| true);
+    let server = serve(&gatus).await;
+    let port = server.address().port();
+    let read = format!("url = \"http://localhost:{port}\"\ncopies = \"dns\"");
+    let running = start(&store(), &[("near", Some(read))], "").await;
+    let page = running.page(1).await;
+    // It may also have one of IPv6, where nobody listens.
+    assert!(
+        page["watchers"][0]["read_at"].is_string(),
+        "{}",
+        page["watchers"]
+    );
+    assert_eq!(page["websites"][0]["state"], "up");
+    assert_eq!(page["websites"][0]["total"]["checks"], 30);
+}
+
+#[tokio::test]
+async fn nothing_is_read_unless_it_is_asked_for() {
+    let gatus = Gatus::new(5, 5, |_| true);
+    let server = serve(&gatus).await;
+    let running = start(&store(), &[("near", None)], "").await;
+    assert_eq!(running.get("/api/v1/overview").await["websites"], false);
+    let page = running.page(1).await;
+    assert_eq!(
+        (&page["watchers"], &page["websites"]),
+        (&json!([]), &json!([]))
+    );
+
+    let read = format!("url = \"{}\"", server.uri());
+    let hidden = "[web.pages]\nwebsites = false";
+    let running = start(&store(), &[("near", Some(read))], hidden).await;
+    assert_eq!(running.get("/api/v1/overview").await["websites"], false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        gatus.asked.lock().unwrap().is_empty(),
+        "nobody would see it"
+    );
+}

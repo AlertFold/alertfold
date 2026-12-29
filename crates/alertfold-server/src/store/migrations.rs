@@ -127,6 +127,61 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;
      -- Looked at each time that an incident is deleted.
      CREATE INDEX withdrawn_taken_by ON withdrawn (taken_by) WHERE taken_by IS NOT NULL;",
+    // 13: what the tools say of each website, also while nothing is wrong.
+    "-- How each one was the last time that its source was read.
+     CREATE TABLE sites (
+         site TEXT NOT NULL,
+         source TEXT NOT NULL,
+         name TEXT NOT NULL,
+         -- Empty if it is in none.
+         team TEXT NOT NULL,
+         -- When the source last said that it checks it.
+         read_at INTEGER NOT NULL,
+         checked_at INTEGER,
+         -- Usual time between two checks.
+         gap INTEGER NOT NULL,
+         ok INTEGER NOT NULL,
+         -- Since when it is so.
+         since INTEGER,
+         took INTEGER,
+         why TEXT NOT NULL,
+         conditions TEXT NOT NULL,
+         certificate_until INTEGER,
+         PRIMARY KEY (site, source)
+     ) STRICT, WITHOUT ROWID;
+     -- Each check of the last days. In microseconds, so that the same one read twice is
+     -- one, and those of two copies are two.
+     CREATE TABLE checks (
+         site TEXT NOT NULL,
+         at INTEGER NOT NULL,
+         source TEXT NOT NULL,
+         -- Which of the programs that answer for the source did it.
+         copy TEXT NOT NULL,
+         ok INTEGER NOT NULL,
+         took INTEGER NOT NULL,
+         why TEXT NOT NULL,
+         PRIMARY KEY (site, at, source)
+     ) STRICT, WITHOUT ROWID;
+     -- The same by hour, for as long as alerts are kept.
+     CREATE TABLE check_hours (
+         site TEXT NOT NULL,
+         hour INTEGER NOT NULL,
+         source TEXT NOT NULL,
+         checks INTEGER NOT NULL,
+         ok INTEGER NOT NULL,
+         -- Of those that went well: all their time, and that of the slowest.
+         took INTEGER NOT NULL,
+         slowest INTEGER NOT NULL,
+         PRIMARY KEY (site, hour, source)
+     ) STRICT, WITHOUT ROWID;
+     -- In how many minutes something is known, and in how many some source reached it.
+     CREATE TABLE site_hours (
+         site TEXT NOT NULL,
+         hour INTEGER NOT NULL,
+         known INTEGER NOT NULL,
+         up INTEGER NOT NULL,
+         PRIMARY KEY (site, hour)
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one

@@ -90,6 +90,7 @@ fuzz_target!(|input: Input<'_>| {
         allowed_destinations: None,
         stale_after_hours: None,
         metrics_url: None,
+        read: None,
         jobs,
     };
 

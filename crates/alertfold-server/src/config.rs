@@ -5,7 +5,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use axum::http::HeaderName;
 use serde::Deserialize;
 
-use crate::settings::{Destination, Place, Route, Secret, Server, Settings, Source};
+use crate::settings::{Destination, Pages, Place, Route, Secret, Server, Settings, Source};
 
 /// The token of a source and the secret that signs a webhook cannot be shorter. As
 /// hexadecimal it is 128 bits, and a UUID has 122: what is asked of a key is 112.
@@ -66,6 +66,8 @@ struct Web {
     #[serde(default)]
     no_password: bool,
     user_header: Option<String>,
+    #[serde(default)]
+    pages: Pages,
 }
 
 /// Where a secret is. Never the secret itself, so the file can be shared.
@@ -126,6 +128,7 @@ impl Config<SecretRef> {
             routes: file.routes,
             places: file.places,
             servers: file.servers,
+            pages: web.pages,
             demo: false,
         };
         settings.validate().map_err(ConfigError::Invalid)?;
@@ -210,6 +213,51 @@ mod tests {
                 .contains("retention_days")
         );
         assert!(config(1).is_ok());
+    }
+
+    #[test]
+    fn what_is_read_has_one_address_or_several() {
+        let read = |kind: &str, read: &str| {
+            let text = format!(
+                "[web]\nno_password = true\npages.certificate_warning = \"30d\"\n[[sources]]\n\
+                 name = \"a\"\nkind = \"{kind}\"\ntoken = {{ env = \"X\" }}\n\
+                 [sources.read]\n{read}\n"
+            );
+            Config::parse(&text).map_err(|error| error.to_string())
+        };
+        let url = "url = \"http://gatus:8080\"\n";
+        for good in [
+            url,
+            "urls = [\"http://a:8080\", \"https://b/gatus/\"]\nevery = \"30s\"",
+            &format!("{url}copies = \"dns\"\nplace = \"Lisbon\""),
+            &format!("{url}username = \"a\"\npassword = {{ env = \"X\" }}"),
+        ] {
+            let settings = read("gatus", good).unwrap().settings;
+            assert!(settings.sources[0].read.is_some() && settings.pages.websites);
+        }
+        for (bad, expected) in [
+            ("every = \"30s\"", "either `url` or `urls`"),
+            (
+                &*format!("{url}urls = [\"http://b\"]"),
+                "either `url` or `urls`",
+            ),
+            ("url = \"gatus:8080\"", "http:// or https://"),
+            ("url = \"http://me:secret@gatus\"", "use `username`"),
+            ("url = \"http://gatus/?a=1\"", "cannot have ?"),
+            ("urls = [\"http://a\"]\ncopies = \"dns\"", "needs one `url`"),
+            (&*format!("{url}every = \"1s\""), "\"10s\""),
+            (&*format!("{url}every = \"é\""), "\"10s\""),
+            (&*format!("{url}username = \"a\""), "or neither"),
+            (
+                &*format!("{url}open = \"javascript:alert(1)\""),
+                "http:// or https://",
+            ),
+            (&*format!("{url}place = \" \""), "is empty"),
+        ] {
+            let error = read("gatus", bad).err().unwrap();
+            assert!(error.contains(expected), "{bad}: {error}");
+        }
+        assert!(read("diun", url).err().unwrap().contains("only for kind"));
     }
 
     #[test]

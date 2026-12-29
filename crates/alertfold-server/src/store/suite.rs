@@ -21,6 +21,7 @@ use super::{
     Target, Tells,
 };
 use crate::{
+    checks::{Check, Minutes, Reading},
     grouping::GroupingConfig,
     incident::{ChangeKind, Incident, Related, Relatives, Status},
     settings::Server,
@@ -88,6 +89,11 @@ macro_rules! store_suite {
             one_that_comes_back_was_still_not_delivered,
             one_that_comes_back_does_not_use_the_early_attempt,
             one_that_comes_back_has_a_place_in_a_full_group,
+            the_same_check_is_kept_once,
+            a_website_is_up_if_some_copy_or_place_reaches_it,
+            a_copy_that_stops_leaves_no_gap,
+            old_checks_are_only_of_new_websites,
+            checks_become_hours_and_hours_end,
             only_what_waits_after_a_failure_uses_the_early_attempt,
             another_try_by_hand_gives_another_early_attempt,
             a_button_of_a_group_is_for_the_ones_it_shows,
@@ -3341,4 +3347,167 @@ pub async fn whatever_happens_a_message_is_of_one_server_and_in_time<S: Store>(
             told.await.unwrap();
         }
     }
+}
+
+/// What the copies of a source say of a website, each minute from an hour.
+fn reading(checks: impl IntoIterator<Item = (i64, &'static str, bool)>) -> Reading {
+    let check = |(minute, copy, ok): (i64, &str, bool)| Check {
+        at: minute_of(minute),
+        copy: copy.to_owned(),
+        ok,
+        took: 100 + minute % 60,
+        why: if ok {
+            String::new()
+        } else {
+            "refused".to_owned()
+        },
+    };
+    Reading {
+        site: "apps_shop".into(),
+        name: "Shop".into(),
+        team: "Apps".into(),
+        checks: checks.into_iter().map(check).collect(),
+        conditions: Vec::new(),
+        certificate_until: None,
+    }
+}
+
+/// From the start of an hour.
+fn minute_of(minute: i64) -> Timestamp {
+    Timestamp::from_second(1_800_000_000 + minute * 60).unwrap()
+}
+
+async fn hour_of(store: &dyn Store, hour: i64) -> (Minutes, i64) {
+    let from = minute_of(hour * 60);
+    let parts = store.site_parts(None, from, 1, 1).await.unwrap();
+    let checks = parts.checks.values().map(|totals| totals.checks).sum();
+    let minutes = parts.minutes.values().next().copied();
+    (minutes.unwrap_or_default(), checks)
+}
+
+pub async fn the_same_check_is_kept_once<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let first = reading((0..40).map(|minute| (minute, "a", true)));
+    let again = reading((20..60).map(|minute| (minute, "a", minute != 50)));
+    for (reading, now) in [
+        (first.clone(), 40),
+        (first, 41),
+        (again.clone(), 60),
+        (again, 61),
+    ] {
+        let kept = store.keep_checks("eu", vec![reading], minute_of(now));
+        kept.await.unwrap();
+    }
+    let (minutes, checks) = hour_of(&store, 0).await;
+    assert_eq!((minutes, checks), (Minutes { known: 60, up: 59 }, 60));
+    let failures = store.failures("apps_shop", 10).await.unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].at, minute_of(50));
+    assert_eq!(failures[0].why, "refused");
+    let last = store.last_checks("eu").await.unwrap();
+    assert_eq!(last, [("apps_shop".into(), "a".into(), minute_of(59))]);
+    let part = store.site_parts(Some("other".into()), minute_of(0), 1, 1);
+    assert!(part.await.unwrap().checks.is_empty());
+}
+
+pub async fn a_website_is_up_if_some_copy_or_place_reaches_it<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let now = minute_of(60);
+    let eu = reading((0..60).flat_map(|m| [(m, "a", m < 30), (m, "b", m < 50)]));
+    // Two copies never check at exactly the same time.
+    let mut eu = eu;
+    for check in eu.checks.iter_mut().filter(|check| check.copy == "b") {
+        check.at += jiff::SignedDuration::from_micros(7);
+    }
+    store.keep_checks("eu", vec![eu], now).await.unwrap();
+    assert_eq!(
+        hour_of(&store, 0).await,
+        (Minutes { known: 60, up: 50 }, 120)
+    );
+    let sites = store.sites().await.unwrap();
+    let last = sites[0].last.clone().unwrap();
+    assert!(!last.ok);
+    assert_eq!((last.why.as_str(), last.took), ("refused", None));
+    assert_eq!(last.since, minute_of(50));
+
+    let us = reading((0..60).map(|minute| (minute, "c", minute >= 45)));
+    store.keep_checks("us", vec![us], now).await.unwrap();
+    assert_eq!(
+        hour_of(&store, 0).await,
+        (Minutes { known: 60, up: 60 }, 180)
+    );
+    let sites = store.sites().await.unwrap();
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[1].last.clone().unwrap().since, minute_of(45));
+}
+
+pub async fn a_copy_that_stops_leaves_no_gap<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    // One stops after 20 minutes, when it could not reach the website.
+    let one = reading((0..20).map(|minute| (minute, "a", minute < 19)));
+    let other = reading((0..60).map(|minute| (minute, "b", true)));
+    let mut both = one;
+    both.checks
+        .extend(other.checks.into_iter().map(|mut check| {
+            check.at += jiff::SignedDuration::from_secs(20);
+            check
+        }));
+    store
+        .keep_checks("eu", vec![both], minute_of(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        hour_of(&store, 0).await,
+        (Minutes { known: 60, up: 60 }, 80)
+    );
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    assert!(last.ok);
+    assert_eq!(last.took, Some(159));
+}
+
+pub async fn old_checks_are_only_of_new_websites<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let day = 24 * 60;
+    let of = |from: i64| reading((from..from + 60).map(|minute| (minute, "a", true)));
+    // The first time, all that there was.
+    let now = minute_of(7 * day);
+    store.keep_checks("eu", vec![of(0)], now).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.1, 60);
+    // Then what is so old was already counted, or is lost.
+    store
+        .keep_checks("eu", vec![of(day), of(6 * day)], now)
+        .await
+        .unwrap();
+    assert_eq!(hour_of(&store, 24).await.1, 0);
+    assert_eq!(hour_of(&store, 6 * 24).await.1, 60);
+}
+
+pub async fn checks_become_hours_and_hours_end<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let day = 24 * 60;
+    let of = |from: i64| reading((from..from + 60).map(|minute| (minute, "a", minute % 60 > 5)));
+    let now = minute_of(5 * day);
+    store
+        .keep_checks("eu", vec![of(0), of(5 * day - 60)], now)
+        .await
+        .unwrap();
+    store.prune_checks(minute_of(-day), now).await.unwrap();
+    let failures = store.failures("apps_shop", 100).await.unwrap();
+    assert_eq!(failures.len(), 6, "only those of the last days");
+    let whole = (Minutes { known: 60, up: 54 }, 60);
+    assert_eq!(hour_of(&store, 0).await, whole);
+    store.prune_checks(minute_of(day), now).await.unwrap();
+    assert_eq!(hour_of(&store, 0).await, (Minutes::default(), 0));
+    assert_eq!(hour_of(&store, 5 * 24 - 1).await, whole);
+    let parts = store.site_parts(None, minute_of(0), 24, 5).await.unwrap();
+    assert_eq!(
+        parts
+            .checks
+            .keys()
+            .map(|(.., part)| *part)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    store.prune_checks(minute_of(6 * day), now).await.unwrap();
+    assert!(store.sites().await.unwrap().is_empty());
 }

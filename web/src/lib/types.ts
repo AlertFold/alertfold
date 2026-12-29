@@ -136,6 +136,10 @@ name: string, latitude: number, longitude: number, servers: Array<string>, };
 
 export type Overview = { tallies: Array<Tally>, sources: Array<SourceState>, destinations: Array<DestinationState>, retention_days: number, 
 /**
+ * Whether some source says how the websites are.
+ */
+websites: boolean, 
+/**
  * Where the servers are, as in the configuration.
  */
 places: Array<Place>, 
@@ -283,6 +287,108 @@ attackers: Array<Attacker>,
  * The latest ones.
  */
 attacks: Array<AttackRow>, };
+
+export type Condition = { text: string, ok: boolean, };
+
+export type WebsiteState = "down" | "partial" | "up" | "unknown";
+
+export type ReadProblem = { 
+/**
+ * Its address, or none if there is no copy at all.
+ */
+copy: string | null, error: string, since: string, };
+
+export type Watcher = { source: string, 
+/**
+ * Where it checks from.
+ */
+place: string, 
+/**
+ * Where people open it.
+ */
+open: string | null, read_at: string | null, 
+/**
+ * How many programs answer for it.
+ */
+copies: number, problems: Array<ReadProblem>, };
+
+export type WebsiteView = { source: string, 
+/**
+ * None if it is not known now.
+ */
+up: boolean | null, checked_at: string | null, since: string | null, took: number | null, 
+/**
+ * What went wrong, as the tool says it.
+ */
+why: string, conditions: Array<Condition>, };
+
+export type WebsitePart = { 
+/**
+ * Minutes in which something is known.
+ */
+known: number, 
+/**
+ * Those in which some place reached it.
+ */
+up: number, checks: number, ok: number, 
+/**
+ * In milliseconds, of the checks that went well.
+ */
+average: number | null, slowest: number | null, };
+
+export type OpenAlert = { id: number, severity: Severity, title: string, };
+
+export type Website = { id: string, name: string, 
+/**
+ * Empty if it is in none.
+ */
+group: string, state: WebsiteState, 
+/**
+ * Since when it is down, if it is.
+ */
+since: string | null, views: Array<WebsiteView>, 
+/**
+ * One for each part of the page.
+ */
+parts: Array<WebsitePart>, 
+/**
+ * All the parts together.
+ */
+total: WebsitePart, certificate_until: string | null, certificate_soon: boolean, 
+/**
+ * The worst that is open.
+ */
+alert: OpenAlert | null, 
+/**
+ * It has been down for a while, and no alert says so.
+ */
+untold: boolean, };
+
+export type WebsitesPage = { 
+/**
+ * When each part begins, and when the last one ends.
+ */
+parts: Array<string>, watchers: Array<Watcher>, 
+/**
+ * What is wrong first, and then by group and name.
+ */
+websites: Array<Website>, };
+
+export type WebsiteLine = { source: string, parts: Array<WebsitePart>, };
+
+export type WebsiteAlert = { id: number, source: string, title: string, severity: Severity, status: Status, from: string, to: string | null, };
+
+export type FailedCheck = { at: string, source: string, copy: string, why: string, };
+
+export type WebsitePage = { parts: Array<string>, watchers: Array<Watcher>, website: Website, lines: Array<WebsiteLine>, 
+/**
+ * Its alerts, the latest first.
+ */
+alerts: Array<WebsiteAlert>, 
+/**
+ * The checks that went wrong, of those that are kept one by one.
+ */
+failures: Array<FailedCheck>, };
 
 export type Logs = { 
 /**

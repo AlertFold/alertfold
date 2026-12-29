@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::{
+    checks::{Failure, Parts, Reading, Seen},
     grouping::Grouping,
     incident::{Change, Incident, Related, Span, Status},
     subjects::{Hosts, Known},
@@ -342,6 +343,33 @@ pub trait Store: Send + Sync {
 
     /// Deletes what ended before `before`. An open incident is never deleted.
     async fn prune(&self, before: Timestamp) -> Result<usize>;
+
+    /// Keeps what a source says of some websites, which it said at `now`. A check that is
+    /// already there is the same one. Of a website that is not new for the source, those
+    /// from before what is kept are left out.
+    async fn keep_checks(&self, source: &str, sites: Vec<Reading>, now: Timestamp) -> Result<()>;
+
+    /// How each website was the last time that each source said it.
+    async fn sites(&self) -> Result<Vec<Seen>>;
+
+    /// What `count` parts of this many hours were like, from the hour of `from`. Of only
+    /// one website, or of all.
+    async fn site_parts(
+        &self,
+        site: Option<String>,
+        from: Timestamp,
+        hours: u32,
+        count: usize,
+    ) -> Result<Parts>;
+
+    /// The latest checks of a website that went wrong, the last one first.
+    async fn failures(&self, site: &str, limit: u32) -> Result<Vec<Failure>>;
+
+    /// The last check that is kept of each website and copy of a source.
+    async fn last_checks(&self, source: &str) -> Result<Vec<(String, String, Timestamp)>>;
+
+    /// Deletes the checks that are only kept by hour, and what is from before `before`.
+    async fn prune_checks(&self, before: Timestamp, now: Timestamp) -> Result<()>;
 
     async fn channel_state(&self, destination: &str, key: &str) -> Result<Option<String>>;
 

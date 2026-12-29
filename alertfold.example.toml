@@ -33,6 +33,9 @@ token = { env = "ALERTFOLD_ALERTMANAGER_TOKEN" }
 name = "gatus"
 kind = "gatus"
 token = { env = "ALERTFOLD_GATUS_TOKEN" }
+# To see the uptime and the response time of your websites too:
+# [sources.read]
+# url = "http://gatus:8080"
 
 [[sources]]
 name = "diun"

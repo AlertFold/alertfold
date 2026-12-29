@@ -12,6 +12,8 @@ import type {
   Preview,
   Software,
   Try,
+  WebsitePage,
+  WebsitesPage,
 } from './types'
 
 /** How often everything is read again. */
@@ -118,6 +120,24 @@ export const attacksQuery = (days: number, filter: AttackFilter, blocked?: boole
     queryFn: ({ signal }) => read<AttacksPage>('attacks', { ...filter, days, blocked }, signal),
     refetchInterval: REFRESH * 4,
     placeholderData: keepPreviousData,
+  })
+
+export const websitesQuery = (days: number) =>
+  queryOptions({
+    queryKey: ['websites', days],
+    queryFn: ({ signal }) => read<WebsitesPage>('websites', { days }, signal),
+    refetchInterval: REFRESH * 4,
+    placeholderData: keepPreviousData,
+  })
+
+export const websiteQuery = (site: string, days: number) =>
+  queryOptions({
+    queryKey: ['website', site, days],
+    queryFn: ({ signal }) => read<WebsitePage>(`websites/${encodeURIComponent(site)}`, { days }, signal),
+    refetchInterval: REFRESH * 4,
+    // The days of another one would be wrong.
+    placeholderData: (before: WebsitePage | undefined) => (before?.website.id === site ? before : undefined),
+    retry: (count, error) => count < 3 && !(error instanceof ApiError && error.status === 404),
   })
 
 /** Of each CrowdSec that says where its metrics are. */

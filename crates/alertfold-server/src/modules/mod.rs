@@ -4,6 +4,7 @@
 pub mod attacks;
 pub mod crowdsec;
 pub mod software;
+pub mod websites;
 
 use crate::settings::{Settings, SourceKind};
 

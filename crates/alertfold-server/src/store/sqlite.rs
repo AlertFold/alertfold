@@ -18,6 +18,9 @@ use super::{
     Result, Routed, Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
+    checks::{
+        self, Check, Failure, HOUR, KEPT, Last, Minutes, Moment, Parts, Reading, Seen, Totals,
+    },
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
     modules::attacks::watch,
@@ -960,6 +963,127 @@ impl Store for Sqlite {
                 params![before],
             )?;
             Ok(deleted)
+        })
+        .await
+    }
+
+    async fn keep_checks(&self, source: &str, sites: Vec<Reading>, now: Timestamp) -> Result<()> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            for reading in &sites {
+                keep_site(t, &source, reading, now)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn sites(&self) -> Result<Vec<Seen>> {
+        self.run(move |t| {
+            let mut statement = t.prepare_cached("SELECT * FROM sites ORDER BY site, source")?;
+            let rows = statement.query_map([], seen)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn site_parts(
+        &self,
+        site: Option<String>,
+        from: Timestamp,
+        hours: u32,
+        count: usize,
+    ) -> Result<Parts> {
+        self.run(move |t| {
+            let from = checks::hour(from.as_millisecond());
+            let size = i64::from(hours.max(1)) * HOUR;
+            let to = from + size * i64::try_from(count).unwrap_or(i64::MAX / size);
+            let mut parts = Parts::default();
+            // By website first, which is how they are kept.
+            let mut statement = t.prepare_cached(
+                "SELECT s.site, (h.hour - ?2) / ?3, sum(h.known), sum(h.up)
+                 FROM (SELECT DISTINCT site FROM sites WHERE ?1 IS NULL OR site = ?1) s
+                 CROSS JOIN site_hours h ON h.site = s.site AND h.hour >= ?2 AND h.hour < ?4
+                 GROUP BY 1, 2",
+            )?;
+            let mut rows = statement.query(params![site, from, size, to])?;
+            while let Some(row) = rows.next()? {
+                let minutes = Minutes {
+                    known: row.get(2)?,
+                    up: row.get(3)?,
+                };
+                parts
+                    .minutes
+                    .insert((row.get(0)?, row.get::<_, u32>(1)? as usize), minutes);
+            }
+            let mut statement = t.prepare_cached(
+                "SELECT s.site, h.source, (h.hour - ?2) / ?3,
+                        sum(h.checks), sum(h.ok), sum(h.took), max(h.slowest)
+                 FROM (SELECT DISTINCT site FROM sites WHERE ?1 IS NULL OR site = ?1) s
+                 CROSS JOIN check_hours h ON h.site = s.site AND h.hour >= ?2 AND h.hour < ?4
+                 GROUP BY 1, 2, 3",
+            )?;
+            let mut rows = statement.query(params![site, from, size, to])?;
+            while let Some(row) = rows.next()? {
+                let totals = Totals {
+                    checks: row.get(3)?,
+                    ok: row.get(4)?,
+                    took: row.get(5)?,
+                    slowest: row.get(6)?,
+                };
+                let which = (row.get(0)?, row.get(1)?, row.get::<_, u32>(2)? as usize);
+                parts.checks.insert(which, totals);
+            }
+            Ok(parts)
+        })
+        .await
+    }
+
+    async fn failures(&self, site: &str, limit: u32) -> Result<Vec<Failure>> {
+        let site = site.to_owned();
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT at, source, copy, why FROM checks WHERE site = ?1 AND NOT ok
+                 ORDER BY at DESC, source LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![site, limit], |row| {
+                Ok(Failure {
+                    at: exact(row.get(0)?)?,
+                    source: row.get(1)?,
+                    copy: row.get(2)?,
+                    why: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn last_checks(&self, source: &str) -> Result<Vec<(String, String, Timestamp)>> {
+        let source = source.to_owned();
+        self.run(move |t| {
+            let mut statement = t.prepare_cached(
+                "SELECT site, copy, max(at) FROM checks WHERE source = ?1 GROUP BY site, copy",
+            )?;
+            let rows = statement.query_map(params![source], |row| {
+                Ok((row.get(0)?, row.get(1)?, exact(row.get(2)?)?))
+            })?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn prune_checks(&self, before: Timestamp, now: Timestamp) -> Result<()> {
+        self.run(move |t| {
+            // An hour more than what is taken, so that no hour is counted again with only
+            // a part of its checks.
+            let kept = whole_from(now) - HOUR;
+            t.execute("DELETE FROM checks WHERE at < ?1", params![kept * 1_000])?;
+            let before = before.as_millisecond();
+            t.execute("DELETE FROM check_hours WHERE hour < ?1", params![before])?;
+            t.execute("DELETE FROM site_hours WHERE hour < ?1", params![before])?;
+            t.execute("DELETE FROM sites WHERE read_at < ?1", params![before])?;
+            Ok(())
         })
         .await
     }
@@ -2435,6 +2559,232 @@ fn required<T>(
 
 fn json<T: DeserializeOwned>(row: &Row<'_>, column: &str) -> rusqlite::Result<T> {
     serde_json::from_str(&row.get::<_, String>(column)?).map_err(corrupt)
+}
+
+/// From when each check is kept, in milliseconds: a whole hour.
+fn whole_from(now: Timestamp) -> i64 {
+    let from = now.checked_sub(KEPT).unwrap_or(Timestamp::MIN);
+    checks::hour(from.as_millisecond())
+}
+
+fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestamp) -> Result<()> {
+    let site = &reading.site;
+    let is_known: bool = t
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM check_hours WHERE site = ?1 AND source = ?2)",
+        )?
+        .query_row(params![site, source], |row| row.get(0))?;
+    let from = whole_from(now);
+    // Its clock may be a bit ahead.
+    let to = now.as_millisecond() + 10 * 60_000;
+    let mut hours = BTreeSet::new();
+    let mut insert = t.prepare_cached(
+        "INSERT INTO checks (site, at, source, copy, ok, took, why)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+    )?;
+    for check in &reading.checks {
+        let at = check.at.as_millisecond();
+        if at > to || is_known && at < from {
+            continue;
+        }
+        let Check {
+            copy,
+            ok,
+            took,
+            why,
+            ..
+        } = check;
+        let at_exactly = check.at.as_microsecond();
+        if insert.execute(params![
+            site,
+            at_exactly,
+            source,
+            copy,
+            ok,
+            took.max(&0),
+            why
+        ])? > 0
+        {
+            hours.insert(checks::hour(at));
+        }
+    }
+    for hour in hours {
+        count_hour(t, source, site, hour, hour >= from, now)?;
+    }
+    keep_seen(t, source, reading, now)
+}
+
+/// Writes again what an hour was like, from its checks.
+fn count_hour(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    hour: i64,
+    is_whole: bool,
+    now: Timestamp,
+) -> Result<()> {
+    t.prepare_cached(
+        "INSERT INTO check_hours (site, hour, source, checks, ok, took, slowest)
+         SELECT ?1, ?2, ?3, count(*), sum(ok), coalesce(sum(took) FILTER (WHERE ok), 0),
+                coalesce(max(took) FILTER (WHERE ok), 0)
+         FROM checks WHERE site = ?1 AND at >= ?4 AND at < ?5 AND source = ?3
+         ON CONFLICT DO UPDATE SET checks = excluded.checks, ok = excluded.ok,
+             took = excluded.took, slowest = excluded.slowest",
+    )?
+    .execute(params![
+        site,
+        hour,
+        source,
+        hour * 1_000,
+        (hour + HOUR) * 1_000
+    ])?;
+    let mut lines: BTreeMap<(String, String), Vec<Moment>> = BTreeMap::new();
+    let mut statement = t.prepare_cached(
+        "SELECT source, copy, at, ok FROM checks WHERE site = ?1 AND at >= ?2 AND at < ?3
+         ORDER BY at",
+    )?;
+    let mut rows = statement.query(params![
+        site,
+        (hour - checks::BEFORE) * 1_000,
+        (hour + HOUR) * 1_000
+    ])?;
+    while let Some(row) = rows.next()? {
+        let moment = Moment {
+            at: row.get::<_, i64>(2)?.div_euclid(1_000),
+            ok: row.get(3)?,
+        };
+        lines
+            .entry((row.get(0)?, row.get(1)?))
+            .or_default()
+            .push(moment);
+    }
+    let lines: Vec<_> = lines.into_values().collect();
+    let Minutes { known, up } = checks::minutes(&lines, hour, now.as_millisecond());
+    // The checks of other sources in an old hour may be gone, so it is never less than
+    // what they said.
+    t.prepare_cached(
+        "INSERT INTO site_hours (site, hour, known, up) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO UPDATE SET
+             known = iif(?5, excluded.known, max(known, excluded.known)),
+             up = iif(?5, excluded.up, max(up, excluded.up))",
+    )?
+    .execute(params![site, hour, known, up, is_whole])?;
+    Ok(())
+}
+
+/// How the website is now, from the last checks of each copy: one that reaches it is enough.
+fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestamp) -> Result<()> {
+    let site = &reading.site;
+    let last: Option<i64> = t
+        .prepare_cached("SELECT max(at) FROM checks WHERE site = ?1 AND source = ?2")?
+        .query_row(params![site, source], |row| row.get(0))?;
+    let mut recent: BTreeMap<String, Vec<(Moment, i64, String)>> = BTreeMap::new();
+    if let Some(last) = last {
+        let mut statement = t.prepare_cached(
+            "SELECT copy, at, ok, took, why FROM checks
+             WHERE site = ?1 AND source = ?2 AND at >= ?3 ORDER BY at",
+        )?;
+        let mut rows = statement.query(params![site, source, last - checks::BEFORE * 1_000])?;
+        while let Some(row) = rows.next()? {
+            let moment = Moment {
+                at: row.get::<_, i64>(1)?.div_euclid(1_000),
+                ok: row.get(2)?,
+            };
+            let one = (moment, row.get(3)?, row.get(4)?);
+            recent.entry(row.get(0)?).or_default().push(one);
+        }
+    }
+    let mut gap = 0;
+    let mut newest: Vec<(Moment, i64, String)> = Vec::new();
+    for mut line in recent.into_values() {
+        let moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
+        gap = gap.max(checks::gap(&moments));
+        newest.extend(line.pop());
+    }
+    let last_at = newest.iter().map(|(moment, ..)| moment.at).max();
+    // A copy that stopped says nothing of now.
+    newest.retain(|(moment, ..)| last_at.is_some_and(|at| checks::is_true(moment.at, gap, at)));
+    let ok = newest.iter().any(|(moment, ..)| moment.ok);
+    newest.retain(|(moment, ..)| moment.ok == ok);
+    let said = newest.into_iter().max_by_key(|(moment, ..)| moment.at);
+    let before: Option<(bool, Option<i64>, String)> = t
+        .prepare_cached("SELECT ok, since, conditions FROM sites WHERE site = ?1 AND source = ?2")?
+        .query_row(params![site, source], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let mut conditions = to_json(&reading.conditions)?;
+    // Those of a copy that does not say the same as the website.
+    let agrees = reading.conditions.iter().all(|condition| condition.ok) == ok;
+    if let Some((_, _, before)) = before.as_ref().filter(|(was, ..)| *was == ok && !agrees) {
+        conditions.clone_from(before);
+    }
+    let since = match before {
+        Some((was, Some(since), _)) if was == ok => Some(since),
+        _ => t
+            .prepare_cached(
+                "SELECT min(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok = ?3
+                     AND at > coalesce((SELECT max(at) FROM checks
+                                        WHERE site = ?1 AND source = ?2 AND ok <> ?3), 0)",
+            )?
+            .query_row(params![site, source, ok], |row| {
+                row.get::<_, Option<i64>>(0)
+            })?
+            // Another copy still says the contrary.
+            .or(last_at),
+    };
+    let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));
+    t.prepare_cached(
+        "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at, gap, ok,
+                                       since, took, why, conditions, certificate_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        site,
+        source,
+        reading.name,
+        reading.team,
+        now.as_millisecond(),
+        last_at,
+        gap,
+        ok,
+        since,
+        took.filter(|_| ok),
+        why,
+        conditions,
+        reading.certificate_until.map(Timestamp::as_millisecond),
+    ])?;
+    Ok(())
+}
+
+fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {
+    let at = |name| row.get::<_, Option<i64>>(name)?.map(time).transpose();
+    let last = match at("checked_at")? {
+        Some(checked) => Some(Last {
+            at: checked,
+            ok: row.get("ok")?,
+            since: at("since")?.unwrap_or(checked),
+            took: row.get("took")?,
+            why: row.get("why")?,
+            gap: row.get("gap")?,
+        }),
+        None => None,
+    };
+    Ok(Seen {
+        site: row.get("site")?,
+        source: row.get("source")?,
+        name: row.get("name")?,
+        team: row.get("team")?,
+        read_at: time(row.get("read_at")?)?,
+        last,
+        conditions: json(row, "conditions")?,
+        certificate_until: at("certificate_until")?,
+    })
+}
+
+/// Of those that are kept in microseconds.
+fn exact(at: i64) -> rusqlite::Result<Timestamp> {
+    Timestamp::from_microsecond(at).map_err(corrupt)
 }
 
 fn to_json(value: &impl serde::Serialize) -> rusqlite::Result<String> {

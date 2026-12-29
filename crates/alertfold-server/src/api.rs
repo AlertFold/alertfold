@@ -34,6 +34,8 @@ pub struct Overview {
     sources: Vec<SourceState>,
     destinations: Vec<DestinationState>,
     retention_days: u32,
+    /// Whether some source says how the websites are.
+    websites: bool,
     /// Where the servers are, as in the configuration.
     places: Vec<Place>,
     /// The pages say that nothing is real.
@@ -236,6 +238,7 @@ async fn read_overview(app: &App) -> Result<Overview, StoreError> {
         sources,
         destinations,
         retention_days: app.settings.retention_days,
+        websites: modules::websites::is_shown(app),
         places: app.settings.places.clone(),
         demo: app.settings.demo,
     })
@@ -296,6 +299,7 @@ mod tests {
         .into_iter()
         .chain(modules::software::types(&config))
         .chain(modules::attacks::types(&config))
+        .chain(modules::websites::types(&config))
         .chain(modules::crowdsec::health::types(&config))
         .chain(playground::types(&config));
         let mut text = "// Made from the Rust types. To make it again:\n\

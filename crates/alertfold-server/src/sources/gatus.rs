@@ -3,9 +3,122 @@
 //! reads `name=value` lines instead, and `errors`, which goes last, may have
 //! any number of them.
 
+use std::collections::HashMap;
+
 use alertfold_sdk::{Details, Event, Nature, Severity};
+use jiff::{SignedDuration, Timestamp};
+use serde::Deserialize;
 
 use super::{SourceError, about_url};
+use crate::{
+    checks::{Check, Condition, Reading},
+    samples::Sample,
+};
+
+const MAX_WHY: usize = 500;
+
+/// What its API says of a website.
+#[derive(Debug, Deserialize)]
+pub struct Endpoint {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    group: String,
+    pub key: String,
+    /// Null if there is none.
+    results: Option<Vec<Outcome>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Outcome {
+    success: bool,
+    timestamp: Timestamp,
+    /// In nanoseconds.
+    #[serde(default)]
+    duration: i64,
+    errors: Option<Vec<String>>,
+    condition_results: Option<Vec<Met>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Met {
+    condition: String,
+    success: bool,
+}
+
+impl Endpoint {
+    pub fn count(&self) -> usize {
+        self.results.as_ref().map_or(0, Vec::len)
+    }
+
+    pub fn oldest(&self) -> Option<Timestamp> {
+        let all = self.results.iter().flatten();
+        all.map(|result| result.timestamp).min()
+    }
+
+    /// As one of the copies of a source says it.
+    pub fn read(self, copy: &str) -> Reading {
+        let mut results = self.results.unwrap_or_default();
+        results.sort_by_key(|result| result.timestamp);
+        let last = results
+            .last()
+            .and_then(|last| last.condition_results.as_ref());
+        let conditions = last.into_iter().flatten().map(|met| Condition {
+            text: met.condition.clone(),
+            ok: met.success,
+        });
+        Reading {
+            conditions: conditions.collect(),
+            site: self.key,
+            name: self.name,
+            team: self.group,
+            checks: results
+                .into_iter()
+                .map(|result| result.read(copy))
+                .collect(),
+            certificate_until: None,
+        }
+    }
+}
+
+impl Outcome {
+    fn read(self, copy: &str) -> Check {
+        let why = if self.success {
+            String::new()
+        } else {
+            let errors = self.errors.unwrap_or_default();
+            let failed = self.condition_results.unwrap_or_default().into_iter();
+            let failed = failed.filter(|met| !met.success).map(|met| met.condition);
+            // With an error nothing was answered, and every condition fails.
+            let why = if errors.is_empty() {
+                failed.collect::<Vec<_>>().join(", ")
+            } else {
+                errors.join("\n")
+            };
+            why.chars().take(MAX_WHY).collect()
+        };
+        Check {
+            at: self.timestamp,
+            copy: copy.to_owned(),
+            ok: self.success,
+            took: self.duration / 1_000_000,
+            why,
+        }
+    }
+}
+
+/// Until when each certificate is good, by the key of its website. Only its metrics say it.
+pub fn certificates(metrics: &str, now: Timestamp) -> HashMap<String, Timestamp> {
+    let samples = metrics.lines().filter_map(Sample::parse);
+    samples
+        .filter(|sample| sample.name == "gatus_results_certificate_expiration_seconds")
+        .filter_map(|mut sample| {
+            let left = SignedDuration::try_from_secs_f64(sample.value).ok()?;
+            Some((sample.labels.remove("key")?, now.checked_add(left).ok()?))
+        })
+        .collect()
+}
 
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let body = String::from_utf8_lossy(body);
@@ -65,6 +178,45 @@ mod tests {
     use alertfold_sdk::SubjectKind;
 
     use super::*;
+
+    /// What Gatus 5.38.0 answers.
+    const STATUSES: &str = r#"[{"name":"Broken","group":"Apps","key":"apps_broken","results":[
+        {"hostname":"localhost","duration":594208,"errors":["Get \"http://localhost:9999/\": dial tcp [::1]:9999: connect: connection refused"],"conditionResults":[{"condition":"[STATUS] (0) == 200","success":false}],"success":false,"timestamp":"2026-12-28T23:43:08.199191134Z"}]},
+        {"name":"Shop","group":"Apps","key":"apps_shop","results":[
+        {"status":200,"duration":468000000,"conditionResults":[{"condition":"[STATUS] == 200","success":true}],"success":true,"timestamp":"2026-12-28T23:43:07.982176092Z"},
+        {"status":503,"duration":32000000,"conditionResults":[{"condition":"[STATUS] (503) == 200","success":false},{"condition":"[RESPONSE_TIME] < 500","success":true}],"success":false,"timestamp":"2026-12-28T23:43:12.98076072Z"}]},
+        {"name":"New","key":"_new","results":[]}]"#;
+
+    #[test]
+    fn its_api_says_how_each_website_is() {
+        let all: Vec<Endpoint> = serde_json::from_str(STATUSES).unwrap();
+        let read: Vec<_> = all.into_iter().map(|one| one.read("a")).collect();
+        let [broken, shop, new] = &read[..] else {
+            panic!("{read:?}")
+        };
+        assert!(broken.checks[0].why.contains("connection refused"));
+        assert_eq!(
+            (shop.site.as_str(), shop.team.as_str()),
+            ("apps_shop", "Apps")
+        );
+        assert_eq!((shop.checks[0].ok, shop.checks[0].took), (true, 468));
+        assert_eq!(shop.checks[1].why, "[STATUS] (503) == 200");
+        let met: Vec<_> = shop.conditions.iter().map(|one| one.ok).collect();
+        assert_eq!(met, [false, true]);
+        assert!(new.checks.is_empty() && new.team.is_empty());
+    }
+
+    #[test]
+    fn its_metrics_say_until_when_a_certificate_is_good() {
+        let metrics = "# HELP gatus_results_certificate_expiration_seconds Until it expires\n\
+            gatus_results_certificate_expiration_seconds{group=\"Apps\",key=\"apps_shop\",\
+            name=\"Shop\",type=\"HTTP\"} 7.776e+06\n\
+            gatus_results_total{key=\"apps_shop\"} 5\n";
+        let now = Timestamp::from_second(1_800_000_000).unwrap();
+        let found = certificates(metrics, now);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["apps_shop"].duration_since(now).as_hours(), 90 * 24);
+    }
 
     #[test]
     fn what_answers_without_a_page_is_also_a_server() {

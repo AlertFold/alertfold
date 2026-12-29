@@ -268,6 +268,48 @@ invalid JSON. Keep `errors` as the last line.
 `probe` is optional. Use it to tell instances apart when several of them monitor the same
 endpoints.
 
+### Reading its checks
+
+Alerts only say what goes wrong. If Alertfold can also reach the API of Gatus, the
+[Websites](web-interface.md#websites) page shows the uptime, the response time and the
+certificate of every endpoint. It's optional, and it doesn't change the alerts:
+
+```toml
+[[sources]]
+name = "gatus"
+kind = "gatus"
+token = { env = "ALERTFOLD_GATUS_TOKEN" }
+
+[sources.read]
+url = "http://gatus:8080"
+place = "Lisbon"
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `url` | | Address of Gatus, as Alertfold reaches it |
+| `urls` | | Instead of `url`, the address of each copy |
+| `copies` | `"one"` | `"dns"` if the name in `url` has an address for each copy |
+| `place` | name of the source | Where it checks from, as the page shows it |
+| `every` | `"60s"` | How often to read it, from `"10s"` to `"60m"` |
+| `username`, `password` | | If Gatus asks for them. `password` is a secret, such as `{ env = "GATUS_PASSWORD" }` |
+| `open` | | Address of Gatus for people, linked from the page |
+
+Alertfold only reads. The first time it takes the history that Gatus has, up to two weeks of
+one check each minute, and then only what is new. To show certificates, set `metrics: true`
+in Gatus.
+
+### Several copies and several places
+
+If you run several copies of the same Gatus, each one has its own history. List them in one
+source, with `urls` or with `copies = "dns"`, such as for `tasks.gatus` in Docker Swarm or a
+headless service in Kubernetes. Alertfold reads them all: when one stops, the others fill
+the gap, and an endpoint is up if any copy reaches it.
+
+A Gatus that checks from somewhere else is another source, with its own `place`. Endpoints
+with the same group and name in several sources are shown as one website, which is down when
+no place reaches it.
+
 ## Diun (`kind = "diun"`)
 
 Add a webhook notifier to the Diun configuration:
