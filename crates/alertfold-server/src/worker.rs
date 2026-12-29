@@ -620,9 +620,12 @@ fn until(at: Timestamp, now: Timestamp) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicI64, Ordering},
+    use std::{
+        collections::BTreeSet,
+        sync::{
+            Mutex,
+            atomic::{AtomicI64, Ordering},
+        },
     };
 
     use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
@@ -644,6 +647,8 @@ mod tests {
         shown: Arc<Mutex<Vec<Incident>>>,
         /// The last group it sent.
         group: Arc<Mutex<Option<Group>>>,
+        /// The titles of all that it ever said, by itself or in a group.
+        titles: Arc<Mutex<BTreeSet<String>>>,
     }
 
     impl Fake {
@@ -653,6 +658,11 @@ mod tests {
             }
             self.log.lock().unwrap().push(what);
             Ok(())
+        }
+
+        fn say(&self, incidents: &[Incident]) {
+            let titles = incidents.iter().map(|incident| incident.title.clone());
+            self.titles.lock().unwrap().extend(titles);
         }
     }
 
@@ -664,6 +674,7 @@ mod tests {
         async fn send(&self, i: &Incident) -> Result<String, ChannelError> {
             self.act(format!("send {} {}", i.status.as_str(), i.severity))?;
             self.shown.lock().unwrap().push(i.clone());
+            self.say(std::slice::from_ref(i));
             Ok(format!("m{}", self.log.lock().unwrap().len()))
         }
         async fn edit(&self, message: &str, i: &Incident) -> Result<(), ChannelError> {
@@ -681,11 +692,14 @@ mod tests {
         async fn send_group(&self, group: &Group) -> Result<String, ChannelError> {
             self.act(format!("send {}, news {}", group.state(), group.news))?;
             *self.group.lock().unwrap() = Some(group.clone());
+            self.say(&group.incidents);
             Ok(format!("m{}", self.log.lock().unwrap().len()))
         }
 
         async fn edit_group(&self, message: &str, group: &Group) -> Result<(), ChannelError> {
-            self.act(format!("edit {message} {}", group.state()))
+            self.act(format!("edit {message} {}", group.state()))?;
+            self.say(&group.incidents);
+            Ok(())
         }
 
         async fn delete(&self, message: &str) -> Result<(), ChannelError> {
@@ -3177,10 +3191,141 @@ mod tests {
                 story.arrive(again, vec![server_down("edge-1")]).await;
                 story.arrive(again + 1, vec![Event::resolved("slow")]).await;
                 story.at(again + 2, vec![]).await;
-                let shown = story.fake.shown.lock().unwrap();
-                let heard = shown.iter().any(|incident| incident.title == "slow");
+                let heard = story.fake.titles.lock().unwrap().contains("slow");
                 assert_eq!(heard, told, "{more} {again}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_keeps_going_down_explains_all_that_time() {
+        for more in [
+            WAITS,
+            "wait_for_server = true",
+            "wait_for_server = true\nalone_from = \"info\"",
+        ] {
+            for busy in [false, true] {
+                let story = Story::new(true, more);
+                let mut events = vec![
+                    (0, server_down("edge-1")),
+                    (5, on(&["edge-1"], "slow", Nature::Degradation)),
+                ];
+                // Each time it is the same message, which only has the last one.
+                for time in 0..5 {
+                    events.push((10 + time * 100, server_up("edge-1")));
+                    events.push((100 + time * 100, server_down("edge-1")));
+                }
+                events.push((525, Event::resolved("slow")));
+                for (second, event) in events {
+                    story.wait_until(second);
+                    story.report(event).await;
+                    if !busy {
+                        story.work().await;
+                    }
+                }
+                story.at(30, vec![]).await;
+                let titles = story.fake.titles.lock().unwrap();
+                assert!(titles.contains("It is down"), "{more} {busy}");
+                assert!(!titles.contains("slow"), "{more} {busy}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn what_they_heard_before_of_a_server_counts_even_if_the_next_message_fails() {
+        let story = Story::new(true, WAITS);
+        let fails = || {
+            let broken = ChannelError::Failed("offline".into());
+            story.fake.errors.lock().unwrap().push(broken);
+        };
+        let slow = || on(&["edge-1"], "slow", Nature::Degradation);
+        assert_eq!(soon(&story, 0, server_down("edge-1")).await.len(), 1);
+        assert_eq!(soon(&story, 5, slow()).await, [""; 0]);
+        soon(&story, 10, server_up("edge-1")).await;
+        fails();
+        soon(&story, 100, server_down("edge-1")).await;
+        fails();
+        assert_eq!(soon(&story, 101, Event::resolved("slow")).await, [""; 0]);
+        story.at(30, vec![]).await;
+        assert!(!story.fake.titles.lock().unwrap().contains("slow"));
+
+        // They did not hear of any of the times.
+        let story = Story::new(true, WAITS);
+        for (second, event) in [
+            (0, server_down("edge-1")),
+            (5, slow()),
+            (10, server_up("edge-1")),
+            (100, server_down("edge-1")),
+            (200, Event::resolved("slow")),
+        ] {
+            story.wait_until(second);
+            story.report(event).await;
+        }
+        // Both fail, and the one of the server again.
+        for _ in 0..3 {
+            let broken = ChannelError::Failed("offline".into());
+            story.fake.errors.lock().unwrap().push(broken);
+        }
+        let mut second = 210;
+        while story.fake.titles.lock().unwrap().is_empty() {
+            story.wait_until(second);
+            story.work().await;
+            second += 1;
+        }
+        let titles = story.fake.titles.lock().unwrap();
+        assert_eq!(*titles, BTreeSet::from(["slow".to_owned()]));
+    }
+
+    #[tokio::test]
+    async fn what_ended_waits_until_they_know_of_all_that_explains_it() {
+        use crate::store::Action;
+        for fails in [false, true] {
+            // Two tools check the server, and each one has its message.
+            let story = Story::new(true, "wait_for_server = true\nalone_from = \"info\"");
+            let another = || {
+                let Event::Firing(mut details) = server_down("edge-1") else {
+                    panic!()
+                };
+                details.key = "another".to_owned();
+                Event::Firing(details)
+            };
+            story.report(server_down("edge-1")).await;
+            story.act(Action::Silence(None)).await;
+            story
+                .report(on(&["edge-1"], "slow", Nature::Degradation))
+                .await;
+            // The first one is known only by its end, which waits.
+            story.wait_until(100);
+            story.act_on_all(Action::Unsilence).await;
+            story.report(server_up("edge-1")).await;
+            story.wait_until(300);
+            story.report(another()).await;
+            let store = &story.worker.store;
+            let next = store.next_pending("ops", Arc::clone(&story.worker.grouping), story.now());
+            // The second one is told before.
+            let Some(Next::One(one)) = next.await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(one.incident.status, crate::incident::Status::Resolved);
+            let later = Timestamp::from_second(story.now().as_second() + 20).unwrap();
+            let incidents = vec![(one.incident.id, Severity::Critical)];
+            store
+                .failed("ops", incidents, "offline".into(), later)
+                .await
+                .unwrap();
+            assert_eq!(story.work().await[0], "send open critical");
+            story.wait_until(350);
+            story.report(Event::resolved("slow")).await;
+            if fails {
+                let broken = ChannelError::Wait(Duration::from_secs(3_600));
+                story.fake.errors.lock().unwrap().push(broken);
+            }
+            // The first one goes before, and if it fails the worker stops for a while.
+            for minute in [20, 21] {
+                story.at(minute, vec![]).await;
+            }
+            let titles = story.fake.titles.lock().unwrap();
+            assert_eq!(titles.contains("slow"), fails);
         }
     }
 
@@ -3191,8 +3336,9 @@ mod tests {
         const SERVERS: [&str; 2] = ["edge-1", "edge-2"];
         let (mut told_some, mut left_some) = (0, 0);
         for seed in 1..=30_u64 {
-            // Each one in its message, to see which ones are told.
-            let story = Story::new(true, &format!("{WAITS}\nalone_from = \"info\""));
+            let more = ["", "alone_from = \"info\"", "skip_brief = false"][(seed % 5 % 3) as usize];
+            let rules = ["wait_for_server = true", WAITS][(seed / 2 % 2) as usize];
+            let story = Story::new(seed % 7 != 0, &format!("{rules}\n{more}"));
             let mut state = seed;
             let mut random = |most: u64| {
                 state = state
@@ -3257,10 +3403,10 @@ mod tests {
                 story.wait_until(second + later * 4_000);
                 story.work().await;
             }
-            let shown = story.fake.shown.lock().unwrap();
+            let titles = story.fake.titles.lock().unwrap();
             for (id, (start, end, servers)) in fails.iter().enumerate() {
                 let title = format!("site {id}");
-                let told = shown.iter().any(|incident| incident.title == title);
+                let told = titles.contains(&title);
                 // Each second since they would have been told, if the worker had time.
                 let mut seconds = (start + 60).min(*end)..=*end;
                 let explained = seconds.all(|now| {
@@ -3269,8 +3415,9 @@ mod tests {
                     let mut its = outages[..*servers].iter();
                     its.all(|outages| outages.iter().any(is_down))
                 });
-                let what =
-                    format!("seed {seed}, {title}: {start} to {end}, {servers} of {outages:?}");
+                let what = format!(
+                    "seed {seed}, {rules}, {more}, {title}: {start} to {end}, {servers} of {outages:?}"
+                );
                 if explained {
                     assert!(!told || breaks, "it was the server: {what}");
                     left_some += usize::from(!told);
