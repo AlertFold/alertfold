@@ -2,6 +2,8 @@
 //! stories are always the same for each seed. To try others:
 //! `SEED=100 STORIES=200 cargo test -p alertfold --lib any_story`.
 
+use std::collections::HashSet;
+
 use super::*;
 
 const DAY: i64 = 24 * 60;
@@ -45,7 +47,13 @@ impl Setup {
         Story::on_each(store, [&sources[0], &sources[1]], groupings).await
     }
 
-    /// Whether one that heard of a surge may hear of it again after changing to this.
+    /// Whether it hears of surges, and of some source.
+    fn hears_surges(&self, which: usize) -> bool {
+        self.hears[which] != Hears::Each && self.allowed.iter().any(|source| source[which])
+    }
+
+    /// Whether one that heard of a day or a surge may hear of it again after changing to
+    /// this.
     fn starts_again(&self, before: &Self, which: usize) -> bool {
         let heard = |setup: &Self, source: usize| setup.allowed[source][which];
         self.hears[which] != before.hears[which]
@@ -66,7 +74,11 @@ struct Hit {
 struct Heard {
     /// How many the last message about each day says.
     days: HashMap<i64, String>,
+    /// The days that it has a message about, since it may hear of them again.
+    has: HashSet<i64>,
     surge: Option<i64>,
+    /// What the last message about a surge says.
+    surge_is: Option<Status>,
     /// Since when a surge may be told again before its time.
     changed: Option<i64>,
 }
@@ -174,6 +186,7 @@ impl Teller {
         for (which, heard) in self.heard.iter_mut().enumerate() {
             if self.setup.starts_again(&before, which) {
                 heard.changed = Some(self.minute);
+                heard.has.clear();
             }
         }
         self.story = self.setup.start(Arc::clone(&self.story.app.store)).await;
@@ -303,17 +316,15 @@ impl Teller {
                 let many = text.split(' ').next().unwrap().to_owned();
                 self.heard[which].days.insert(day, many);
                 if message.new {
+                    // What changes later is told in the message that it has.
+                    if !self.heard[which].has.insert(day) {
+                        self.wrong(which, &format!("day {day} is a new message again"));
+                    }
                     new_days.push(day);
                 }
             } else if message.title == SURGE {
                 self.check_surge(which, message);
             }
-        }
-        let all = new_days.len();
-        new_days.sort_unstable();
-        new_days.dedup();
-        if new_days.len() < all {
-            self.wrong(which, "the same day twice");
         }
         new_days
     }
@@ -326,6 +337,7 @@ impl Teller {
         if message.summary.contains("edge-1") && !self.setup.allowed[1][which] {
             self.wrong(which, "a surge with what it may not hear");
         }
+        self.heard[which].surge_is = Some(message.status);
         if !message.new || message.status != Status::Open {
             return;
         }
@@ -335,6 +347,53 @@ impl Teller {
             self.wrong(which, "the same surge twice in a moment");
         }
         self.heard[which].surge = Some(self.minute);
+    }
+
+    async fn calm(&mut self) {
+        for _ in 0..3 {
+            self.minute += 70;
+            self.story.watch_at(self.minute).await;
+        }
+        if self.story.surge().await.is_some() {
+            self.wrong(0, "a surge that does not end");
+        }
+    }
+
+    /// So many at once that everybody has to hear of it, and then of its end.
+    async fn surge(&mut self) {
+        // What is usual is known after a day, which has 96 times 15 minutes. So even if all
+        // came in one day, these are more than 4 times as many as usual.
+        let many = 20 + self.hits.len() / 20;
+        self.note(format!("{many} attacks from each source"));
+        for n in 0..many {
+            let (a, b) = (n / 256, n % 256);
+            let address = format!("10.1.{a}.{b}");
+            self.story.attacks = self.hits.len() + n;
+            let attack = self.story.attack(self.minute, &address, "ssh-bf", true);
+            attack.await;
+            let address = format!("10.2.{a}.{b}");
+            self.story.ban(self.minute, &address).await;
+        }
+        self.story.watch_at(self.minute).await;
+        for which in 0..NAMES.len() {
+            self.send(which).await;
+            let heard = self.heard[which].surge == Some(self.minute);
+            if heard != self.setup.hears_surges(which) {
+                self.wrong(which, &format!("there is a surge, and it heard: {heard}"));
+            }
+        }
+        self.calm().await;
+        for which in 0..NAMES.len() {
+            self.send(which).await;
+        }
+        // The email cannot change its message, and the end is not worth another.
+        let ends = [Status::Resolved, Status::Open];
+        for (which, end) in ends.into_iter().enumerate() {
+            let says = self.heard[which].surge_is;
+            if self.setup.hears_surges(which) && says != Some(end) {
+                self.wrong(which, &format!("the surge ended, and it says {says:?}"));
+            }
+        }
     }
 
     /// Each day says as many as were blocked, of those that it may hear of.
@@ -366,7 +425,7 @@ impl Teller {
         }
         // In the chat it is a message that changes.
         if which == 1 && new.iter().any(|&day| day < first || blocked(day) == 0) {
-            self.wrong(which, "a day that it already heard of, or that had none");
+            self.wrong(which, "a day that was over, or that had none");
         }
     }
 }
@@ -384,13 +443,8 @@ async fn tell(seed: u64) {
             teller.look().await;
         }
     }
-    for _ in 0..3 {
-        teller.minute += 70;
-        teller.story.watch_at(teller.minute).await;
-    }
-    if teller.story.surge().await.is_some() {
-        teller.wrong(0, "a surge that does not end");
-    }
+    teller.calm().await;
+    teller.surge().await;
 }
 
 #[tokio::test]
