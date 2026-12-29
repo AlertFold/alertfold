@@ -70,7 +70,7 @@ const STYLES: Record<string, string> = {
   nature: '@max-4xl:hidden w-36 text-muted-foreground',
   source: '@max-2xl:hidden w-36 truncate text-muted-foreground',
   count: '@max-xl:hidden w-20 text-right tabular-nums text-muted-foreground',
-  when: 'w-28 text-right tabular-nums pr-0 text-muted-foreground',
+  when: 'w-32 text-right tabular-nums pr-0 text-muted-foreground',
 }
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
