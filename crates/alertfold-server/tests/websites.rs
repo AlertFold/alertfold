@@ -273,6 +273,25 @@ async fn a_copy_that_does_not_answer_does_not_stop_the_other() {
 }
 
 #[tokio::test]
+async fn a_place_that_stopped_still_says_until_when_it_was_up() {
+    let failing = Gatus::new(60, 5, |_| false);
+    // It reached the website until 12 minutes ago, failed once and stopped.
+    let stopped = Gatus::new(60, 5, |ago| ago > 11);
+    stopped.checks.lock().unwrap().truncate(60 - 11);
+    let (a, b) = (serve(&failing).await, serve(&stopped).await);
+    let read = |server: &MockServer| Some(format!("url = \"{}\"", server.uri()));
+    let running = start(&store(), &[("near", read(&a)), ("far", read(&b))], "").await;
+    let shop = running.page(1).await["websites"][0].clone();
+    assert_eq!(
+        (&shop["state"], &shop["views"][1]["up"]),
+        (&json!("down"), &Value::Null)
+    );
+    let since: Timestamp = shop["since"].as_str().unwrap().parse().unwrap();
+    let minutes = Timestamp::now().duration_since(since).as_mins();
+    assert_eq!(minutes, 11);
+}
+
+#[tokio::test]
 async fn what_only_a_copy_that_fails_checks_does_not_leave_the_page() {
     let gatus = Gatus::new(10, 5, |_| true);
     let (one, other) = (serve(&gatus).await, MockServer::start().await);

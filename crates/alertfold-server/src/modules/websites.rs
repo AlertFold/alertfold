@@ -438,14 +438,10 @@ impl Sum<'_> {
             (false, false) => WebsiteState::Unknown,
         };
         let is_down = state == WebsiteState::Down;
-        let failing = views.iter().filter(|view| view.up == Some(false));
-        // Until then some place reached it.
-        let since = failing.filter_map(|view| view.since);
-        // Also one that no longer says how it is.
+        // Until then some place reached it, also one that no longer says how it is.
         let reached = seen.iter().filter_map(|seen| seen.last.as_ref());
-        let reached = reached.filter(|last| last.ok).map(|last| last.at);
-        let since = since.chain(reached).max();
-        let since = since.filter(|_| is_down);
+        let since = reached.map(|last| if last.ok { last.at } else { last.since });
+        let since = since.max().filter(|_| is_down);
 
         let (mut minutes, mut totals) = (Minutes::default(), Totals::default());
         let mut parts = Vec::with_capacity(self.count);

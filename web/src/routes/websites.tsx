@@ -2,16 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { cn } from 'cn'
 import { ExternalLink } from 'lucide-react'
-import { type PointerEvent, useState } from 'react'
+import { type PointerEvent, type ReactNode, useState } from 'react'
 import { Area, Empty, Panel, tab } from '@/components/area'
 import { Range } from '@/components/range'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { headline, said, Spark, StateMark, stateText, Uptime, when } from '@/components/websites'
+import { headline, Outdated, said, Spark, StateMark, stateText, Uptime, when } from '@/components/websites'
 import { ApiError, overviewQuery, websiteQuery, websitesQuery } from '@/lib/api'
 import { severityLabel } from '@/lib/filter'
-import { formatNumber } from '@/lib/i18n'
+import { formatNumber, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { ago, duration, exact, lasting, short, ticks } from '@/lib/time'
 import type {
@@ -21,6 +21,7 @@ import type {
   WebsiteAlert,
   WebsiteLine,
   WebsitePage as One,
+  WebsitePart,
   WebsitesPage,
 } from '@/lib/types'
 import { ceiling, conditionsOf, daysLeft, groups, isIn, ONLY, type Only, path, percent, placeNames, took } from '@/lib/websites'
@@ -52,7 +53,7 @@ export function Websites() {
   const navigate = list.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
   const empty = overview !== undefined && !overview.websites
-  const { data, isError } = useQuery({ ...websitesQuery(days), enabled: !empty })
+  const { data, isError, isPlaceholderData, dataUpdatedAt } = useQuery({ ...websitesQuery(days), enabled: !empty })
   const filters = data && (only !== undefined || ONLY.some((only) => data.websites.some((website) => isIn(website, only))))
   return (
     <Area
@@ -67,13 +68,28 @@ export function Websites() {
       {empty ? (
         <Empty>
           {t('websites-empty-config')} <code>[sources.read]</code>
+          <span className="mt-2 block">
+            {t('websites-empty-hidden')} <code>[web.pages] websites = false</code>
+          </span>
         </Empty>
       ) : data ? (
-        <All data={data} only={only} />
+        <Shown old={isPlaceholderData} failed={isError} at={dataUpdatedAt}>
+          <All data={data} only={only} />
+        </Shown>
       ) : (
         <Waiting failed={isError} />
       )}
     </Area>
+  )
+}
+
+/** `old` is what was there for another range, until the answer comes. */
+function Shown(props: { old: boolean; failed: boolean; at: number; children: ReactNode }) {
+  return (
+    <div className={props.old ? 'opacity-60' : undefined} aria-busy={props.old}>
+      {props.failed && <Outdated at={props.at} />}
+      {props.children}
+    </div>
   )
 }
 
@@ -187,11 +203,11 @@ function Rows(props: { websites: Website[]; watchers: Watcher[]; starts: string[
                     .join(' · ')}
                 </p>
               </div>
-              {/* Over the link, for their own tooltips. */}
+              {/* Over the link, for their own tooltips. A finger has none, and opens the website. */}
               <Uptime
                 parts={website.parts}
                 starts={starts}
-                className="relative z-10 max-md:order-last max-md:col-span-2"
+                className="relative z-10 pointer-coarse:pointer-events-none max-md:order-last max-md:col-span-2"
               />
               <span className="text-right tabular-nums">
                 <span className="sr-only">{t('websites-uptime')}: </span>
@@ -239,19 +255,33 @@ export function WebsitePage() {
   const { site } = one.useParams()
   const { days = 1 } = one.useSearch()
   const navigate = one.useNavigate()
-  const { data, error } = useQuery(websiteQuery(site, days))
+  const { data, error, isPlaceholderData, dataUpdatedAt } = useQuery(websiteQuery(site, days))
   const gone = error instanceof ApiError && error.status === 404
   return (
     <Area
       title={data?.website.name ?? t('websites-title')}
       tabs={
-        <Link to="/websites" search={{ days: days === 1 ? undefined : days }} className="py-1 underline underline-offset-4">
+        <Link
+          to="/websites"
+          search={{ days: days === 1 ? undefined : days }}
+          // This page is inside of that one, but it is not it.
+          activeOptions={{ exact: true }}
+          className="py-1 underline underline-offset-4"
+        >
           {t('websites-all')}
         </Link>
       }
       actions={<Days value={days} onChange={(days) => navigate({ search: { days }, resetScroll: false })} />}
     >
-      {gone ? <Empty>{t('websites-gone')}</Empty> : data ? <Site data={data} /> : <Waiting failed={error !== null} />}
+      {gone ? (
+        <Empty>{t('websites-gone')}</Empty>
+      ) : data ? (
+        <Shown old={isPlaceholderData} failed={error !== null} at={dataUpdatedAt}>
+          <Site data={data} />
+        </Shown>
+      ) : (
+        <Waiting failed={error !== null} />
+      )}
     </Area>
   )
 }
@@ -304,11 +334,13 @@ function Site({ data }: { data: One }) {
             <ul className="grid gap-1.5">
               {conditions.map(({ text, ok }) => (
                 <li key={text} className="flex items-baseline gap-2.5">
-                  <StateMark state={ok ? 'up' : 'down'} />
+                  <StateMark state={ok === null ? 'unknown' : ok ? 'up' : 'down'} />
                   <code className="min-w-0 text-sm wrap-anywhere">{text}</code>
-                  <span className={ok ? 'sr-only' : 'text-sm text-critical-text'}>
-                    {t(ok ? 'websites-condition-met' : 'websites-condition-failed')}
-                  </span>
+                  {ok !== null && (
+                    <span className={ok ? 'sr-only' : 'text-sm text-critical-text'}>
+                      {t(ok ? 'websites-condition-met' : 'websites-condition-failed')}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -320,6 +352,15 @@ function Site({ data }: { data: One }) {
 }
 
 const Nothing = ({ children }: { children: string }) => <p className="text-muted-foreground">{children}</p>
+
+/** What the bar of this part of the time says when it is pointed at. */
+function uptimeOf(part: WebsitePart, locale: Locale, t: Translate) {
+  const share = percent(part.up, part.known, locale)
+  if (share === undefined) return '–'
+  const down = part.known - part.up
+  if (down === 0) return share
+  return `${share} · ${t('websites-part-down', { duration: duration(down * 60_000, t) })}`
+}
 
 /** How long it takes from each place, one over the other with the same scale. */
 function Lines({ data }: { data: One }) {
@@ -365,7 +406,7 @@ function Lines({ data }: { data: One }) {
                 .map((start, index) => (
                   <TableRow key={start}>
                     <TableCell>{when(parts, index, locale, t)}</TableCell>
-                    <TableCell>{percent(website.parts[index].up, website.parts[index].known, locale) ?? '–'}</TableCell>
+                    <TableCell>{uptimeOf(website.parts[index], locale, t)}</TableCell>
                     {lines.map((line) => (
                       <TableCell key={line.source}>{said(line.parts[index], locale, t).join(' · ')}</TableCell>
                     ))}

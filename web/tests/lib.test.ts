@@ -425,8 +425,12 @@ describe('the websites', () => {
     expect([...placeNames(watchers).values()]).toEqual(['Lisbon (a)', 'Lisbon (b)', 'c'])
   })
   test('say each condition once, with what fails', () => {
-    const view = (text: string, ok: boolean) => ({ conditions: [{ text, ok }] }) as Website['views'][number]
+    const view = (text: string, ok: boolean, up: boolean | null = ok) =>
+      ({ up, conditions: [{ text, ok }] }) as Website['views'][number]
     const views = [view('[STATUS] == 200', true), view('[STATUS] (502) == 200', false)]
     expect(conditionsOf({ views })).toEqual([{ text: '[STATUS] (502) == 200', ok: false }])
+    const old = view('[STATUS] (502) == 200', false, null)
+    expect(conditionsOf({ views: [views[0], old] })).toEqual([{ text: '[STATUS] == 200', ok: true }])
+    expect(conditionsOf({ views: [old] })).toEqual([{ text: '[STATUS] == 200', ok: null }])
   })
 })

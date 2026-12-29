@@ -20,8 +20,8 @@ use super::{
 };
 use crate::{
     checks::{
-        self, Check, Failure, HOUR, KEPT, Last, Minutes, Moment, Parts, Reading, Seen, Totals,
-        Which,
+        self, AHEAD, Check, Failure, HOUR, KEPT, Last, Minutes, Moment, OLDEST, Parts, Reading,
+        Seen, Totals, Which,
     },
     grouping::{self, By, Grouping, Key, Rules},
     incident::{Change, ChangeKind, Incident, Related, Relative, Relatives, Silence, Span, Status},
@@ -2734,8 +2734,9 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         )?
         .query_row(params![site, source], |row| row.get(0))?;
     let from = whole_from(now);
-    // Its clock may be a bit ahead.
-    let to = now.as_millisecond() + 10 * 60_000;
+    let oldest = now.checked_sub(OLDEST).unwrap_or(Timestamp::MIN);
+    let oldest = oldest.as_millisecond();
+    let to = now.as_millisecond() + AHEAD.as_millis() as i64;
     let mut hours = BTreeSet::new();
     let mut insert = t.prepare_cached(
         // A copy that comes back with another address says again all that it said.
@@ -2748,7 +2749,7 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     )?;
     for check in &reading.checks {
         let at = check.at.as_millisecond();
-        if at > to || is_known && at < from {
+        if at > to || at < oldest || is_known && at < from {
             continue;
         }
         let Check {
@@ -2935,8 +2936,12 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     if let Some((_, _, before)) = before.as_ref().filter(|(was, ..)| *was == ok && !agrees) {
         conditions.clone_from(before);
     }
+    // It may have been up between two times that it was read.
+    let reached: Option<i64> = t
+        .prepare_cached("SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok")?
+        .query_row(params![site, source], |row| row.get(0))?;
     let since = match before {
-        Some((was, Some(since), _)) if was == ok => Some(since),
+        Some((was, Some(since), _)) if was == ok && (ok || reached <= Some(since)) => Some(since),
         _ => since_when(t, source, site, ok, &copies)?.or(last_at),
     };
     let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));

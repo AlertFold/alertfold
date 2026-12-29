@@ -1,6 +1,6 @@
 import { type Locale, regionalTag } from './i18n'
 import { DAY } from './time'
-import type { Condition, Watcher, Website, WebsitePart, WebsitesPage } from './types'
+import type { Watcher, Website, WebsitePart, WebsitesPage } from './types'
 
 export const ONLY = ['down', 'partial', 'certificate'] as const
 export type Only = (typeof ONLY)[number]
@@ -21,7 +21,7 @@ export function placeNames(watchers: Pick<Watcher, 'source' | 'place'>[]) {
   return new Map<string, string>(names)
 }
 
-/** Rounded down, because 100% means that it never failed. */
+/** Rounded down, because 100% means that it did not fail in any minute. */
 export function percent(part: number, all: number, locale: Locale) {
   if (all <= 0) return undefined
   const share = Math.floor((part * 10_000) / all) / 10_000
@@ -96,13 +96,23 @@ export function recap({ websites }: Pick<WebsitesPage, 'websites'>) {
   return { down: count('down'), partial: count('partial'), up: count('up'), unknown: count('unknown') }
 }
 
-/** The same ones are often asked for from every place. */
-export function conditionsOf({ views }: Pick<Website, 'views'>): Condition[] {
-  const found = new Map<string, Condition>()
-  for (const { conditions } of views) {
+/** "[STATUS] (502) == 200" is what "[STATUS] == 200" says when it fails. */
+const plain = (text: string) => text.replace(/ \([^)]*\)/g, '')
+
+/**
+ * The same ones are often asked for from every place. If none has checked it lately, how they
+ * are now is not known.
+ */
+export function conditionsOf({ views }: Pick<Website, 'views'>) {
+  const found = new Map<string, { text: string; ok: boolean | null }>()
+  const fresh = views.filter(({ up }) => up !== null)
+  if (fresh.length === 0) {
+    const texts = views.flatMap(({ conditions }) => conditions.map(({ text }) => plain(text)))
+    return [...new Set(texts)].map((text) => ({ text, ok: null }))
+  }
+  for (const { conditions } of fresh) {
     for (const { text, ok } of conditions) {
-      // "[STATUS] (502) == 200" is what "[STATUS] == 200" says when it fails.
-      const name = text.replace(/ \([^)]*\)/g, '')
+      const name = plain(text)
       if (!found.has(name) || !ok) found.set(name, { text, ok })
     }
   }

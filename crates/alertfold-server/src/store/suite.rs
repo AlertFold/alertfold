@@ -94,6 +94,8 @@ macro_rules! store_suite {
             one_that_comes_back_does_not_use_the_early_attempt,
             one_that_comes_back_has_a_place_in_a_full_group,
             the_same_check_is_kept_once,
+            a_website_is_down_since_the_last_time_that_it_was_up,
+            a_check_from_long_ago_is_not_kept,
             a_website_is_up_if_some_copy_or_place_reaches_it,
             a_copy_that_stops_leaves_no_gap,
             a_website_that_is_checked_seldom_is_still_known,
@@ -3531,6 +3533,38 @@ async fn hour_of(store: &dyn Store, hour: i64) -> (Minutes, i64) {
     let checks = parts.checks.values().map(|totals| totals.checks).sum();
     let minutes = parts.minutes.values().next().copied();
     (minutes.unwrap_or_default(), checks)
+}
+
+pub async fn a_website_is_down_since_the_last_time_that_it_was_up<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let since = async |checks: std::ops::Range<i64>| {
+        let now = minute_of(checks.end);
+        let read = reading(checks.map(|minute| (minute, "a", (10..50).contains(&minute))));
+        store.keep_checks("eu", vec![read], now).await.unwrap();
+        let sites = store.sites().await.unwrap();
+        sites[0].last.as_ref().map(|last| (last.ok, last.since))
+    };
+    assert_eq!(since(0..5).await, Some((false, minute_of(0))));
+    assert_eq!(since(5..8).await, Some((false, minute_of(0))));
+    // Nobody read it while it was up.
+    assert_eq!(since(8..55).await, Some((false, minute_of(50))));
+    assert_eq!(since(55..58).await, Some((false, minute_of(50))));
+}
+
+pub async fn a_check_from_long_ago_is_not_kept<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let mut read = reading([(0, "a", true), (59, "a", true)]);
+    read.checks[0].at = Timestamp::UNIX_EPOCH;
+    let kept = store.keep_checks("eu", vec![read], minute_of(60));
+    kept.await.unwrap();
+    let parts = store.site_parts(None, Timestamp::UNIX_EPOCH, 24 * 365, 100);
+    let parts = parts.await.unwrap();
+    assert_eq!(
+        parts.checks.values().map(|part| part.checks).sum::<i64>(),
+        1
+    );
 }
 
 pub async fn the_same_check_is_kept_once<S: Store>(new: impl AsyncFn() -> S) {

@@ -5,10 +5,10 @@ import { Panel } from '@/components/area'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { websitesQuery } from '@/lib/api'
+import { overviewQuery, websitesQuery } from '@/lib/api'
 import { listFormat, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { clock, date, duration, HOUR, lasting, short } from '@/lib/time'
+import { clock, DAY, duration, exact, lasting, short } from '@/lib/time'
 import type { Watcher, Website, WebsitePart, WebsitesPage } from '@/lib/types'
 import { isWrong, look, type Look, path, percent, placeNames, recap, took } from '@/lib/websites'
 
@@ -23,8 +23,9 @@ const FILL: Record<Look, string> = {
 /** When a part of the time was. */
 export function when(parts: string[], index: number, locale: Locale, t: Translate) {
   const [start, end] = [Date.parse(parts[index]), Date.parse(parts[index + 1])]
-  if (end - start >= 24 * HOUR) return date(start, locale)
-  return t('time-range-to', { start: short(start, locale), end: clock(end, locale) })
+  // They begin at this hour of a day, not at midnight, so the longest are of two dates or more.
+  const until = end - start >= DAY ? short : clock
+  return t('time-range-to', { start: short(start, locale), end: until(end, locale) })
 }
 
 /** What there is to say of a part of the time. */
@@ -43,14 +44,41 @@ export function said(part: WebsitePart, locale: Locale, t: Translate) {
   return lines
 }
 
-/** Each part of the time. What was wrong goes up from the bottom, so that it is not only a color. */
+/** What is shown is from before, because it could not be asked for again. */
+export function Outdated({ at }: { at: number }) {
+  const { locale, t } = useI18n()
+  // Then nothing answers, and the top of every page says so.
+  const { isError } = useQuery(overviewQuery)
+  if (isError) return null
+  return (
+    <p role="alert" className="mb-4 flex items-baseline gap-2">
+      <Mark severity="warning" />
+      <span>
+        {t('shell-offline-banner')} {t('shell-offline-snapshot', { at: exact(at, locale) })}
+      </span>
+    </p>
+  )
+}
+
+/**
+ * Each part of the time. What was wrong goes up from the bottom, so that it is not only a color.
+ * There are too many to stop at each one with a keyboard: the label says the last that failed,
+ * and the page of the website has them all in a table.
+ */
 export function Uptime({ parts, starts, className }: { parts: WebsitePart[]; starts: string[]; className?: string }) {
   const { locale, t } = useI18n()
-  const failed = parts.filter((part) => ['down', 'partial'].includes(look(part).look)).length
+  const isFailed = (part: WebsitePart) => ['down', 'partial'].includes(look(part).look)
+  const failed = parts.filter(isFailed).length
+  const last = parts.findLastIndex(isFailed)
+  const label = [t('websites-bars', { failed, count: parts.length })]
+  if (last >= 0) {
+    const what = listFormat(locale, said(parts[last], locale, t))
+    label.push(t('websites-bars-last', { when: when(starts, last, locale, t), what }))
+  }
   return (
     <div
       role="img"
-      aria-label={t('websites-bars', { failed, count: parts.length })}
+      aria-label={label.join('. ')}
       className={cn('flex h-7 gap-px sm:gap-0.5', className)}
     >
       {parts.map((part, index) => {
@@ -142,7 +170,8 @@ export function headline(page: Pick<WebsitesPage, 'websites'>, t: Translate) {
 /** For the first page: what is wrong, and one bar for all of them. */
 export function WebsitesBand({ days }: { days: number }) {
   const { locale, t } = useI18n()
-  const { data, isError } = useQuery(websitesQuery(days))
+  const { data, isError, isPlaceholderData, dataUpdatedAt } = useQuery(websitesQuery(days))
+  const search = { days: days === 1 ? undefined : days }
   if (!data && isError) {
     return (
       <Panel title={t('websites-title')}>
@@ -171,12 +200,19 @@ export function WebsitesBand({ days }: { days: number }) {
     <Panel
       title={t('websites-title')}
       more={
-        <Link to="/websites" search={{ days: days === 1 ? undefined : days }} className="underline underline-offset-4">
+        <Link to="/websites" search={search} className="underline underline-offset-4">
           {t('websites-see-all')}
         </Link>
       }
     >
-      <div className="grid items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]">
+      {isError && <Outdated at={dataUpdatedAt} />}
+      <div
+        className={cn(
+          'grid grid-cols-[minmax(0,1fr)] items-end gap-x-12 gap-y-5 lg:grid-cols-[21rem_minmax(0,1fr)]',
+          isPlaceholderData && 'opacity-60',
+        )}
+        aria-busy={isPlaceholderData}
+      >
         <div>
           <p className="text-lg">{headline(data, t)}</p>
           <p className="text-muted-foreground">
@@ -187,16 +223,17 @@ export function WebsitesBand({ days }: { days: number }) {
               key={website.id}
               to="/websites/$site"
               params={{ site: website.id }}
+              search={search}
               className="mt-2 flex items-baseline gap-2 underline underline-offset-4"
             >
               <StateMark state={website.state} />
-              {website.name}
+              <span className="min-w-0 wrap-anywhere">{website.name}</span>
             </Link>
           ))}
           {soon > 0 && (
             <Link
               to="/websites"
-              search={{ only: 'certificate' }}
+              search={{ ...search, only: 'certificate' }}
               className="mt-2 flex items-baseline gap-2 underline underline-offset-4"
             >
               <Mark severity="warning" />

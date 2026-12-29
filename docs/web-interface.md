@@ -20,7 +20,8 @@ If a source has a [`[sources.read]`](sources.md#reading-its-checks) section, the
 `/websites` shows how each website is, also while nothing is wrong:
 
 - **Uptime**: how much of the time the website answered to somebody. If it fails from one
-  place and works from another, it counts as up. Periods without checks are left out.
+  place and works from another, it counts as up. It is counted in minutes, so a failure of a
+  few seconds may only show in the failed checks. Periods without checks are left out.
 - **Response time** from each place, and the share of its checks that went well.
 - **Certificate**: how many days it has left.
 

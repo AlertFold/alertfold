@@ -10,6 +10,11 @@ pub const HOUR: i64 = 3_600_000;
 const MINUTE: i64 = 60_000;
 /// How long each check is kept. Those from before are only read of a website that is new.
 pub const KEPT: SignedDuration = SignedDuration::from_hours(48);
+/// How far back anything is taken of a website that is new. A clock that was once wrong would
+/// have every hour since 1970 counted.
+pub const OLDEST: SignedDuration = SignedDuration::from_hours(400 * 24);
+/// The clock of who checks may be a bit ahead. What is later than this is not kept.
+pub const AHEAD: SignedDuration = SignedDuration::from_mins(10);
 /// How far before an hour to look for the check that was still true when it began.
 pub const BEFORE: i64 = 2 * HOUR;
 /// The usual time between two checks, if there is only one to tell from.

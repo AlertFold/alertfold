@@ -9,14 +9,14 @@ use std::{
 };
 
 use jiff::Timestamp;
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{sync::watch, task::JoinSet};
 use tracing::warn;
 
 use crate::{
     channels::{http_builder, http_client},
-    checks::{KEPT, Reading},
+    checks::{AHEAD, KEPT, Reading},
     settings::{Copies, Read},
     sources::gatus::{Endpoint, certificates},
     store::Store,
@@ -29,8 +29,8 @@ const FEW: usize = 20;
 /// How many are asked for at once then, and how many times: two weeks of one each minute.
 const MANY: usize = 500;
 const MAX_PAGES: usize = 40;
-/// How many times a new website waits for the history of all its copies: once some checks
-/// are kept, the old ones that come later are not.
+/// How many times a website waits for a history that cannot be read. A new one, for that of
+/// all its copies: once some checks are kept, the old ones that come later are not.
 const MAX_WAITS: u32 = 5;
 
 /// A source that is read.
@@ -81,6 +81,22 @@ struct Copy {
     sign_in: Option<(String, String)>,
 }
 
+/// Why something could not be read.
+struct Failed {
+    error: String,
+    /// None if there was no answer at all.
+    status: Option<StatusCode>,
+}
+
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        failed.error
+    }
+}
+
+/// Until when each certificate is good, by the key of its website.
+type Certificates = HashMap<String, Timestamp>;
+
 /// By website and copy.
 type Known = HashMap<(String, String), Timestamp>;
 
@@ -88,8 +104,10 @@ type Known = HashMap<(String, String), Timestamp>;
 struct Memory {
     /// The last check that is kept, with all those before it.
     known: Known,
-    /// How many times each new website has waited for a history.
+    /// How many times each website has waited for a history.
     waits: HashMap<String, u32>,
+    /// What each copy last said of them, for when it cannot be asked.
+    certificates: HashMap<String, Certificates>,
     clients: HashMap<SocketAddr, reqwest::Client>,
     plain: reqwest::Client,
 }
@@ -134,7 +152,7 @@ impl Reader {
 
     /// As if this had been said, for the demo.
     pub fn take(&self, copies: usize, now: Timestamp) {
-        self.settle(copies, copies, BTreeMap::new(), now);
+        self.settle(copies, copies, true, BTreeMap::new(), now);
     }
 
     async fn read(&self, store: &Arc<dyn Store>, memory: &mut Option<Memory>) {
@@ -144,7 +162,7 @@ impl Reader {
             None => match Memory::new(&self.source, &**store).await {
                 Ok(new) => memory.insert(new),
                 Err(error) => {
-                    self.settle(0, 0, BTreeMap::from([(String::new(), error)]), now);
+                    self.settle(0, 0, false, BTreeMap::from([(String::new(), error)]), now);
                     return;
                 }
             },
@@ -153,7 +171,7 @@ impl Reader {
         let copies = match self.copies(memory).await {
             Ok(copies) => copies,
             Err(error) => {
-                self.settle(0, 0, BTreeMap::from([(String::new(), error)]), now);
+                self.settle(0, 0, false, BTreeMap::from([(String::new(), error)]), now);
                 return;
             }
         };
@@ -165,15 +183,30 @@ impl Reader {
                 (copy, said)
             });
         }
+        // Always in the same order, and not as they answer: two addresses may be of the same one,
+        // and each check is of the first that says it.
+        let mut answers = BTreeMap::new();
+        while let Some(done) = asked.join_next().await {
+            if let Ok((copy, said)) = done {
+                answers.insert(copy.name.clone(), (copy, said));
+            }
+        }
         let mut answered = 0;
+        // One that has just started may not know its websites yet.
+        let mut is_all = true;
         // Together, because the first time that a website is seen all its history is taken.
         let mut sites: BTreeMap<String, Vec<(Copy, Endpoint, Option<Timestamp>)>> = BTreeMap::new();
-        while let Some(done) = asked.join_next().await {
-            let Ok((copy, said)) = done else { continue };
+        for (copy, said) in answers.into_values() {
             match said {
-                Ok(said) => {
+                Ok((said, certificates)) => {
                     answered += 1;
-                    for (endpoint, certificate) in said {
+                    is_all &= !said.is_empty();
+                    let last = memory.certificates.entry(copy.name.clone()).or_default();
+                    if let Some(certificates) = certificates {
+                        *last = certificates;
+                    }
+                    for endpoint in said {
+                        let certificate = last.get(&endpoint.key).copied();
                         let all = sites.entry(endpoint.key.clone()).or_default();
                         all.push((copy.clone(), endpoint, certificate));
                     }
@@ -186,32 +219,45 @@ impl Reader {
         let known_sites: BTreeSet<_> = memory.known.keys().map(|(site, _)| site.clone()).collect();
         let mut readings = Vec::new();
         let mut new = Known::new();
+        let mut silent = BTreeSet::new();
+        let ahead = now.checked_add(AHEAD).unwrap_or(Timestamp::MAX);
         for (site, all) in sites {
             let is_known = known_sites.contains(&site);
             let mut is_whole = true;
+            let waits = memory.waits.get(&site).copied().unwrap_or_default();
             for (copy, endpoint, certificate) in all {
                 let which = (site.clone(), copy.name.clone());
                 let from = memory.known.get(&which).copied().or_else(|| {
                     let kept = now.checked_sub(KEPT).ok();
                     kept.filter(|_| is_known)
                 });
-                // Once it fails, the others do not wait for it again for each website.
+                // Once it does not answer, the others do not wait for it again for each website.
                 let more = if copy.has_all(&endpoint, from) {
                     Some(Vec::new())
-                } else if problems.contains_key(&copy.name) {
+                } else if silent.contains(&copy.name) {
                     None
                 } else {
                     let more = copy.before(&endpoint, from).await;
-                    more.map_err(|error| problems.insert(copy.name.clone(), error))
-                        .ok()
+                    let failed = |failed: Failed| {
+                        let mut error = failed.error;
+                        if failed.status.is_some() {
+                            error = format!("the history of {site}: {error}");
+                        } else {
+                            silent.insert(copy.name.clone());
+                        }
+                        problems.entry(copy.name.clone()).or_insert(error);
+                    };
+                    more.map_err(failed).ok()
                 };
                 let is_missing = more.is_none();
                 let mut reading = endpoint.read(&copy.name);
                 if is_missing {
-                    // Not even the last ones, or nobody would know that some are missing.
-                    // But it still checks the website.
-                    reading.checks.clear();
                     is_whole = false;
+                    // Not even the last ones, or nobody would know that some are missing.
+                    // But it still checks the website, and this is not for ever.
+                    if waits < MAX_WAITS {
+                        reading.checks.clear();
+                    }
                 }
                 let old = more
                     .into_iter()
@@ -219,6 +265,14 @@ impl Reader {
                     .flat_map(|more| more.read(&copy.name).checks);
                 reading.checks.extend(old);
                 reading.certificate_until = certificate;
+                let count = reading.checks.len();
+                reading.checks.retain(|check| check.at <= ahead);
+                if reading.checks.len() < count {
+                    let error = "its clock is ahead, and its last checks are not kept";
+                    problems
+                        .entry(copy.name.clone())
+                        .or_insert_with(|| error.to_owned());
+                }
                 if let Some(last) = reading.checks.iter().map(|check| check.at).max() {
                     new.insert(which, last);
                 }
@@ -228,12 +282,11 @@ impl Reader {
                     _ => readings.push(reading),
                 }
             }
-            if is_known || is_whole {
+            if is_whole {
                 memory.waits.remove(&site);
             } else {
-                let waits = memory.waits.entry(site.clone()).or_default();
-                *waits += 1;
-                if *waits <= MAX_WAITS {
+                memory.waits.insert(site.clone(), waits + 1);
+                if !is_known && waits < MAX_WAITS {
                     new.retain(|(of, _), _| *of != site);
                     if let Some(reading) = readings.last_mut() {
                         reading.checks.clear();
@@ -244,7 +297,7 @@ impl Reader {
                 let kept = self.keep(&**store, &mut readings, &mut new, memory, now);
                 if let Err(error) = kept.await {
                     problems.insert(String::new(), error);
-                    self.settle(copies.len(), 0, problems, now);
+                    self.settle(copies.len(), 0, false, problems, now);
                     return;
                 }
             }
@@ -254,7 +307,7 @@ impl Reader {
             problems.insert(String::new(), error);
             answered = 0;
         }
-        self.settle(copies.len(), answered, problems, now);
+        self.settle(copies.len(), answered, is_all, problems, now);
     }
 
     /// Some at a time, so that the alerts do not have to wait for all of them.
@@ -328,6 +381,7 @@ impl Reader {
         &self,
         copies: usize,
         answered: usize,
+        is_all: bool,
         problems: BTreeMap<String, String>,
         now: Timestamp,
     ) {
@@ -354,7 +408,7 @@ impl Reader {
         seen.copies = copies;
         if answered > 0 {
             seen.read_at = Some(now);
-            if answered == copies {
+            if is_all && answered == copies {
                 seen.whole_at = Some(now);
             }
         }
@@ -372,6 +426,7 @@ impl Memory {
         Ok(Self {
             known: known.map(|(site, copy, at)| ((site, copy), at)).collect(),
             waits: HashMap::new(),
+            certificates: HashMap::new(),
             clients: HashMap::new(),
             plain: http_client().map_err(|error| error.to_string())?,
         })
@@ -403,18 +458,20 @@ fn join(one: &mut Reading, other: Reading) {
 }
 
 impl Copy {
-    /// Each website with its last checks, and until when its certificate is good.
-    async fn websites(&self, now: Timestamp) -> Result<Vec<(Endpoint, Option<Timestamp>)>, String> {
+    /// Each website with its last checks, and their certificates if it could be asked.
+    async fn websites(
+        &self,
+        now: Timestamp,
+    ) -> Result<(Vec<Endpoint>, Option<Certificates>), String> {
         let path = format!("/api/v1/endpoints/statuses?page=1&pageSize={FEW}");
         let all: Vec<Endpoint> = self.json(&path).await?;
         // It may not have metrics, and it is not a problem.
-        let metrics = self.get("/metrics").await.unwrap_or_default();
-        let mut until = certificates(&String::from_utf8_lossy(&metrics), now);
-        let all = all.into_iter().map(|endpoint| {
-            let until = until.remove(&endpoint.key);
-            (endpoint, until)
-        });
-        Ok(all.collect())
+        let until = match self.get("/metrics").await {
+            Ok(metrics) => Some(certificates(&String::from_utf8_lossy(&metrics), now)),
+            Err(failed) if failed.status == Some(StatusCode::NOT_FOUND) => Some(HashMap::new()),
+            Err(_) => None,
+        };
+        Ok((all, until))
     }
 
     /// Whether there is nothing before what was said that is not known.
@@ -428,7 +485,7 @@ impl Copy {
         &self,
         endpoint: &Endpoint,
         from: Option<Timestamp>,
-    ) -> Result<Vec<Endpoint>, String> {
+    ) -> Result<Vec<Endpoint>, Failed> {
         let mut found = Vec::new();
         let key: String = form_urlencoded::byte_serialize(endpoint.key.as_bytes()).collect();
         for page in 1..=MAX_PAGES {
@@ -443,17 +500,23 @@ impl Copy {
         Ok(found)
     }
 
-    async fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    async fn json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failed> {
         let body = self.get(path).await?;
-        serde_json::from_slice(&body).map_err(|_| "what it answered is not from Gatus".to_owned())
+        serde_json::from_slice(&body).map_err(|_| Failed {
+            error: "what it answered is not from Gatus".to_owned(),
+            status: Some(StatusCode::OK),
+        })
     }
 
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+    async fn get(&self, path: &str) -> Result<Vec<u8>, Failed> {
         // Without the address, which is already known.
         let failed = |error: reqwest::Error| {
             let error = error.without_url();
             let cause = std::error::Error::source(&error).map(|cause| format!(": {cause}"));
-            format!("{error}{}", cause.unwrap_or_default())
+            Failed {
+                status: error.status(),
+                error: format!("{error}{}", cause.unwrap_or_default()),
+            }
         };
         let mut request = self.http.get(format!("{}{path}", self.base));
         if let Some((name, password)) = &self.sign_in {
@@ -467,7 +530,10 @@ impl Copy {
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
             body.extend_from_slice(&chunk);
             if body.len() > MAX_BODY {
-                return Err("it answered too much".to_owned());
+                return Err(Failed {
+                    error: "it answered too much".to_owned(),
+                    status: Some(response.status()),
+                });
             }
         }
         Ok(body)
@@ -504,12 +570,10 @@ mod tests {
         server
     }
 
-    #[tokio::test]
-    async fn a_new_website_does_not_wait_for_ever() {
-        let (good, bad) = (gatus(5, false).await, gatus(FEW as i64, true).await);
+    fn reader(urls: Vec<String>) -> Reader {
         let settings = Read {
             url: None,
-            urls: vec![good.uri(), bad.uri()],
+            urls,
             copies: Copies::One,
             place: None,
             every: Every::default(),
@@ -518,8 +582,112 @@ mod tests {
             allow_http: false,
             open: None,
         };
-        let reader = Reader::new("near".to_owned(), settings);
-        let store: Arc<dyn Store> = Arc::new(Sqlite::in_memory().unwrap());
+        Reader::new("near".to_owned(), settings)
+    }
+
+    fn store() -> Arc<dyn Store> {
+        Arc::new(Sqlite::in_memory().unwrap())
+    }
+
+    /// What it says of these websites, with checks from some minutes ago.
+    fn say(sites: &[(&str, std::ops::Range<i64>)]) -> ResponseTemplate {
+        let now = Timestamp::now().as_second();
+        let sites = sites.iter().map(|(key, ago)| {
+            let results = ago.clone().map(|ago| {
+                let at = Timestamp::from_second(now - ago * 60).unwrap();
+                json!({"timestamp": at, "duration": 1_000_000, "success": true})
+            });
+            json!({"name": key, "key": key, "results": results.collect::<Vec<_>>()})
+        });
+        ResponseTemplate::new(200).set_body_json(sites.collect::<Vec<_>>())
+    }
+
+    #[tokio::test]
+    async fn a_history_that_cannot_be_read_is_only_of_its_website() {
+        let server = MockServer::start().await;
+        let answer = |request: &Request| match request.url.path() {
+            "/api/v1/endpoints/statuses" => say(&[("a", 0..20), ("b", 0..20)]),
+            "/api/v1/endpoints/b/statuses" => {
+                let checks = (0..30).map(|ago| {
+                    let at = Timestamp::from_second(Timestamp::now().as_second() - ago * 60);
+                    json!({"timestamp": at.unwrap(), "duration": 1, "success": true})
+                });
+                let checks: Vec<_> = checks.collect();
+                let site = json!({"name": "b", "key": "b", "results": checks});
+                ResponseTemplate::new(200).set_body_json(site)
+            }
+            _ => ResponseTemplate::new(404),
+        };
+        Mock::given(any()).respond_with(answer).mount(&server).await;
+        let (reader, store) = (reader(vec![server.uri()]), store());
+        reader.read(&store, &mut None).await;
+        let sites = store.sites().await.unwrap();
+        assert!(sites[0].last.is_none() && sites[1].last.is_some());
+        let error = &reader.state().problems[0].error;
+        assert!(error.contains("the history of a:"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_is_ahead_is_a_problem_and_loses_nothing_later() {
+        let server = MockServer::start().await;
+        let wrong = Mock::given(any()).respond_with(say(&[("a", -40..-30)]));
+        let wrong = wrong.mount_as_scoped(&server).await;
+        let (reader, store) = (reader(vec![server.uri()]), store());
+        let mut memory = None;
+        reader.read(&store, &mut memory).await;
+        assert!(reader.state().problems[0].error.contains("clock"));
+        drop(wrong);
+        Mock::given(any())
+            .respond_with(say(&[("a", 0..5)]))
+            .mount(&server)
+            .await;
+        reader.read(&store, &mut memory).await;
+        assert!(reader.state().problems.is_empty());
+        assert!(store.sites().await.unwrap()[0].last.is_some());
+    }
+
+    #[tokio::test]
+    async fn what_is_not_said_for_a_moment_is_not_forgotten() {
+        let server = MockServer::start().await;
+        let metrics = "gatus_results_certificate_expiration_seconds{key=\"a\"} 864000\n";
+        let answer = move |request: &Request| match request.url.path() {
+            "/metrics" => ResponseTemplate::new(200).set_body_string(metrics),
+            _ => say(&[("a", 0..5)]),
+        };
+        let first = Mock::given(any()).respond_with(answer);
+        let first = first.mount_as_scoped(&server).await;
+        let (reader, store) = (reader(vec![server.uri()]), store());
+        let mut memory = None;
+        reader.read(&store, &mut memory).await;
+        let whole_at = reader.state().whole_at;
+        assert!(whole_at.is_some());
+        drop(first);
+
+        let answer = |request: &Request| match request.url.path() {
+            "/metrics" => ResponseTemplate::new(503),
+            _ => say(&[("a", 0..5)]),
+        };
+        let second = Mock::given(any()).respond_with(answer);
+        let second = second.mount_as_scoped(&server).await;
+        reader.read(&store, &mut memory).await;
+        assert!(store.sites().await.unwrap()[0].certificate_until.is_some());
+        drop(second);
+
+        // It has just started, and has checked nothing.
+        let whole_at = reader.state().whole_at;
+        Mock::given(any())
+            .respond_with(say(&[]))
+            .mount(&server)
+            .await;
+        reader.read(&store, &mut memory).await;
+        assert_eq!(reader.state().whole_at, whole_at);
+        assert!(reader.state().read_at > whole_at);
+    }
+
+    #[tokio::test]
+    async fn a_new_website_does_not_wait_for_ever() {
+        let (good, bad) = (gatus(5, false).await, gatus(FEW as i64, true).await);
+        let (reader, store) = (reader(vec![good.uri(), bad.uri()]), store());
         let mut memory = None;
         for _ in 0..MAX_WAITS {
             reader.read(&store, &mut memory).await;

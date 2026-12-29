@@ -310,6 +310,9 @@ source, with `urls` or with `copies = "dns"`, such as for `tasks.gatus` in Docke
 headless service in Kubernetes. Alertfold reads them all: when one stops, the others fill
 the gap, and an endpoint is up if any copy reaches it.
 
+Have all the copies running the first time that Alertfold reads them. Afterwards, Alertfold
+only takes the checks of the last 48 hours from a copy that it couldn't reach.
+
 A Gatus that checks from somewhere else is another source, with its own `place`. Endpoints
 with the same group and name in several sources are shown as one website, which is down when
 no place reaches it.
