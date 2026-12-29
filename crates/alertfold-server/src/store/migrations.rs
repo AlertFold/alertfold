@@ -186,6 +186,8 @@ const MIGRATIONS: &[&str] = &[
          why TEXT NOT NULL,
          PRIMARY KEY (site, at, source, copy)
      ) STRICT, WITHOUT ROWID;
+     -- For the last ones of each copy.
+     CREATE INDEX checks_by_copy ON checks (site, source, copy, at);
      -- The same by hour, for as long as alerts are kept.
      CREATE TABLE check_hours (
          site TEXT NOT NULL,
