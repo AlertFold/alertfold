@@ -300,6 +300,11 @@ Alertfold only reads. The first time it takes the history that Gatus has, up to 
 one check each minute, and then only what is new. To show certificates, set `metrics: true`
 in Gatus.
 
+By default, Gatus only keeps the last 100 results of each endpoint, and in memory. Alertfold
+can't take what Gatus no longer has: to have more of it on the first read, or after Alertfold
+was stopped, raise `storage.maximum-number-of-results` in Gatus and use a `storage.type` that
+survives a restart.
+
 The password isn't sent to an `http://` address, where others could read it on the way. If
 Gatus is in the same private network, such as that of Docker, set `allow_http = true`.
 

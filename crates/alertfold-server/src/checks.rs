@@ -79,6 +79,8 @@ pub struct Last {
     /// Whether any of the copies reached it.
     pub ok: bool,
     pub since: Timestamp,
+    /// The last time that any of them did, if there was one.
+    pub reached: Option<Timestamp>,
     pub took: Option<i64>,
     pub why: String,
     /// In milliseconds.
@@ -165,7 +167,7 @@ pub fn hour(at: i64) -> i64 {
 }
 
 /// For how long one is true if there is no other.
-fn lasts(gap: i64) -> i64 {
+pub fn lasts(gap: i64) -> i64 {
     (LATE * gap).max(LATE_LEAST)
 }
 
@@ -266,6 +268,7 @@ mod tests {
             at: at(0),
             ok: true,
             since: at(0),
+            reached: None,
             took: None,
             why: String::new(),
             gap: MINUTE,

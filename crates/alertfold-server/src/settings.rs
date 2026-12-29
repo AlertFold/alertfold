@@ -1,6 +1,10 @@
 //! What to do with the alerts: where they come from and where they go.
 
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
 use alertfold_sdk::{Details, Nature, Severity, SubjectKind};
 use jiff::SignedDuration;
@@ -198,6 +202,10 @@ impl<S> Read<S> {
                 return Err("its addresses cannot have ? or #".to_owned());
             }
         }
+        let names: BTreeSet<_> = self.addresses().map(|url| name_of(url)).collect();
+        if names.len() < self.addresses().count() {
+            return Err("`urls` has the same address twice".to_owned());
+        }
         if self.copies == Copies::Dns && self.url.is_none() {
             return Err("`copies = \"dns\"` needs one `url`".to_owned());
         }
@@ -237,6 +245,12 @@ impl<S> Read<S> {
             open: self.open,
         })
     }
+}
+
+/// What a copy is called: its address without how to speak with it.
+pub fn name_of(url: &str) -> &str {
+    let name = url.split_once("://").map_or(url, |(_, rest)| rest);
+    name.trim_end_matches('/')
 }
 
 /// Something that has to report every so often.

@@ -54,7 +54,7 @@ export function Outdated({ at }: { at: number }) {
     <p role="alert" className="mb-4 flex items-baseline gap-2">
       <Mark severity="warning" />
       <span>
-        {t('shell-offline-banner')} {t('shell-offline-snapshot', { at: exact(at, locale) })}
+        {t('websites-outdated')} {t('shell-offline-snapshot', { at: exact(at, locale) })}
       </span>
     </p>
   )

@@ -17,7 +17,7 @@ use tracing::warn;
 use crate::{
     channels::{http_builder, http_client},
     checks::{AHEAD, KEPT, Reading},
-    settings::{Copies, Read},
+    settings::{Copies, Read, name_of},
     sources::gatus::{Endpoint, certificates},
     store::Store,
 };
@@ -265,10 +265,10 @@ impl Reader {
                     .flat_map(|more| more.read(&copy.name).checks);
                 reading.checks.extend(old);
                 reading.certificate_until = certificate;
-                let count = reading.checks.len();
-                reading.checks.retain(|check| check.at <= ahead);
-                if reading.checks.len() < count {
-                    let error = "its clock is ahead, and its last checks are not kept";
+                if reading.checks.iter().any(|check| check.at > ahead) {
+                    // Those that seem to be from now are old.
+                    reading.checks.clear();
+                    let error = "its clock is ahead, and its checks are not kept";
                     problems
                         .entry(copy.name.clone())
                         .or_insert_with(|| error.to_owned());
@@ -337,23 +337,19 @@ impl Reader {
             sign_in: sign_in.clone(),
         };
         if settings.copies == Copies::One {
-            let all = settings.addresses().map(|url| {
-                let name = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-                copy(
-                    name.trim_end_matches('/').to_owned(),
-                    url,
-                    memory.plain.clone(),
-                )
-            });
+            let all = settings
+                .addresses()
+                .map(|url| copy(name_of(url).to_owned(), url, memory.plain.clone()));
             return Ok(all.collect());
         }
         let Some(url) = &settings.url else {
             return Ok(Vec::new());
         };
         let parsed = Url::parse(url).map_err(|error| error.to_string())?;
-        let host = parsed.host_str().unwrap_or_default().to_owned();
+        let host = parsed.host_str().unwrap_or_default();
+        let host = host.trim_matches(['[', ']']);
         let port = parsed.port_or_known_default().unwrap_or(80);
-        let found = tokio::net::lookup_host((host.trim_matches(['[', ']']), port)).await;
+        let found = tokio::net::lookup_host((host, port)).await;
         let found = found.map_err(|error| format!("cannot look up its name: {error}"))?;
         let found: BTreeSet<SocketAddr> = found.collect();
         if found.is_empty() {
@@ -366,7 +362,7 @@ impl Reader {
                 Some(client) => client.clone(),
                 None => {
                     // The name is still what it is asked for, and what its certificate says.
-                    let client = http_builder().resolve(&host, address).build();
+                    let client = http_builder().resolve(host, address).build();
                     let client = client.map_err(|error| error.to_string())?;
                     memory.clients.insert(address, client.clone());
                     client
@@ -468,7 +464,10 @@ impl Copy {
         // It may not have metrics, and it is not a problem.
         let until = match self.get("/metrics").await {
             Ok(metrics) => Some(certificates(&String::from_utf8_lossy(&metrics), now)),
-            Err(failed) if failed.status == Some(StatusCode::NOT_FOUND) => Some(HashMap::new()),
+            // It has none, or not for us.
+            Err(failed) if failed.status.is_some_and(|status| status.is_client_error()) => {
+                Some(HashMap::new())
+            }
             Err(_) => None,
         };
         Ok((all, until))
@@ -488,6 +487,8 @@ impl Copy {
     ) -> Result<Vec<Endpoint>, Failed> {
         let mut found = Vec::new();
         let key: String = form_urlencoded::byte_serialize(endpoint.key.as_bytes()).collect();
+        // In a path, `+` is not a space.
+        let key = key.replace('+', "%20");
         for page in 1..=MAX_PAGES {
             let path = format!("/api/v1/endpoints/{key}/statuses?page={page}&pageSize={MANY}");
             let some: Endpoint = self.json(&path).await?;
@@ -630,12 +631,13 @@ mod tests {
     #[tokio::test]
     async fn a_clock_that_is_ahead_is_a_problem_and_loses_nothing_later() {
         let server = MockServer::start().await;
-        let wrong = Mock::given(any()).respond_with(say(&[("a", -40..-30)]));
+        let wrong = Mock::given(any()).respond_with(say(&[("a", -15..3)]));
         let wrong = wrong.mount_as_scoped(&server).await;
         let (reader, store) = (reader(vec![server.uri()]), store());
         let mut memory = None;
         reader.read(&store, &mut memory).await;
         assert!(reader.state().problems[0].error.contains("clock"));
+        assert!(store.sites().await.unwrap()[0].last.is_none());
         drop(wrong);
         Mock::given(any())
             .respond_with(say(&[("a", 0..5)]))
@@ -672,6 +674,17 @@ mod tests {
         reader.read(&store, &mut memory).await;
         assert!(store.sites().await.unwrap()[0].certificate_until.is_some());
         drop(second);
+
+        // Now it does not want to say it.
+        let answer = |request: &Request| match request.url.path() {
+            "/metrics" => ResponseTemplate::new(403),
+            _ => say(&[("a", 0..5)]),
+        };
+        let third = Mock::given(any()).respond_with(answer);
+        let third = third.mount_as_scoped(&server).await;
+        reader.read(&store, &mut memory).await;
+        assert!(store.sites().await.unwrap()[0].certificate_until.is_none());
+        drop(third);
 
         // It has just started, and has checked nothing.
         let whole_at = reader.state().whole_at;

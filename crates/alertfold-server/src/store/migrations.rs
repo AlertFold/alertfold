@@ -165,6 +165,8 @@ const MIGRATIONS: &[&str] = &[
          ok INTEGER NOT NULL,
          -- Since when it is so.
          since INTEGER,
+         -- The last time that it was reached, if it ever was.
+         reached INTEGER,
          took INTEGER,
          why TEXT NOT NULL,
          conditions TEXT NOT NULL,

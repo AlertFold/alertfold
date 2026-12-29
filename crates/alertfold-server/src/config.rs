@@ -246,6 +246,10 @@ mod tests {
             ("url = \"gatus:8080\"", "http:// or https://"),
             ("url = \"http://me:secret@gatus\"", "use `username`"),
             ("url = \"http://gatus/?a=1\"", "cannot have ?"),
+            (
+                "urls = [\"http://a\", \"https://a/\"]",
+                "the same address twice",
+            ),
             ("urls = [\"http://a\"]\ncopies = \"dns\"", "needs one `url`"),
             (&*format!("{url}every = \"1s\""), "\"10s\""),
             (&*format!("{url}every = \"é\""), "\"10s\""),

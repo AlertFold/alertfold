@@ -2781,19 +2781,25 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         .optional()?;
     let this = checks::hour(now.as_millisecond());
     let before = read_at.map(checks::hour).filter(|before| *before < this);
-    let first = before.map(|before| before.max(from));
-    let first = first.into_iter().chain(hours.first().copied()).min();
-    let last = before.map(|_| this).max(hours.last().copied());
-    if let (Some(first), Some(last)) = (first, last) {
+    // The older ones have their own way below: there may be a year with nothing in it.
+    let first = before.into_iter().chain(hours.first().copied()).min();
+    let first = first.map(|first| first.max(from));
+    if let Some(first) = first {
+        let last = hours.last().map_or(this, |last| this.max(*last));
         hours.extend((first..=last).step_by(HOUR as usize));
     }
-    for hour in hours {
-        count_hour(t, source, site, hour, hour >= from, now)?;
+    for hour in &hours {
+        let mut hour = *hour;
+        let mut is_known = count_hour(t, source, site, hour, hour >= from, now)?;
+        while is_known && hour + HOUR < from && !hours.contains(&(hour + HOUR)) {
+            hour += HOUR;
+            is_known = count_hour(t, source, site, hour, false, now)?;
+        }
     }
     keep_seen(t, source, reading, now)
 }
 
-/// Writes again what an hour was like, from its checks.
+/// Writes again what an hour was like, from its checks, and says whether its end is known.
 fn count_hour(
     t: &Transaction<'_>,
     source: &str,
@@ -2801,7 +2807,7 @@ fn count_hour(
     hour: i64,
     is_whole: bool,
     now: Timestamp,
-) -> Result<()> {
+) -> Result<bool> {
     t.prepare_cached(
         "INSERT INTO check_hours (site, hour, source, checks, ok, took, slowest)
          SELECT ?1, ?2, ?3, count(*), sum(ok), coalesce(sum(took) FILTER (WHERE ok), 0),
@@ -2824,6 +2830,8 @@ fn count_hour(
         lines = moments(t, site, hour, KEPT.as_millis() as i64)?;
     }
     let mut which = checks::minutes(&lines, hour, now.as_millisecond());
+    // Only what these checks say: what others said is written already.
+    let goes_on = which.known >> 59 & 1 == 1;
     if !is_whole {
         // The checks of other sources in an old hour may be gone, but not what they said.
         let before = t
@@ -2843,7 +2851,7 @@ fn count_hour(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
     .execute(params![site, hour, known, up, which.known, which.up])?;
-    Ok(())
+    Ok(goes_on)
 }
 
 /// What each copy of each source saw in an hour, and for some time before.
@@ -2899,16 +2907,15 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         let mut moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
         if let [only] = moments[..] {
             // It may be checked every few hours.
-            let before: Option<i64> = t
-                .prepare_cached(
-                    "SELECT max(at) FROM checks
-                     WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4",
-                )?
-                .query_row(params![site, source, copy, only.at * 1_000], |row| {
-                    row.get(0)
-                })?;
-            if let Some(at) = before {
-                let at = at.div_euclid(1_000);
+            // Some of them, as it may also have just come back.
+            let mut before = t.prepare_cached(
+                "SELECT at FROM checks
+                 WHERE site = ?1 AND source = ?2 AND copy = ?3 AND at < ?4
+                 ORDER BY at DESC LIMIT 4",
+            )?;
+            let mut rows = before.query(params![site, source, copy, only.at * 1_000])?;
+            while let Some(row) = rows.next()? {
+                let at = row.get::<_, i64>(0)?.div_euclid(1_000);
                 moments.insert(0, Moment { at, ..only });
             }
         }
@@ -2924,16 +2931,18 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     let copies: Vec<_> = newest.iter().map(|(copy, _)| copy.clone()).collect();
     let said = newest.into_iter().map(|(_, last)| last);
     let said = said.max_by_key(|(moment, ..)| moment.at);
-    let before: Option<(bool, Option<i64>, String)> = t
-        .prepare_cached("SELECT ok, since, conditions FROM sites WHERE site = ?1 AND source = ?2")?
+    let before: Option<(bool, Option<i64>, String, Option<i64>)> = t
+        .prepare_cached(
+            "SELECT ok, since, conditions, reached FROM sites WHERE site = ?1 AND source = ?2",
+        )?
         .query_row(params![site, source], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .optional()?;
     let mut conditions = to_json(&reading.conditions)?;
     // Those of a copy that does not say the same as the website.
     let agrees = reading.conditions.iter().all(|condition| condition.ok) == ok;
-    if let Some((_, _, before)) = before.as_ref().filter(|(was, ..)| *was == ok && !agrees) {
+    if let Some((_, _, before, _)) = before.as_ref().filter(|(was, ..)| *was == ok && !agrees) {
         conditions.clone_from(before);
     }
     // It may have been up between two times that it was read.
@@ -2941,14 +2950,18 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         .prepare_cached("SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok")?
         .query_row(params![site, source], |row| row.get(0))?;
     let since = match before {
-        Some((was, Some(since), _)) if was == ok && (ok || reached <= Some(since)) => Some(since),
-        _ => since_when(t, source, site, ok, &copies)?.or(last_at),
+        Some((was, Some(since), ..)) if was == ok && (ok || reached <= Some(since)) => Some(since),
+        _ if ok => up_since(t, source, site, &copies)?.or(last_at),
+        _ => down_since(t, source, site, gap)?.or(last_at),
     };
+    // Those checks may be gone.
+    let reached = reached.or(before.as_ref().and_then(|(.., reached)| *reached));
     let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));
     t.prepare_cached(
         "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at, gap, ok,
-                                       since, took, why, conditions, certificate_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                       since, reached, took, why, conditions,
+                                       certificate_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )?
     .execute(params![
         site,
@@ -2960,6 +2973,7 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         gap,
         ok,
         since,
+        reached,
         took.filter(|_| ok),
         why,
         conditions,
@@ -2968,37 +2982,53 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     Ok(())
 }
 
-/// Since when it is so, if these copies say it. It is up since the first one reached it,
-/// and down since the last one did not.
-fn since_when(
+/// Since when it is up: since the first of these copies reached it.
+fn up_since(
     t: &Transaction<'_>,
     source: &str,
     site: &str,
-    ok: bool,
     copies: &[String],
 ) -> Result<Option<i64>> {
     let mut statement = t.prepare_cached(
         "SELECT min(at) / 1000 FROM checks
-         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND ok = ?4
+         WHERE site = ?1 AND source = ?2 AND copy = ?3 AND ok
              AND at > coalesce((SELECT max(at) FROM checks
-                                WHERE site = ?1 AND source = ?2 AND copy = ?3 AND ok <> ?4), 0)",
+                                WHERE site = ?1 AND source = ?2 AND copy = ?3 AND NOT ok), 0)",
     )?;
     let mut found = Vec::new();
     for copy in copies {
-        let since = statement.query_row(params![site, source, copy, ok], |row| {
-            row.get::<_, Option<i64>>(0)
-        })?;
+        let since: Option<i64> =
+            statement.query_row(params![site, source, copy], |row| row.get(0))?;
         found.extend(since);
     }
-    if ok {
-        return Ok(found.into_iter().min());
+    Ok(found.into_iter().min())
+}
+
+/// Since when it is down: since what the last copy that reached it said was no longer true.
+/// One that never did may have started while it was down already.
+fn down_since(t: &Transaction<'_>, source: &str, site: &str, gap: i64) -> Result<Option<i64>> {
+    let mut statement = t.prepare_cached(
+        "SELECT reached / 1000,
+                (SELECT min(at) FROM checks
+                 WHERE site = ?1 AND source = ?2 AND copy = one.copy
+                     AND at > coalesce(reached, 0)) / 1000
+         FROM (SELECT copy, max(at) FILTER (WHERE ok) AS reached FROM checks
+               WHERE site = ?1 AND source = ?2 GROUP BY copy) one",
+    )?;
+    let copies = statement.query_map(params![site, source], |row| {
+        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+    })?;
+    let (mut last, mut first) = (None, None);
+    for copy in copies {
+        match copy? {
+            (Some(reached), failed) => {
+                let until = reached + checks::lasts(gap);
+                last = last.max(Some(failed.map_or(until, |failed| failed.min(until))));
+            }
+            (None, failed) => first = [first, failed].into_iter().flatten().min(),
+        }
     }
-    // One that stopped may have been the last to reach it.
-    let reached: Option<i64> = t
-        .prepare_cached("SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok")?
-        .query_row(params![site, source], |row| row.get(0))?;
-    found.extend(reached);
-    Ok(found.into_iter().max())
+    Ok(last.or(first))
 }
 
 fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {
@@ -3008,6 +3038,7 @@ fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {
             at: checked,
             ok: row.get("ok")?,
             since: at("since")?.unwrap_or(checked),
+            reached: at("reached")?,
             took: row.get("took")?,
             why: row.get("why")?,
             gap: row.get("gap")?,

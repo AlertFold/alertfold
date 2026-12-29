@@ -289,6 +289,17 @@ async fn a_place_that_stopped_still_says_until_when_it_was_up() {
     let since: Timestamp = shop["since"].as_str().unwrap().parse().unwrap();
     let minutes = Timestamp::now().duration_since(since).as_mins();
     assert_eq!(minutes, 11);
+
+    // Another place that starts now does not know since when.
+    let new = serve(&Gatus::new(3, 5, |_| false)).await;
+    let running = start(
+        &store(),
+        &[("near", read(&a)), ("far", read(&b)), ("new", read(&new))],
+        "",
+    )
+    .await;
+    let page = running.page(1).await;
+    assert_eq!(page["websites"][0]["since"], shop["since"]);
 }
 
 #[tokio::test]

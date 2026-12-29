@@ -375,12 +375,11 @@ fn current(watchers: &[Watcher], all: Vec<Seen>) -> BTreeMap<String, Vec<Seen>> 
     for watcher in watchers {
         let its = all.iter().filter(|seen| seen.source == watcher.source);
         // The last time that all of it was read: it is kept some websites at a time, and a
-        // copy that does not answer may have others. Until there is one, what was still
+        // copy that does not answer may have others. But not for ever: only what was still
         // there a day before the last time.
-        let last = watcher.whole_at.or_else(|| {
-            let last = its.clone().map(|seen| seen.read_at).max()?;
-            last.checked_sub(SignedDuration::from_hours(24)).ok()
-        });
+        let day = its.clone().map(|seen| seen.read_at).max();
+        let day = day.and_then(|last| last.checked_sub(SignedDuration::from_hours(24)).ok());
+        let last = watcher.whole_at.max(day);
         // The store only keeps milliseconds.
         let last = last.map(Timestamp::as_millisecond);
         for seen in its.filter(|seen| Some(seen.read_at.as_millisecond()) >= last) {
@@ -438,10 +437,13 @@ impl Sum<'_> {
             (false, false) => WebsiteState::Unknown,
         };
         let is_down = state == WebsiteState::Down;
-        // Until then some place reached it, also one that no longer says how it is.
-        let reached = seen.iter().filter_map(|seen| seen.last.as_ref());
+        // Until then some place reached it, also one that no longer says how it is. One that
+        // never did may have started while it was down already.
+        let all = || seen.iter().filter_map(|seen| seen.last.as_ref());
+        let reached = all().filter(|last| last.reached.is_some());
         let since = reached.map(|last| if last.ok { last.at } else { last.since });
-        let since = since.max().filter(|_| is_down);
+        let since = since.max().or_else(|| all().map(|last| last.since).min());
+        let since = since.filter(|_| is_down);
 
         let (mut minutes, mut totals) = (Minutes::default(), Totals::default());
         let mut parts = Vec::with_capacity(self.count);
