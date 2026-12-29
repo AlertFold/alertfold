@@ -7,6 +7,10 @@ on:
       # Only the code: no target reads the templates or the fixtures of the tests.
       # The fuzzers have their own lock file, in fuzz.
       - crates/**/*.rs
+      # What no target runs. That it compiles is seen in ci.yml.
+      - '!crates/*/tests/**'
+      - '!crates/*/examples/**'
+      - '!crates/alertfold-server/src/demo/**'
       - crates/**/Cargo.toml
       - fuzz/**
       - Cargo.toml

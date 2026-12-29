@@ -15,7 +15,38 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What a pull request can break. Main and a release check everything. A job that is
+  # skipped counts as passed, so each one runs unless this says `false`: if this fails, all do.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.detect.outputs.rust }}
+      web: ${{ steps.detect.outputs.web }}
+      dependencies: ${{ steps.detect.outputs.dependencies }}
+    steps:
+      # The merge of the pull request, and the main that it is merged into.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: detect
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          match() { grep -qE "$1" <<< "$files" && echo true || echo false; }
+          ci='^\.github/workflows/ci\.yml$'
+          {
+            # With the files of other folders that its tests read.
+            echo "rust=$(match "$ci|^(crates|fuzz|\.cargo)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
+            echo "web=$(match "$ci|^(web|locales)/|^crates/alertfold-server/src/channels/standard\.rs$")"
+            echo "dependencies=$(match "$ci|(^|/)Cargo\.(toml|lock)$|^deny\.toml$")"
+          } | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,6 +93,8 @@ jobs:
             target/js.lcov
 
   web:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -71,7 +104,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # With an exact version it does not ask the API of GitHub, which has a limit.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: web/.bun-version
       - run: bun install --frozen-lockfile
       - run: bun audit
       - run: bun run lint
@@ -90,7 +126,10 @@ jobs:
     needs: [test, web]
     # Only main and the branches of this repository have the token. A release does not, and
     # here its event is the `push` of the tag, not `workflow_call`.
-    if: github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository
+    # One of the two can be skipped, but not both, and none can fail.
+    if: >-
+      ${{ !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') &&
+      (github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -99,25 +138,40 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.test.result == 'success'
         with:
           name: rust-reports
           path: target
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
         with:
           name: web-coverage
           path: web/coverage
       - name: Check report files
+        env:
+          RUST: ${{ needs.test.result }}
+          WEB: ${{ needs.web.result }}
         run: |
-          test -f target/llvm-cov/rust.lcov
-          test -f target/clippy-report.json
-          test -f target/js.lcov
-          test -f web/coverage/lcov.info
+          if [ "$RUST" = success ]; then
+            test -f target/llvm-cov/rust.lcov
+            test -f target/clippy-report.json
+            test -f target/js.lcov
+          else
+            sed -i -e '/^sonar\.rust\./d' -e 's|,target/js\.lcov$||' sonar-project.properties
+          fi
+          if [ "$WEB" = success ]; then
+            test -f web/coverage/lcov.info
+          else
+            sed -i 's|=web/coverage/lcov\.info,|=|' sonar-project.properties
+          fi
       - name: SonarQube Cloud Scan
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   dependencies:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.dependencies != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
