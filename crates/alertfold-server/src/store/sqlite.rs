@@ -2879,19 +2879,23 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     let to = now.as_millisecond() + AHEAD.as_millis() as i64;
     let mut hours = BTreeSet::new();
     let mut new = BTreeSet::new();
-    let said = reading.checks.iter().map(|check| &check.copy);
-    let answer = reading.missing.iter().map(|(copy, _)| copy);
-    let answer: BTreeSet<_> = answer.chain(said).collect();
-    let answer = to_json(&answer)?;
+    // Those with too few checks to know how often they do them.
+    let mut few = BTreeSet::new();
+    let copies: BTreeSet<_> = reading.checks.iter().map(|check| &check.copy).collect();
+    for copy in copies {
+        if last_moments(t, source, site, copy, i64::MAX / 1_000)?.len() < ENOUGH {
+            few.insert(copy);
+        }
+    }
     let mut insert = t.prepare_cached(
-        // A copy that comes back with another address says again all that it said. One that
-        // answers now is another one, also if it says the same.
+        // A copy that comes back with another address says again all that it said. That may be
+        // the address of one from before, and another one may have its own now. Two that check
+        // it in the same microsecond, with the same result, are not expected.
         "INSERT INTO checks (site, at, source, copy, ok, took, why)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
          WHERE NOT EXISTS (SELECT 1 FROM checks
                            WHERE site = ?1 AND at = ?2 AND source = ?3
-                             AND ok = ?5 AND took = ?6 AND why = ?7
-                             AND copy NOT IN (SELECT value FROM json_each(?8)))
+                             AND ok = ?5 AND took = ?6 AND why = ?7)
          ON CONFLICT DO NOTHING",
     )?;
     for check in &reading.checks {
@@ -2914,8 +2918,7 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
             copy,
             ok,
             took.max(&0),
-            why,
-            answer
+            why
         ])? > 0
         {
             hours.insert(checks::hour(at));
@@ -2924,11 +2927,9 @@ fn keep_site(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
     }
     let copies = copies_of(t, site)?;
     for copy in copies.iter().filter(|copy| copy.source == source) {
-        // With one more it may be known how often it checks, and so for how long the first
+        // With more of them it may be known how often it checks, and so for how long the first
         // ones were true.
-        if new.contains(&copy.name)
-            && last_moments(t, source, site, &copy.name, copy.last + 1)?.len() < ENOUGH
-        {
+        if new.contains(&copy.name) && few.contains(&copy.name) {
             hours.insert(checks::hour(copy.first));
         }
     }

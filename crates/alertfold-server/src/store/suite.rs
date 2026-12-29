@@ -105,7 +105,8 @@ macro_rules! store_suite {
             it_is_up_for_as_long_as_the_check_that_says_so,
             two_checks_do_not_say_that_it_is_checked_seldom,
             what_comes_later_says_how_often_it_was_checked,
-            two_copies_that_say_the_same_are_both_kept,
+            how_the_checks_arrive_does_not_change_what_is_known,
+            copies_that_swap_their_addresses_are_not_counted_twice,
             what_it_met_never_says_the_opposite,
             one_that_is_checked_each_day_is_known,
             what_was_known_stays_when_a_late_check_comes_after_pruning,
@@ -3680,28 +3681,43 @@ pub async fn what_comes_later_says_how_often_it_was_checked<S: Store>(new: impl 
     }
 }
 
-pub async fn two_copies_that_say_the_same_are_both_kept<S: Store>(new: impl AsyncFn() -> S) {
+pub async fn how_the_checks_arrive_does_not_change_what_is_known<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let checks = [0, 360, 420, 780, 840, 900, 1260].map(|minute| (minute, "a", true));
+    let mut all = Vec::new();
+    for size in 1..=checks.len() {
+        let store = new().await;
+        for some in checks.chunks(size) {
+            let now = minute_of(some.last().unwrap().0);
+            let read = vec![reading(some.iter().copied())];
+            store.keep_checks("eu", read, now).await.unwrap();
+        }
+        let mut hours = Vec::new();
+        for hour in 0..21 {
+            hours.push(hour_of(&store, hour).await);
+        }
+        all.push(hours);
+    }
+    for (one, size) in all.iter().zip(1..) {
+        assert_eq!(*one, all[0], "{size} at once");
+    }
+}
+
+pub async fn copies_that_swap_their_addresses_are_not_counted_twice<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
     let store = new().await;
-    let both = |minutes: std::ops::Range<i64>| {
-        let all = minutes.flat_map(|minute| [(minute, "a", true), (minute, "b", true)]);
-        reading(all)
-    };
-    let now = minute_of(10);
-    store
-        .keep_checks("eu", vec![both(0..10)], now)
-        .await
-        .unwrap();
-    let more = [(10, "a", false), (10, "b", true)];
-    let now = minute_of(11);
-    store
-        .keep_checks("eu", vec![reading(more)], now)
-        .await
-        .unwrap();
-    assert_eq!(hour_of(&store, 0).await.1, 22);
-    // With another address it says again all that it said.
-    let again = reading((0..11).map(|minute| (minute, "c", true)));
-    store.keep_checks("eu", vec![again], now).await.unwrap();
-    assert_eq!(hour_of(&store, 0).await.1, 22);
+    let of = |copy, minutes: std::ops::Range<i64>, ok| minutes.map(move |at| (at, copy, ok));
+    // The first one stopped long ago, and the other two go on.
+    let read = reading(of("a", 0..2, true).chain(of("b", 2..40, true)));
+    let kept = store.keep_checks("eu", vec![read], minute_of(40));
+    kept.await.unwrap();
+    // All start again: what was "b" has the address of the first one, and another one has its.
+    let read = reading(of("a", 2..50, true).chain(of("b", 40..50, false)));
+    let kept = store.keep_checks("eu", vec![read], minute_of(50));
+    kept.await.unwrap();
+    assert_eq!(hour_of(&store, 0).await.1, 60);
 }
 
 pub async fn one_that_seldom_checks_counts_for_as_long_as_it_usually_does<S: Store>(
