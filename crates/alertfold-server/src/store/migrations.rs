@@ -149,7 +149,11 @@ const MIGRATIONS: &[&str] = &[
                AND o.held_until IS NULL
                AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
      FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
-    // 14: what several copies of the same tool say.
+    // 14: a server that goes down again and again.
+    "-- The other times that the server was down, if this message told of them before, as
+     -- [[incident, whether they knew of it], ...].
+     ALTER TABLE deliveries ADD COLUMN earlier TEXT;",
+    // 15: what several copies of the same tool say.
     "-- Only of what is open.
      CREATE TABLE copies (
          incident_id INTEGER NOT NULL REFERENCES incidents (id) ON DELETE CASCADE,
