@@ -12,6 +12,7 @@ import { clock, date, duration, HOUR, lasting, short } from '@/lib/time'
 import type { Watcher, Website, WebsitePart, WebsitesPage } from '@/lib/types'
 import { isWrong, look, type Look, path, percent, placeNames, recap, took } from '@/lib/websites'
 
+const NONE: WebsitePart = { known: 0, up: 0, checks: 0, ok: 0, average: null, slowest: null }
 const FILL: Record<Look, string> = {
   up: 'bg-foreground/30',
   partial: 'bg-warning',
@@ -147,14 +148,16 @@ export function WebsitesBand({ days }: { days: number }) {
   const wrong = data.websites.filter(isWrong)
   const soon = data.websites.filter((website) => website.certificate_soon).length
   const sum = (parts: WebsitePart[]) =>
-    parts.reduce((all, { known, up, checks, ok }) => ({
-      known: all.known + known,
-      up: all.up + up,
-      checks: all.checks + checks,
-      ok: all.ok + ok,
-      average: null,
-      slowest: null,
-    }))
+    parts.reduce(
+      (all, { known, up, checks, ok }) => ({
+        ...all,
+        known: all.known + known,
+        up: all.up + up,
+        checks: all.checks + checks,
+        ok: all.ok + ok,
+      }),
+      NONE,
+    )
   const parts = data.websites[0].parts.map((_, index) => sum(data.websites.map((website) => website.parts[index])))
   const total = sum(data.websites.map((website) => website.total))
   return (
