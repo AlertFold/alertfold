@@ -98,6 +98,8 @@ macro_rules! store_suite {
             a_check_from_long_ago_is_not_kept,
             one_that_comes_back_while_it_is_down_does_not_say_since_when,
             one_check_after_a_long_stop_is_not_true_for_days,
+            each_copy_is_true_for_as_long_as_it_usually_is,
+            nobody_knows_how_it_was_while_nobody_checked_it,
             old_checks_that_are_far_apart_count_until_nothing_is_known,
             a_website_is_up_if_some_copy_or_place_reaches_it,
             a_copy_that_stops_leaves_no_gap,
@@ -3621,6 +3623,54 @@ pub async fn one_check_after_a_long_stop_is_not_true_for_days<S: Store>(new: imp
     kept.await.unwrap();
     let last = store.sites().await.unwrap()[0].last.clone().unwrap();
     assert_eq!(last.gap, 60_000);
+}
+
+pub async fn each_copy_is_true_for_as_long_as_it_usually_is<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    // The one that reached it stops, and the other one checks it seldom.
+    let often = (0..=50).map(|minute| (minute, "a", true));
+    let seldom = [0, 30, 60].map(|minute| (minute, "b", false));
+    let read = reading(often.chain(seldom));
+    let state = async |read: Reading, now: i64| {
+        let kept = store.keep_checks("eu", vec![read], minute_of(now));
+        kept.await.unwrap();
+        let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+        (last.ok, last.since)
+    };
+    assert_eq!(state(read, 60).await, (false, minute_of(55)));
+    assert_eq!(hour_of(&store, 0).await.0, Minutes { known: 60, up: 55 });
+
+    // Also between two checks of the one that is left.
+    let store = new().await;
+    let often = (0..=58).map(|minute| (minute, "a", true));
+    let read = reading(often.chain(seldom));
+    let kept = store.keep_checks("eu", vec![read], minute_of(60));
+    kept.await.unwrap();
+    assert!(store.sites().await.unwrap()[0].last.as_ref().unwrap().ok);
+    let kept = store.keep_checks("eu", vec![reading([])], minute_of(66));
+    kept.await.unwrap();
+    assert!(!store.sites().await.unwrap()[0].last.as_ref().unwrap().ok);
+}
+
+pub async fn nobody_knows_how_it_was_while_nobody_checked_it<S: Store>(new: impl AsyncFn() -> S) {
+    // Read as it happens, or all at once.
+    for steps in [&[&[0, 1][..], &[600], &[601]][..], &[&[0, 1, 600, 601]]] {
+        let store = new().await;
+        for step in steps {
+            let read = reading(step.iter().map(|minute| (*minute, "a", false)));
+            let now = minute_of(step[step.len() - 1]);
+            store.keep_checks("eu", vec![read], now).await.unwrap();
+        }
+        let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+        assert_eq!((last.since, last.gap), (minute_of(600), 60_000));
+    }
+    // A short one is the same outage.
+    let store = new().await;
+    let read = reading([0, 1, 2, 40, 41].map(|minute| (minute, "a", false)));
+    let kept = store.keep_checks("eu", vec![read], minute_of(41));
+    kept.await.unwrap();
+    let last = store.sites().await.unwrap()[0].last.clone().unwrap();
+    assert_eq!(last.since, minute_of(0));
 }
 
 pub async fn the_same_check_is_kept_once<S: Store>(new: impl AsyncFn() -> S) {

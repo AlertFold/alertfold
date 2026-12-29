@@ -2882,11 +2882,11 @@ fn moments(t: &Transaction<'_>, site: &str, hour: i64, before: i64) -> Result<Ve
 /// How the website is now, from the last checks of each copy: one that reaches it is enough.
 fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestamp) -> Result<()> {
     let site = &reading.site;
-    let last: Option<i64> = t
+    let newest_at: Option<i64> = t
         .prepare_cached("SELECT max(at) FROM checks WHERE site = ?1 AND source = ?2")?
         .query_row(params![site, source], |row| row.get(0))?;
     let mut recent: BTreeMap<String, Vec<(Moment, i64, String)>> = BTreeMap::new();
-    if let Some(last) = last {
+    if let Some(last) = newest_at {
         let mut statement = t.prepare_cached(
             "SELECT copy, at, ok, took, why FROM checks
              WHERE site = ?1 AND source = ?2 AND at >= ?3 ORDER BY at",
@@ -2901,7 +2901,7 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
             recent.entry(row.get(0)?).or_default().push(one);
         }
     }
-    let mut gap = 0;
+    let mut gaps = BTreeMap::new();
     let mut newest: Vec<(String, (Moment, i64, String))> = Vec::new();
     for (copy, mut line) in recent {
         let mut moments: Vec<_> = line.iter().map(|(moment, ..)| *moment).collect();
@@ -2919,43 +2919,57 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
                 moments.insert(0, Moment { at, ..only });
             }
         }
-        gap = gap.max(checks::gap(&moments));
+        gaps.insert(copy.clone(), checks::gap(&moments));
         newest.extend(line.pop().map(|last| (copy, last)));
     }
     let last_at = newest.iter().map(|(_, (moment, ..))| moment.at).max();
-    // A copy that stopped says nothing of now.
-    newest
-        .retain(|(_, (moment, ..))| last_at.is_some_and(|at| checks::is_true(moment.at, gap, at)));
+    // A copy that stopped says nothing of now, each one by how often it checks. If all of them
+    // did, how it was then.
+    let is_true = |(copy, (moment, ..)): &(String, (Moment, i64, String)), at: i64| {
+        checks::is_true(moment.at, gaps[copy], at)
+    };
+    let now_at = now.as_millisecond();
+    let at = if newest.iter().any(|one| is_true(one, now_at)) {
+        Some(now_at)
+    } else {
+        last_at
+    };
+    newest.retain(|one| at.is_some_and(|at| is_true(one, at)));
     let ok = newest.iter().any(|(_, (moment, ..))| moment.ok);
     newest.retain(|(_, (moment, ..))| moment.ok == ok);
     let copies: Vec<_> = newest.iter().map(|(copy, _)| copy.clone()).collect();
+    let gap = copies.iter().map(|copy| gaps[copy]).max().unwrap_or(0);
     let said = newest.into_iter().map(|(_, last)| last);
     let said = said.max_by_key(|(moment, ..)| moment.at);
-    let before: Option<(bool, Option<i64>, String, Option<i64>)> = t
-        .prepare_cached(
-            "SELECT ok, since, conditions, reached FROM sites WHERE site = ?1 AND source = ?2",
-        )?
-        .query_row(params![site, source], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
+    let before = t
+        .prepare_cached("SELECT * FROM sites WHERE site = ?1 AND source = ?2")?
+        .query_row(params![site, source], seen)
         .optional()?;
-    let mut conditions = to_json(&reading.conditions)?;
+    let last = before.as_ref().and_then(|before| before.last.as_ref());
+    let same = last.filter(|last| last.ok == ok);
     // Those of a copy that does not say the same as the website.
     let agrees = reading.conditions.iter().all(|condition| condition.ok) == ok;
-    if let Some((_, _, before, _)) = before.as_ref().filter(|(was, ..)| *was == ok && !agrees) {
-        conditions.clone_from(before);
-    }
+    let conditions = match &before {
+        Some(before) if same.is_some() && !agrees => &before.conditions,
+        _ => &reading.conditions,
+    };
     // It may have been up between two times that it was read.
     let reached: Option<i64> = t
         .prepare_cached("SELECT max(at) / 1000 FROM checks WHERE site = ?1 AND source = ?2 AND ok")?
         .query_row(params![site, source], |row| row.get(0))?;
-    let since = match before {
-        Some((was, Some(since), ..)) if was == ok && (ok || reached <= Some(since)) => Some(since),
-        _ if ok => up_since(t, source, site, &copies)?.or(last_at),
-        _ => down_since(t, source, site, gap)?.or(last_at),
+    let same = same.filter(|last| ok || reached <= Some(last.since.as_millisecond()));
+    let since = match same {
+        Some(last) => Some(last.since.as_millisecond()),
+        None if ok => up_since(t, source, site, &copies)?.or(last_at),
+        None => down_since(t, source, site, &gaps)?.or(last_at),
     };
+    let from = same.map(|last| last.at.as_millisecond());
+    // Nobody knows how it was while nobody checked it.
+    let since = since.max(heard_since(t, source, site, from, gap)?);
     // Those checks may be gone.
-    let reached = reached.or(before.as_ref().and_then(|(.., reached)| *reached));
+    let reached = reached.or(last
+        .and_then(|last| last.reached)
+        .map(Timestamp::as_millisecond));
     let (took, why) = said.map_or((None, String::new()), |(_, took, why)| (Some(took), why));
     t.prepare_cached(
         "INSERT OR REPLACE INTO sites (site, source, name, team, read_at, checked_at, gap, ok,
@@ -2976,7 +2990,7 @@ fn keep_seen(t: &Transaction<'_>, source: &str, reading: &Reading, now: Timestam
         reached,
         took.filter(|_| ok),
         why,
-        conditions,
+        to_json(conditions)?,
         reading.certificate_until.map(Timestamp::as_millisecond),
     ])?;
     Ok(())
@@ -3006,29 +3020,64 @@ fn up_since(
 
 /// Since when it is down: since what the last copy that reached it said was no longer true.
 /// One that never did may have started while it was down already.
-fn down_since(t: &Transaction<'_>, source: &str, site: &str, gap: i64) -> Result<Option<i64>> {
+fn down_since(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    gaps: &BTreeMap<String, i64>,
+) -> Result<Option<i64>> {
     let mut statement = t.prepare_cached(
         "SELECT reached / 1000,
                 (SELECT min(at) FROM checks
                  WHERE site = ?1 AND source = ?2 AND copy = one.copy
-                     AND at > coalesce(reached, 0)) / 1000
+                     AND at > coalesce(reached, 0)) / 1000,
+                copy
          FROM (SELECT copy, max(at) FILTER (WHERE ok) AS reached FROM checks
                WHERE site = ?1 AND source = ?2 GROUP BY copy) one",
     )?;
     let copies = statement.query_map(params![site, source], |row| {
-        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+        Ok((
+            row.get::<_, Option<i64>>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     })?;
     let (mut last, mut first) = (None, None);
     for copy in copies {
         match copy? {
-            (Some(reached), failed) => {
+            (Some(reached), failed, copy) => {
+                let gap = gaps.get(&copy).copied().unwrap_or_default();
                 let until = reached + checks::lasts(gap);
                 last = last.max(Some(failed.map_or(until, |failed| failed.min(until))));
             }
-            (None, failed) => first = [first, failed].into_iter().flatten().min(),
+            (None, failed, _) => first = [first, failed].into_iter().flatten().min(),
         }
     }
     Ok(last.or(first))
+}
+
+/// The first check after the last time that nobody checked it for long, if there was one
+/// since `from`.
+fn heard_since(
+    t: &Transaction<'_>,
+    source: &str,
+    site: &str,
+    from: Option<i64>,
+    gap: i64,
+) -> Result<Option<i64>> {
+    let least = checks::lasts(gap).max(checks::SILENCE);
+    let since = t
+        .prepare_cached(
+            "SELECT max(at) / 1000 FROM (
+                 SELECT at, lag(at) OVER (ORDER BY at) AS before FROM checks
+                 WHERE site = ?1 AND source = ?2 AND at >= ?3)
+             WHERE at - before > ?4",
+        )?
+        .query_row(
+            params![site, source, from.unwrap_or(0) * 1_000, least * 1_000],
+            |row| row.get(0),
+        )?;
+    Ok(since)
 }
 
 fn seen(row: &Row<'_>) -> rusqlite::Result<Seen> {

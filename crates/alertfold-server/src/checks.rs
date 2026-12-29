@@ -15,6 +15,9 @@ pub const KEPT: SignedDuration = SignedDuration::from_hours(48);
 pub const OLDEST: SignedDuration = SignedDuration::from_hours(400 * 24);
 /// The clock of who checks may be a bit ahead. What is later than this is not kept.
 pub const AHEAD: SignedDuration = SignedDuration::from_mins(10);
+/// If nobody checks for longer than this, whatever was wrong before is not known to be the
+/// same as what is wrong after it.
+pub const SILENCE: i64 = HOUR;
 /// How far before an hour to look for the check that was still true when it began.
 pub const BEFORE: i64 = 2 * HOUR;
 /// The usual time between two checks, if there is only one to tell from.
@@ -88,6 +91,16 @@ pub struct Last {
 }
 
 impl Last {
+    /// Until when it was up for them, if they last reached it then.
+    pub fn up_until(&self, reached: Timestamp) -> Timestamp {
+        if self.ok {
+            return self.at;
+        }
+        let lasts = SignedDuration::from_millis(lasts(self.gap));
+        let until = reached.checked_add(lasts).unwrap_or(reached);
+        until.min(self.since)
+    }
+
     /// Whether it still says how the website is. The next one may be there already, and
     /// not be read until `every` has passed.
     pub fn is_fresh(&self, now: Timestamp, every: Duration) -> bool {
@@ -176,11 +189,13 @@ pub fn is_true(at: i64, gap: i64, now: i64) -> bool {
     now - at <= lasts(gap)
 }
 
-/// The usual time between some checks, which are in order.
+/// The usual time between some checks, which are in order. The shorter one if there is a
+/// doubt: the other may be because it was stopped.
 pub fn gap(checks: &[Moment]) -> i64 {
     let mut gaps: Vec<_> = checks.windows(2).map(|two| two[1].at - two[0].at).collect();
     gaps.sort_unstable();
-    gaps.get(gaps.len() / 2).copied().unwrap_or(USUAL_GAP)
+    let middle = gaps.len().saturating_sub(1) / 2;
+    gaps.get(middle).copied().unwrap_or(USUAL_GAP)
 }
 
 /// How an hour was until now. Each one of `lines` is what one copy of a source saw, in

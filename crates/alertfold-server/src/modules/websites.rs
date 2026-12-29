@@ -439,11 +439,13 @@ impl Sum<'_> {
         let is_down = state == WebsiteState::Down;
         // Until then some place reached it, also one that no longer says how it is. One that
         // never did may have started while it was down already.
-        let all = || seen.iter().filter_map(|seen| seen.last.as_ref());
-        let reached = all().filter(|last| last.reached.is_some());
-        let since = reached.map(|last| if last.ok { last.at } else { last.since });
-        let since = since.max().or_else(|| all().map(|last| last.since).min());
-        let since = since.filter(|_| is_down);
+        let lasts = seen.iter().filter_map(|seen| seen.last.as_ref());
+        let until = lasts
+            .filter_map(|last| Some(last.up_until(last.reached?)))
+            .max();
+        let failing = views.iter().filter(|view| view.up == Some(false));
+        let since = failing.filter_map(|view| view.since).min();
+        let since = since.max(until).filter(|_| is_down);
 
         let (mut minutes, mut totals) = (Minutes::default(), Totals::default());
         let mut parts = Vec::with_capacity(self.count);
