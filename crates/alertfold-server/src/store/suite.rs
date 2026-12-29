@@ -36,6 +36,7 @@ macro_rules! store_suite {
             what_several_copies_report_ends_when_all_say_so,
             an_end_without_a_name_is_of_all_the_copies,
             it_is_as_bad_as_the_worst_that_a_copy_still_reports,
+            what_a_copy_said_before_does_not_go_where_it_no_longer_may,
             a_report_without_a_name_is_of_one_more_copy,
             a_copy_that_is_there_no_more_does_not_keep_it_open,
             what_is_over_for_nobody_does_not_wait_for_silent_copies,
@@ -385,6 +386,39 @@ pub async fn it_is_as_bad_as_the_worst_that_a_copy_still_reports<S: Store>(
     assert_eq!(all(&store).await[0].severity, Severity::Critical);
     send_from(&store, "b", over(), 5).await;
     assert!(none_open(&store).await);
+}
+
+pub async fn what_a_copy_said_before_does_not_go_where_it_no_longer_may<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    // The first one may have no name.
+    for first in [Some("a"), None] {
+        let store = new().await;
+        let say = async |copy: Option<&str>, event, to: &str, second| {
+            let one = Routed {
+                copy: copy.map(str::to_owned),
+                event,
+                hosts: Default::default(),
+                destinations: vec![to.to_owned()],
+            };
+            store.ingest("test", vec![one], at(second)).await.unwrap();
+        };
+        let of = |severity| Event::Firing(details("db-1", severity));
+        let next = async |destination: &str, second| {
+            let next = store.next_pending(destination, Arc::default(), at(second));
+            next.await.unwrap().is_some()
+        };
+        say(first, of(Severity::Critical), "ops", 0).await;
+        assert!(next("ops", 0).await);
+        // The configuration changes, and it starts again.
+        let allowed = vec![("test".to_owned(), vec!["keep".to_owned()])];
+        assert_eq!(store.retain_allowed(allowed).await.unwrap(), 1);
+        say(Some("b"), of(Severity::Warning), "keep", 1).await;
+        assert_eq!(all(&store).await[0].severity, Severity::Critical);
+        assert!(next("keep", 1).await && !next("ops", 1).await);
+        say(Some("b"), Event::resolved("db-1"), "keep", 2).await;
+        assert!(next("keep", 2).await && !next("ops", 2).await);
+    }
 }
 
 pub async fn an_end_without_a_name_is_of_all_the_copies<S: Store>(new: impl AsyncFn() -> S) {

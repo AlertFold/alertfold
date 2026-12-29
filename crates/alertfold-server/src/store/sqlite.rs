@@ -1178,12 +1178,11 @@ fn act(
     Ok(true)
 }
 
-/// What was reported, and where it goes.
+/// What was reported. Not where it went, as that may be allowed no more.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Said {
     details: Details,
     hosts: Hosts,
-    destinations: Vec<String>,
 }
 
 struct Place<'a> {
@@ -1195,12 +1194,15 @@ impl Place<'_> {
     /// Opens the incident, or updates the one there is. It `is_new` if somebody reports it now,
     /// and not if it is what is left once another one says that it ended.
     #[hotpath::measure]
-    fn report(&self, t: &Transaction<'_>, status: Status, said: &Said, is_new: bool) -> Result<()> {
-        let Said {
-            details,
-            hosts,
-            destinations,
-        } = said;
+    fn report(
+        &self,
+        t: &Transaction<'_>,
+        status: Status,
+        said: &Said,
+        destinations: &[String],
+        is_new: bool,
+    ) -> Result<()> {
+        let Said { details, hosts } = said;
         let (labels, links) = (to_json(&details.labels)?, to_json(&details.links)?);
         let before: Option<String> = t
             .query_row(
@@ -1400,14 +1402,9 @@ impl Place<'_> {
             }
             details.about.push(Subject { kind, value });
         }
-        let destinations = t
-            .prepare_cached("SELECT destination FROM deliveries WHERE incident_id = ?1")?
-            .query_map(params![id], |row| row.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
         let said = Said {
             details,
             hosts: all,
-            destinations,
         };
         t.prepare_cached(
             "INSERT INTO copies (incident_id, copy, failing, at, said) VALUES (?1, '', 1, ?2, ?3)",
@@ -1458,17 +1455,30 @@ impl Place<'_> {
     }
 
     /// A copy that says less than another one does not change what is known.
-    fn fires(&self, t: &Transaction<'_>, copy: Option<&str>, said: &Said) -> Result<()> {
+    /// Whoever hears of what this one says hears of the worst.
+    fn fires(
+        &self,
+        t: &Transaction<'_>,
+        copy: Option<&str>,
+        said: &Said,
+        destinations: &[String],
+    ) -> Result<()> {
         let key = &said.details.key;
         if copy.is_some() {
             self.had_no_name(t, key)?;
         } else if !self.has_copies(t, key)? {
             // Without names there is nothing to keep apart.
-            return self.report(t, Status::Open, said, true);
+            return self.report(t, Status::Open, said, destinations, true);
         }
         self.is_reported_by(t, copy, said)?;
         let worst = self.worst(t, key)?;
-        self.report(t, Status::Open, worst.as_ref().unwrap_or(said), true)?;
+        self.report(
+            t,
+            Status::Open,
+            worst.as_ref().unwrap_or(said),
+            destinations,
+            true,
+        )?;
         if worst.is_none() {
             // It was not there until now.
             self.is_reported_by(t, copy, said)?;
@@ -1606,11 +1616,12 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
         let said = |details: &Details| Said {
             details: details.clone(),
             hosts: hosts.clone(),
-            destinations: destinations.clone(),
         };
         match event {
-            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details))?,
-            Event::Notice(details) => at.report(t, Status::Notice, &said(details), true)?,
+            Event::Firing(details) => at.fires(t, copy.as_deref(), &said(details), destinations)?,
+            Event::Notice(details) => {
+                at.report(t, Status::Notice, &said(details), destinations, true)?
+            }
             Event::Resolved { key } => {
                 let is_over = match copy {
                     Some(copy) => at.is_over_for(t, key, copy)?,
@@ -1619,7 +1630,8 @@ fn take_in(t: &Transaction<'_>, source: &str, events: &[Routed], now: Timestamp)
                 if is_over {
                     at.resolve(t, key)?;
                 } else if let Some(worst) = at.worst(t, key)? {
-                    at.report(t, Status::Open, &worst, false)?;
+                    // Who has to hear of it does already.
+                    at.report(t, Status::Open, &worst, &[], false)?;
                 }
             }
         }
