@@ -301,6 +301,10 @@ async fn an_alert_of_two_copies_ends_when_both_say_so() {
     // Twice in the address is no reason to lose it.
     assert_eq!(gatus("?copy=&copy=app-1&copy=x", "TRIGGERED").await, 202);
     assert_eq!(status(7).await.1[0]["name"], "app-1");
+    // Nor what is not well written, such as a template that was left as it was.
+    for odd in ["?copy=%", "?copy=app-1&other=%ff%zz"] {
+        assert_eq!(gatus(odd, "TRIGGERED").await, 202, "{odd}");
+    }
     let long = format!("?copy={}", "x".repeat(101));
     assert_eq!(gatus(&long, "TRIGGERED").await, 422);
 
@@ -310,9 +314,9 @@ async fn an_alert_of_two_copies_ends_when_both_say_so() {
         client.send(&failure()).await.unwrap();
     }
     one.send(&Event::resolved("backup")).await.unwrap();
-    assert_eq!(status(8).await.0, "open");
+    assert_eq!(status(10).await.0, "open");
     other.send(&Event::resolved("backup")).await.unwrap();
-    assert_eq!(status(8).await.0, "resolved");
+    assert_eq!(status(10).await.0, "resolved");
 }
 
 #[tokio::test]

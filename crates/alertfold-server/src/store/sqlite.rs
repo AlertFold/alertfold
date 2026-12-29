@@ -1494,7 +1494,8 @@ impl Place<'_> {
             "INSERT INTO copies (incident_id, copy, failing, at)
              SELECT id, ?3, 0, ?4 FROM incidents
              WHERE source = ?1 AND key = ?2 AND status = 'open'
-             ON CONFLICT DO UPDATE SET failing = 0, at = excluded.at WHERE failing",
+             ON CONFLICT DO UPDATE SET failing = 0, at = excluded.at, said = NULL
+                 WHERE failing",
         )?
         .execute(params![self.source, key, copy, self.now])?;
         let others: bool = t

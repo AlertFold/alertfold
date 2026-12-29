@@ -580,7 +580,7 @@ async fn close_left(
     mut stop: watch::Receiver<bool>,
 ) {
     let mut wait = HEARD_AFTER;
-    loop {
+    while !*stop.borrow() {
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             _ = stop.changed() => return,
