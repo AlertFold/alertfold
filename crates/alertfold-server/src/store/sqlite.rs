@@ -58,8 +58,8 @@ impl Sqlite {
         connection.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
         )?;
-        // Every query is prepared once. To prepare one takes longer than most take to run, and
-        // with the usual 16 each would push out another.
+        // To prepare a query takes longer than most take to run, so they are kept. There is
+        // room for all of them: with the usual 16, each would push out another.
         connection.set_prepared_statement_cache_capacity(256);
         migrate(&mut connection, path)?;
         Ok(Self {
@@ -1966,8 +1966,9 @@ fn inherit(t: &Transaction<'_>, old: i64, new: i64) -> Result<bool> {
     Ok(all.iter().any(Option::is_some))
 }
 
-/// It hears no more of it, not even if a message is on its way.
-fn withdraw(t: &Transaction<'_>, id: i64, which: &str, value: &str) -> Result<()> {
+/// It hears no more of it, not even if a message is on its way. `which` is always one of a
+/// few, as each one is a query that is kept.
+fn withdraw(t: &Transaction<'_>, id: i64, which: &'static str, value: &str) -> Result<()> {
     t.prepare_cached(&format!(
         "INSERT INTO withdrawn (incident_id, destination)
              SELECT incident_id, destination FROM deliveries
@@ -2048,8 +2049,13 @@ fn is_back(t: &Transaction<'_>, id: i64) -> Result<()> {
 }
 
 /// The incidents of `found`, which has a row for each thing they share with the one
-/// that is the first of `params`. The same problem at another time is not one.
-fn relatives(t: &Transaction<'_>, found: &str, params: impl rusqlite::Params) -> Result<Relatives> {
+/// that is the first of `params`. The same problem at another time is not one. `found` is
+/// always one of a few, as each one is a query that is kept.
+fn relatives(
+    t: &Transaction<'_>,
+    found: &'static str,
+    params: impl rusqlite::Params,
+) -> Result<Relatives> {
     let mut rows = t.prepare_cached(&format!(
         "WITH found AS ({found})
          SELECT i.id, i.source, i.status, i.severity, i.title, i.first_seen,
