@@ -1,8 +1,9 @@
 import { geoEqualEarth } from 'd3-geo'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { drawn } from '../scripts/map'
 import { countryName, readAttackFilter } from '../src/lib/attacks'
-import { pins, project } from '../src/lib/map'
+import { glows, newest, pins, project } from '../src/lib/map'
 import { readFilter, summary } from '../src/lib/filter'
 import { counted, hasSoftware, kindsOf, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
@@ -215,6 +216,30 @@ test('places that are too close share a pin', () => {
   ])
 })
 
+describe('the lights of the map', () => {
+  const light = (at: [number, number] | null, attacks: number, hour: number, country: string | null = 'FR') =>
+    ({ at, country, attacks, last: new Date(T0 + hour * HOUR).toISOString() })
+  const paris: [number, number] = [48.9, 2.4]
+
+  test('those that are too close are one, as bright as all of them', () => {
+    const lit = glows([light(paris, 3, 1), light([48.8, 2.3], 1, 5), light([1.4, 103.8], 1, 2, 'SG')], 7)
+    expect(lit.map(({ attacks, strength }) => [attacks, strength])).toEqual([[4, 1], [1, 0.5]])
+    expect(lit[0]).toMatchObject(project(...paris))
+    expect(newest(lit)).toBe(lit[0])
+  })
+
+  test('without a place they are in their country, if it is known', () => {
+    const lit = glows([light(null, 1, 1), light(null, 1, 2, 'SG'), light(null, 1, 3, null), light(null, 1, 3, 'XX')], 7)
+    expect(lit.map(({ x, y }) => [x, y])).toEqual([world.middles.FR, world.dots.SG])
+    expect(Math.hypot(lit[0].x - project(46.6, 2.4).x, lit[0].y - project(46.6, 2.4).y)).toBeLessThan(5)
+  })
+
+  test('there may be none', () => {
+    expect(glows([], 7)).toEqual([])
+    expect(newest([])).toBeUndefined()
+  })
+})
+
 describe('the trends', () => {
   test('a day counts what began in it', () => {
     const starts = [T0, T0 + DAY]
@@ -331,6 +356,16 @@ test('says what is wrong with CrowdSec and what is only good to know', () => {
   expect(found[1].what).toContain('ssh-time-based-bf, ssh-slow-bf')
   expect(originName('lists:example', en)).toBe('Other blocklists')
   expect(originName('something', en)).toBe('something')
+})
+
+test('the map is the one that its script draws', () => {
+  const { projection, ...rest } = drawn
+  const { projection: kept, ...others } = world
+  // One by one, or a failure would print the whole map.
+  for (const key of ['width', 'height', 'shapes', 'middles', 'dots', 'rest'] as const)
+    expect([key, Bun.deepEquals(rest[key], others[key])]).toEqual([key, true])
+  // Its last decimals can be others on another machine.
+  for (const key of ['scale', 'x', 'y'] as const) expect(projection[key]).toBeCloseTo(kept[key], 6)
 })
 
 test('the map has every country once, and the small ones as points', () => {

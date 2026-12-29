@@ -10,7 +10,7 @@ use axum::{
     extract::{Query, State},
     response::Response,
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     incident::Incident,
     settings::SourceKind,
     sources::{
-        crowdsec::{self, Attack, Length, Outcome, Place, Tool},
+        crowdsec::{self, Attack, Length, Outcome, Place, Spot, Tool},
         fail2ban,
     },
 };
@@ -32,6 +32,9 @@ const EXAMPLE: &str = "test alert";
 /// This many addresses that are neighbors are one attacker.
 const MANY_NEIGHBORS: usize = 3;
 const MAX_FINDINGS: usize = 5;
+/// The hours that the lights of the map can be of. The first one without too many is used.
+const LIT_HOURS: [u32; 5] = [24, 12, 6, 3, 1];
+const MANY_LIT: usize = 300;
 
 #[derive(Default, Deserialize)]
 pub struct Search {
@@ -73,6 +76,7 @@ pub struct AttacksPage {
     targets: Vec<Share>,
     countries: Vec<Share>,
     networks: Vec<Share>,
+    lights: Lights,
     /// Not all of them, if there are many.
     attackers: Vec<Attacker>,
     /// The latest ones.
@@ -122,6 +126,27 @@ struct Hour {
 struct Share {
     name: String,
     counts: Counts,
+}
+
+/// The newest attacks, whatever the days, by where they come from.
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Lights {
+    /// Of how many hours they are. The more attacks, the fewer.
+    hours: u32,
+    /// Those with the most attacks first.
+    places: Vec<Light>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Light {
+    /// The latitude and the longitude. Without them, only the country is known.
+    at: Option<[f64; 2]>,
+    country: Option<String>,
+    attacks: usize,
+    #[cfg_attr(test, ts(type = "string"))]
+    last: Timestamp,
 }
 
 #[derive(Serialize)]
@@ -300,10 +325,10 @@ fn say_where_from(found: &mut [Found]) {
     let mut known = HashMap::new();
     for Found { attack, .. } in &*found {
         if let Some(address) = &attack.address
-            && (attack.country.is_some() || attack.network.is_some())
+            && (attack.country.is_some() || attack.network.is_some() || attack.spot.is_some())
         {
             // The first one is the latest.
-            let from = || (attack.country.clone(), attack.network.clone());
+            let from = || (attack.country.clone(), attack.network.clone(), attack.spot);
             known.entry(address.clone()).or_insert_with(from);
         }
     }
@@ -311,7 +336,7 @@ fn say_where_from(found: &mut [Found]) {
         if attack.tool == Tool::Fail2ban
             && let Some(from) = attack.address.as_ref().and_then(|one| known.get(one))
         {
-            (attack.country, attack.network) = from.clone();
+            (attack.country, attack.network, attack.spot) = from.clone();
         }
     }
 }
@@ -480,6 +505,7 @@ fn sum_up(
         targets: shares(&recent, |attack| attack.target.as_deref()),
         countries: shares(&recent, |attack| attack.country.as_deref()),
         networks: shares(&recent, |attack| attack.network.as_deref()),
+        lights: lights(&found, now),
         attackers,
         attacks: recent
             .iter()
@@ -499,6 +525,41 @@ fn sum_up(
             })
             .collect(),
     }
+}
+
+/// `found` is the latest first.
+fn lights(found: &[Found], now: Timestamp) -> Lights {
+    let known = |one: &&Found| one.attack.spot.is_some() || one.attack.country.is_some();
+    let located: Vec<_> = found.iter().filter(known).collect();
+    let within = |hours: u32| {
+        let from = now - SignedDuration::from_hours(hours.into());
+        located.iter().take_while(move |one| one.at >= from)
+    };
+    let few = |hours: &u32| within(*hours).count() <= MANY_LIT;
+    let hours = LIT_HOURS.into_iter().find(few).unwrap_or(1);
+    let mut places: BTreeMap<(Option<Spot>, Option<&str>), Light> = BTreeMap::new();
+    for one in within(hours) {
+        let (spot, country) = (one.attack.spot, &one.attack.country);
+        let place = places
+            .entry((spot, country.as_deref()))
+            .or_insert_with(|| Light {
+                at: spot.map(Spot::degrees),
+                country: country.clone(),
+                attacks: 0,
+                last: one.at,
+            });
+        place.attacks += 1;
+    }
+    let mut places: Vec<_> = places.into_values().collect();
+    places.sort_by_key(|light| std::cmp::Reverse((light.attacks, light.last)));
+    // The latest one stays, or the page would say that another one is.
+    if let Some(latest) = (0..places.len()).max_by_key(|&index| places[index].last)
+        && latest >= MAX_ROWS
+    {
+        places.swap(latest, MAX_ROWS - 1);
+    }
+    places.truncate(MAX_ROWS);
+    Lights { hours, places }
 }
 
 /// "198.51.100.0/24" for all of its addresses. Of IPv6, whoever has one has a /64.
@@ -659,7 +720,7 @@ fn shares(found: &[&Found], name: impl Fn(&Attack) -> Option<&str>) -> Vec<Share
 
 /// For the pages.
 #[cfg(test)]
-pub fn types(config: &ts_rs::Config) -> [String; 9] {
+pub fn types(config: &ts_rs::Config) -> [String; 11] {
     use ts_rs::TS;
     [
         Tool::decl(config),
@@ -668,6 +729,8 @@ pub fn types(config: &ts_rs::Config) -> [String; 9] {
         Finding::decl(config),
         Hour::decl(config),
         Share::decl(config),
+        Light::decl(config),
+        Lights::decl(config),
         Attacker::decl(config),
         AttackRow::decl(config),
         AttacksPage::decl(config),
@@ -676,11 +739,9 @@ pub fn types(config: &ts_rs::Config) -> [String; 9] {
 
 #[cfg(test)]
 mod tests {
-    use alertfold_sdk::{Nature, Severity};
-    use jiff::SignedDuration;
-
     use super::*;
     use crate::incident::Status;
+    use alertfold_sdk::{Nature, Severity};
 
     fn now() -> Timestamp {
         Timestamp::from_second(1_800_000_000).unwrap()
@@ -747,6 +808,63 @@ mod tests {
         let tools = [Tool::Crowdsec, Tool::Fail2ban];
         let tools = tools.map(|tool| (tool.as_str().to_owned(), tool)).into();
         super::sum_up(incidents, &tools, search, now)
+    }
+
+    #[test]
+    fn the_newest_attacks_are_lights() {
+        let paris = [("country", "FR"), ("coordinates", "48.9, 2.3")];
+        let told = vec![
+            // fail2ban does not say where it is, and CrowdSec does.
+            ban(6, 1, "198.51.100.1", "edge-1", "10m"),
+            attack(5, 2, "198.51.100.1", &paris),
+            attack(4, 3, "198.51.100.2", &[("country", "FR")]),
+            attack(3, 4, "198.51.100.3", &[]),
+            attack(2, 30, "198.51.100.4", &paris),
+        ];
+        // The days are of the rest of the page.
+        for days in [1, 90] {
+            let search = Search {
+                days,
+                ..Search::default()
+            };
+            let lights = sum_up(told.clone(), &search, now()).lights;
+            let light = |at, attacks, hours| Light {
+                at,
+                country: Some("FR".into()),
+                attacks,
+                last: now() - SignedDuration::from_hours(hours),
+            };
+            let places = vec![light(Some([48.9, 2.3]), 2, 1), light(None, 1, 3)];
+            assert_eq!(lights, Lights { hours: 24, places });
+        }
+    }
+
+    #[test]
+    fn many_attacks_are_lights_for_less_time() {
+        let hours = |each: i64| {
+            let told = (0..24).flat_map(|hour| {
+                (0..each).map(move |_| attack(1, hour, "198.51.100.1", &[("country", "FR")]))
+            });
+            found(told.collect(), None).lights.hours
+        };
+        assert_eq!([1, 20, 40, 60, 200, 900].map(hours), [24, 12, 6, 3, 1, 1]);
+    }
+
+    #[test]
+    fn the_latest_light_is_never_left_out() {
+        // The first one has only one attack, and all the others two.
+        let others = (1..=MAX_ROWS + 20).flat_map(|n| [n, n]);
+        let mut told: Vec<_> = std::iter::once(0)
+            .chain(others)
+            .map(|n| {
+                let spot = format!("{}, 1", n as f64 / 10.0);
+                attack(1, 1, "198.51.100.1", &[("coordinates", &spot)])
+            })
+            .collect();
+        told[0].first_seen = now();
+        let places = found(told, None).lights.places;
+        assert_eq!(places.len(), MAX_ROWS);
+        assert!(places.iter().any(|light| light.last == now()));
     }
 
     fn both() -> Vec<Incident> {

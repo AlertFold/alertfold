@@ -193,7 +193,7 @@ export function AttacksOverview() {
                   shares={data.countries}
                   selected={filter.country}
                   empty={t('attacks-not-known')}
-                  beside={<WorldMap shares={data.countries} selected={filter.country} />}
+                  beside={<WorldMap shares={data.countries} lights={data.lights} selected={filter.country} />}
                 />
                 <div
                   className={cn(

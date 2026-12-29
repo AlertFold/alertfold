@@ -328,6 +328,19 @@ const NETWORKS: &[(&str, &str)] = &[
     ("FR", "Example Serveurs"),
     ("RU", "Example Networks"),
 ];
+/// Where each of them has its machines.
+const CITIES: [[&str; 3]; NETWORKS.len()] = [
+    ["52.4, 4.9", "51.9, 4.5", "52.1, 5.1"],
+    ["39.0, -77.5", "37.4, -122.1", "41.9, -87.6"],
+    ["39.9, 116.4", "31.2, 121.5", "23.1, 113.3"],
+    ["50.1, 8.7", "52.5, 13.4", "49.5, 11.1"],
+    ["-23.5, -46.6", "-22.9, -43.2", "-3.7, -38.5"],
+    ["1.4, 103.8", "1.4, 103.8", "1.4, 103.8"],
+    ["21.0, 105.8", "10.8, 106.6", "16.1, 108.2"],
+    ["19.1, 72.9", "28.6, 77.2", "13.0, 77.6"],
+    ["48.9, 2.4", "50.7, 3.2", "43.3, 5.4"],
+    ["55.8, 37.6", "59.9, 30.3", "55.0, 82.9"],
+];
 /// Some come back again and again.
 const REGULARS: usize = 14;
 const PEOPLE: &[&str] = &["Mira", "Teo", "Ines", "Jonas"];
@@ -515,6 +528,8 @@ impl Story {
             (format!("198.18.{}.{host}", from * 25 + net), from)
         };
         let (country, network) = NETWORKS[from];
+        // The same one each time for an address.
+        let city = CITIES[from][ip.bytes().map(usize::from).sum::<usize>() % CITIES[from].len()];
         let rule = RULES[(self.dice.roll().powf(1.7) * RULES.len() as f64) as usize];
         let (outcome, was, severity) = if rule == TRIED {
             ("simulated", "would have been banned", Info)
@@ -533,6 +548,7 @@ impl Story {
             .label("events", events.to_string())
             .label("country", country)
             .label("network", network)
+            .label("coordinates", city)
             .label("ip", &ip);
         if outcome != "allowed" {
             let duration = if self.dice.chance(0.2) { "24h" } else { "4h" };

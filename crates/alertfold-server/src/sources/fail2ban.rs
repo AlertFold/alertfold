@@ -103,6 +103,7 @@ pub fn attack(incident: &Incident) -> Attack {
         rule: jail.unwrap_or_default(),
         country: None,
         network: None,
+        spot: None,
         target,
         outcome: Outcome::Blocked,
         events: events.and_then(|count| count.parse().ok()),

@@ -56,6 +56,13 @@ it. With both of them:
 - CrowdSec blocks on all its servers, and fail2ban only on its own. If only fail2ban blocks an
   address, the page says on which servers.
 
+On the map, each country is redder the more attacks came from it in the days that you chose.
+The lights are where the newest ones came from, whatever the days: those of the last 24 hours,
+or of the last 12, 6, 3 or 1 if there are more than 300. The text below the map says which.
+CrowdSec gives the coordinates of an address if it has the `crowdsecurity/geoip-enrich` parser,
+and Alertfold keeps them to a tenth of a degree. Without them, the light is in the middle of the
+country.
+
 A block is shown until it is due to end: Alertfold doesn't know if somebody removes it
 before. If a ban of fail2ban came without `bantime`, the page says that how long it lasts is
 unknown.

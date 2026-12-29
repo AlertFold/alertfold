@@ -6,7 +6,7 @@ nav-now = Now
 nav-alerts = Alerts
 nav-trends = Trends
 nav-setup = Setup
-nav-open-notice = { $count } open
+nav-open-notice = { $count } open. Highest severity: { $severity }
 nav-module-unhealthy = It does not work well
 shell-theme-toggle = Switch between light and dark
 shell-language = Language
@@ -479,6 +479,10 @@ findings-copy-command = Copy the command to block it
 map-attack-tooltip = { $count ->
     [one] { $count } attack
    *[other] { $count } attacks
+}
+map-lights = { $hours ->
+    [one] The lights are the attacks of the last hour: the larger and brighter, the more. The one with a ring is the latest.
+   *[other] The lights are the attacks of the last { $hours } hours: the larger and brighter, the more. The one with a ring is the latest.
 }
 map-your-servers = Your servers
 map-server-silent = does not ask what to block

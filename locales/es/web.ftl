@@ -6,10 +6,10 @@ nav-now = Ahora
 nav-alerts = Alertas
 nav-trends = Tendencias
 nav-setup = Ajustes
-nav-open-notice = { $count } abierta{ $count ->
-    [one] { "" }
-   *[other] s
-}
+nav-open-notice = { $count ->
+    [one] { $count } abierta
+   *[other] { $count } abiertas
+}. Gravedad más alta: { $severity }
 nav-module-unhealthy = No funciona bien
 shell-theme-toggle = Cambiar entre modo claro y oscuro
 shell-language = Idioma
@@ -488,6 +488,10 @@ findings-copy-command = Copiar el comando para bloquearlo
 map-attack-tooltip = { $count ->
     [one] { $count } ataque
    *[other] { $count } ataques
+}
+map-lights = { $hours ->
+    [one] Las luces son los ataques de la última hora: cuanto más grandes y brillantes, más hay. La del anillo es el último.
+   *[other] Las luces son los ataques de las últimas { $hours } horas: cuanto más grandes y brillantes, más hay. La del anillo es el último.
 }
 map-your-servers = Tus servidores
 map-server-silent = no pide la lista de bloqueos
