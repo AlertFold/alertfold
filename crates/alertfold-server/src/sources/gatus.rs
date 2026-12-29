@@ -9,10 +9,11 @@ use alertfold_sdk::{Details, Event, Nature, Severity};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
-use super::{SourceError, about_url};
+use super::{SourceError, about_url, server_is_down};
 use crate::{
     checks::{Check, Condition, Reading},
     samples::Sample,
+    subjects,
 };
 
 const MAX_WHY: usize = 500;
@@ -161,6 +162,10 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             // That of a DNS endpoint is only who it asks, and has no scheme.
             if let Some(url) = field("url").filter(|url| url.contains("://")) {
                 details = about_url(details, url);
+                let ping = |(scheme, _): (&str, &str)| scheme.eq_ignore_ascii_case("icmp");
+                if subjects::scheme(url).is_some_and(ping) {
+                    details = server_is_down(details);
+                }
             }
             for label in ["group", "probe"] {
                 if let Some(value) = field(label) {
@@ -241,6 +246,23 @@ mod tests {
             };
             let kinds: Vec<_> = details.about.iter().map(|about| about.kind).collect();
             assert_eq!(kinds, expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_a_ping_says_that_the_server_is_down() {
+        for (url, down) in [
+            ("icmp://db-1.example.com", true),
+            ("ICMP://192.0.2.1", true),
+            ("tcp://db-1.example.com:5432", false),
+            ("https://shop.example.com", false),
+        ] {
+            let body = format!("status=TRIGGERED\nname=a\nurl={url}\nerrors=");
+            let events = parse(body.as_bytes(), None).unwrap();
+            let [Event::Firing(details)] = &events[..] else {
+                panic!("{events:?}")
+            };
+            assert_eq!(details.labels.contains_key("down"), down, "{url}");
         }
     }
 

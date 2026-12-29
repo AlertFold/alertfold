@@ -5,7 +5,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::{SourceError, about_host};
+use super::{SourceError, about_host, server_is_down};
 use crate::subjects;
 
 #[derive(Deserialize)]
@@ -118,6 +118,10 @@ fn down(key: String, monitor: Monitor, why: String, default: Option<Nature>) -> 
         && let Some(host) = monitor.hostname
     {
         details = about_host(details, &host);
+        // A port may be closed in a server that works.
+        if monitor.kind == "ping" {
+            details = server_is_down(details);
+        }
     }
     details.clamp()
 }
@@ -190,6 +194,14 @@ mod tests {
         match told(&json!({"msg": msg, "heartbeat": null, "monitor": null})) {
             Ok(Event::Notice(details)) => details,
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_a_ping_says_that_the_server_is_down() {
+        for (kind, down) in [("ping", true), ("port", false), ("http", false)] {
+            let details = firing(json!({"type": kind, "hostname": "db-1"}));
+            assert_eq!(details.labels.contains_key("down"), down, "{kind}");
         }
     }
 

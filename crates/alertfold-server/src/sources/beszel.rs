@@ -5,7 +5,7 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, server_is_down};
 
 /// What it measures, as its titles say it. The longest first where one is the
 /// end of another.
@@ -91,6 +91,9 @@ fn parse_at(
             .service(system)
             .label("system", system)
             .about(SubjectKind::Server, system);
+        if severity == Severity::Critical {
+            details = server_is_down(details);
+        }
     }
     let details = details.clamp();
     Ok(vec![if once {
@@ -375,7 +378,12 @@ mod tests {
                 (details.title.as_str(), &*details.summary),
                 (title, summary)
             );
+            assert_eq!(details.labels["down"], "server");
         }
+        let Event::Firing(details) = at("db-1 CPU above threshold", "", LINK, now) else {
+            panic!()
+        };
+        assert!(!details.labels.contains_key("down"));
     }
 
     #[test]

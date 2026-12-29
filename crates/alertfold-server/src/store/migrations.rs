@@ -127,7 +127,29 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;
      -- Looked at each time that an incident is deleted.
      CREATE INDEX withdrawn_taken_by ON withdrawn (taken_by) WHERE taken_by IS NOT NULL;",
-    // 13: what the tools say of each website, also while nothing is wrong.
+    // 13: what waits for a server that is down.
+    "-- Until when it waits at most, if it does.
+     ALTER TABLE deliveries ADD COLUMN held_until INTEGER;
+     CREATE INDEX deliveries_held ON deliveries (destination) WHERE held_until IS NOT NULL;
+     DROP VIEW known_deliveries;
+     CREATE VIEW known_deliveries AS
+     SELECT d.*, CASE WHEN d.tell_at IS NOT NULL
+         AND (d.status IS NOT NULL OR i.silenced_by IS NULL)
+         AND NOT EXISTS (
+             SELECT 1 FROM incidents n JOIN deliveries o ON o.incident_id = n.id
+             WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
+               AND n.status <> 'notice' AND o.destination = d.destination)
+         THEN d.tell_at END AS late_at,
+         -- Whether another message of the destination tells how it came back. Not while
+         -- that one waits.
+         d.back_as IS NOT NULL AND EXISTS (
+             SELECT 1 FROM known_incidents n JOIN deliveries o ON o.incident_id = n.id
+             WHERE n.source = i.source AND n.key = i.key AND n.id > i.id
+               AND n.status <> 'notice' AND o.destination = d.destination
+               AND o.held_until IS NULL
+               AND (o.status IS NOT NULL OR n.silenced_by IS NULL)) AS continued
+     FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id;",
+    // 14: what the tools say of each website, also while nothing is wrong.
     "-- How each one was the last time that its source was read.
      CREATE TABLE sites (
          site TEXT NOT NULL,

@@ -35,6 +35,7 @@ pub struct GroupingConfig {
     pub remind_after: Option<Vec<u32>>,
     pub remind_from: Option<From>,
     pub attacks: Option<Attacks>,
+    pub wait_for_server: Option<bool>,
     /// What is different for some natures.
     #[serde(default)]
     pub natures: BTreeMap<Nature, GroupingConfig>,
@@ -113,6 +114,8 @@ pub struct Rules {
     /// From which severity.
     pub remind_from: From,
     pub attacks: Attacks,
+    /// Whether what fails in a server that is down waits until it is back.
+    pub wait_for_server: bool,
 }
 
 /// By nature. The ones that are not here have a message for each alert.
@@ -179,6 +182,7 @@ impl Rules {
             remind_after: vec![60, 240, 1_440],
             remind_from: From(Some(Severity::Critical)),
             attacks: Attacks::Daily,
+            wait_for_server: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl Rules {
             max_alerts: self.max_alerts,
             alone_from: self.alone_from,
             list: self.list,
+            wait_for_server: self.wait_for_server,
             ..Self::standard(can_edit)
         };
         match preset {
@@ -244,6 +249,7 @@ impl Rules {
             remind_after: config.remind_after.unwrap_or(self.remind_after),
             remind_from: config.remind_from.unwrap_or(self.remind_from),
             attacks: config.attacks.unwrap_or(self.attacks),
+            wait_for_server: config.wait_for_server.unwrap_or(self.wait_for_server),
         }
     }
 

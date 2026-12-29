@@ -30,6 +30,10 @@ pub const REPEATS: i64 = 3_600_000;
 /// A problem that comes back sooner than this after it ended is the same one again.
 /// One that stopped making a sound because of that makes it if it lasts this long.
 pub const CALM: SignedDuration = SignedDuration::from_mins(30);
+/// How long what runs on a server has to start again, once the server is back.
+pub const STARTS_AGAIN: SignedDuration = SignedDuration::from_mins(5);
+/// Nothing waits for a server that is down for longer than this.
+pub const LONGEST_HOLD: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
