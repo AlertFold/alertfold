@@ -42,6 +42,7 @@ macro_rules! store_suite {
             removed_destinations_cannot_pass_on_old_deliveries,
             what_waits_is_only_for_who_may_hear_of_its_source,
             a_message_that_is_left_without_alerts_gets_no_new_ones,
+            a_shared_message_goes_on_only_with_what_is_left,
             a_notice_that_changes_is_only_for_who_may_hear_of_it,
             only_what_ended_is_pruned,
             what_went_quiet_is_kept_from_when_it_was_closed,
@@ -478,6 +479,47 @@ pub async fn a_message_that_is_left_without_alerts_gets_no_new_ones<S: Store>(
     let group = next_group(&store, 1).await.unwrap();
     assert_ne!(group.id, old);
     assert!(group.refs.is_empty());
+}
+
+pub async fn a_shared_message_goes_on_only_with_what_is_left<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let another = async |key: &str, second| {
+        let new = Routed {
+            event: Event::Firing(details(key, Severity::Warning)),
+            hosts: Default::default(),
+            destinations: vec!["ops".into()],
+        };
+        store
+            .ingest("another", vec![new], at(second))
+            .await
+            .unwrap();
+    };
+    let tell = async |second| {
+        let mut group = next_group(&store, second).await.unwrap();
+        group.grown = 4;
+        let told = store.group_delivered("ops", group, vec!["m".into()], at(second));
+        told.await.unwrap();
+    };
+    for key in ["over", "open", "open too"] {
+        send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+    }
+    another("stays", 0).await;
+    share(&store, "", 0).await;
+    tell(0).await;
+    // The message told that this one is over.
+    send(&store, Event::Resolved { key: "over".into() }, 1).await;
+    tell(1).await;
+
+    let nobody = vec![("test".to_owned(), Vec::new())];
+    assert_eq!(store.retain_allowed(nobody).await.unwrap(), 3);
+    another("new", 2).await;
+    share(&store, "", 2).await;
+    let group = next_group(&store, 2).await.unwrap();
+    assert_eq!(group.refs, ["m"]);
+    let left = group.members.iter().map(|m| m.incident.source.as_str());
+    assert_eq!(left.collect::<Vec<_>>(), ["another", "another"]);
+    // It grows from the one that is left.
+    assert_eq!(group.grown, 1);
 }
 
 pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
