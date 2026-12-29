@@ -28,6 +28,8 @@
   --border: light-dark(#b9c4d9, #303c85);
   --ring: light-dark(#17268c, #e8ecff);
   --land: light-dark(#c3cfdb, #26316f);
+  /* Where few attacks come from. Mixed with the land instead, the red would turn grey. */
+  --few: light-dark(#f3b9a8, #6d3357);
   /* Marks. They tell each other apart without red and green too. */
   --critical: light-dark(#cf3522, #de4331);
   --warning: light-dark(#d98e08, #cc921f);
@@ -110,6 +112,8 @@
   --critical: #ff6b57;
   --warning: #f2b02c;
   --info: #6cc0f2;
+  /* What is written on them. */
+  --on-notice: #080d33;
 }
 
 /* The same on what is selected and on what floats, which are light if the page is dark. */

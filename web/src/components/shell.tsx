@@ -26,7 +26,7 @@ import { hasSoftware, kindOf, modulesOf } from '@/lib/modules'
 import { exact } from '@/lib/time'
 import type { Severity } from '@/lib/types'
 import { Logo, LogoMark } from './logo'
-import { Mark } from './severity'
+import { FILL } from './severity'
 
 /** The areas, and the page that is open. They are a bar on top, or a thin one at the side if there is room. */
 export function Shell() {
@@ -238,7 +238,6 @@ function Item(props: {
   notice?: { severity: Severity; count?: number; text: string }
 }) {
   const { active, icon: Icon, notice } = props
-  const many = (notice?.count ?? 0) > 99
   return (
     <Link
       to={props.to}
@@ -247,8 +246,8 @@ function Item(props: {
       className={cn(
         'relative flex shrink-0 items-center gap-1.5 border-b-3 px-2 pt-1 pb-2.5 sm:px-2.5 lg:flex-col lg:gap-1 lg:border-b-0 lg:border-l-3 lg:py-2.5 lg:pr-[3px] lg:pl-0 lg:text-xs focus-visible:-outline-offset-3 focus-visible:outline-current',
         active
-          ? 'border-bar-foreground font-semibold lg:bg-bar-foreground/12'
-          : 'border-transparent text-bar-muted hover:text-bar-foreground',
+          ? 'border-bar-foreground font-semibold [--behind:color-mix(in_srgb,var(--bar-foreground)_12%,var(--bar))] lg:bg-(--behind)'
+          : 'border-transparent text-bar-muted [--behind:var(--bar)] hover:text-bar-foreground',
       )}
     >
       <Icon className="size-5 max-lg:hidden" aria-hidden />
@@ -257,13 +256,13 @@ function Item(props: {
         <span
           title={notice.text}
           className={cn(
-            'flex items-center gap-1 text-sm tabular-nums lg:absolute lg:top-1.5 lg:gap-0.5 lg:text-xs',
-            // It does not fit next to the icon.
-            many ? 'lg:right-0.5' : 'lg:left-[calc(50%+0.75rem)]',
+            // On the corner of the icon, cut out of it by an edge of the color of the bar.
+            'grid shrink-0 place-items-center rounded-sm text-[0.6875rem] leading-none font-semibold text-(--on-notice) tabular-nums lg:absolute lg:left-1/2 lg:ring-2 lg:ring-(--behind)',
+            FILL[notice.severity],
+            notice.count === undefined ? 'size-2.5 lg:top-2 lg:ml-1' : 'h-4 min-w-4 px-1 lg:top-0.5 lg:ml-1',
           )}
         >
-          <Mark severity={notice.severity} />
-          <span aria-hidden>{many ? '99+' : notice.count}</span>
+          {notice.count !== undefined && <span aria-hidden>{notice.count > 99 ? '99+' : notice.count}</span>}
           <span className="sr-only">, {notice.text}</span>
         </span>
       )}

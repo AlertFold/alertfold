@@ -8,12 +8,54 @@ import world from 'world-atlas/countries-50m.json'
 const [WIDTH, HEIGHT] = [1000, 460]
 /** Smaller than this cannot be seen, nor pointed at. */
 const SMALL = 30
+/** A corner that is nearer than this to the line without it is not seen. */
+const FINE = 0.2
+type Point = [number, number]
 const topology = world as unknown as Topology<{ countries: GeometryCollection<{ name: string }> }>
 const found = feature(topology, topology.objects.countries).features.filter(
   ({ properties }) => properties.name !== 'Antarctica',
 )
 const projection = geoEqualEarth().fitSize([WIDTH, HEIGHT], { type: 'FeatureCollection', features: found })
-const path = geoPath(projection).digits(0)
+const path = geoPath(projection).digits(2)
+
+/** How far a point is from the line between two others. */
+const away = ([x, y]: Point, [fromX, fromY]: Point, [toX, toY]: Point) => {
+  const [alongX, alongY] = [toX - fromX, toY - fromY]
+  const length = alongX ** 2 + alongY ** 2
+  const at = length && Math.min(1, Math.max(0, ((x - fromX) * alongX + (y - fromY) * alongY) / length))
+  return Math.hypot(x - fromX - at * alongX, y - fromY - at * alongY)
+}
+
+/** Without the corners that would not be seen (Douglas-Peucker). */
+const simple = (points: Point[]): Point[] => {
+  const [first, last] = [points[0], points[points.length - 1]]
+  let [far, split] = [FINE, 0]
+  for (let index = 1; index < points.length - 1; index++) {
+    const distance = away(points[index], first, last)
+    if (distance > far) [far, split] = [distance, index]
+  }
+  return split ? [...simple(points.slice(0, split + 1)).slice(0, -1), ...simple(points.slice(split))] : [first, last]
+}
+
+// They are looked for in each border once, or two countries would not agree on the one that they share.
+// They are only left out of what is drawn: on the globe, an island without them can turn inside out.
+const { scale: [scaleX, scaleY], translate: [left, bottom] } = topology.transform!
+const name = (point: Point) => point.map((value) => Math.round(value * 100) / 100).join()
+const unseen = new Set<string>()
+const seen = new Set<string>()
+for (const arc of topology.arcs) {
+  let [x, y] = [0, 0]
+  const points = arc.map(([stepX, stepY]) => {
+    x += stepX
+    y += stepY
+    return projection([x * scaleX + left, y * scaleY + bottom])!
+  })
+  for (const point of points) unseen.add(name(point))
+  for (const point of simple(points)) seen.add(name(point))
+}
+for (const point of seen) unseen.delete(point)
+
+const short = (tenths: number) => String(tenths / 10).replace(/^(-?)0\./, '$1.')
 
 /** Without the islands that nobody would see, and each point from the one before, which is shorter. */
 const tidy = (d: string) =>
@@ -23,18 +65,20 @@ const tidy = (d: string) =>
       ring
         .replace(/^M|Z$/g, '')
         .split('L')
-        .map((point) => point.split(',').map(Number))
+        .filter((point) => !unseen.has(point))
+        // In tenths, which add up without an error.
+        .map((point) => point.split(',').map((value) => Math.round(Number(value) * 10)))
         .filter(([x, y], index, all) => x !== all[index - 1]?.[0] || y !== all[index - 1]?.[1]),
     )
-    .filter((points) => area(points) >= 2)
+    .filter((points) => area(points) >= 100)
     .map(([first, ...others]) => {
       let [x, y] = first
       const steps = others.map(([toX, toY]) => {
-        const step = `${toX - x}${toY < y ? '' : ' '}${toY - y}`
+        const step = `${short(toX - x)} ${short(toY - y)}`
         ;[x, y] = [toX, toY]
         return step
       })
-      return `M${first.join(' ')}l${steps.join(' ').replaceAll(' -', '-')}z`
+      return `M${first.map(short).join(' ')}l${steps.join(' ').replaceAll(' -', '-')}z`
     })
     .join('')
 

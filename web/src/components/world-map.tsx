@@ -17,7 +17,7 @@ const DOTS = Object.entries(world.dots) as [string, [number, number]][]
 
 /** The more attacks, the redder. The root lets the small ones be seen. */
 const shade = (count: number, most: number) =>
-  `color-mix(in oklab, var(--critical) ${Math.round(25 + 75 * Math.sqrt(count / most))}%, var(--land))`
+  `color-mix(in oklab, var(--critical) ${Math.round(100 * Math.sqrt(count / most))}%, var(--few))`
 
 /** Where the attacks come from, and where the servers are. Lists beside it say the same. */
 export function WorldMap({ shares, selected }: { shares: Share[]; selected?: string }) {
@@ -60,7 +60,7 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
   return (
     <div>
       <div className="relative" aria-hidden>
-        <svg viewBox={`0 0 ${world.width} ${world.height}`} className="w-full fill-(--land) stroke-background stroke-[0.5]">
+        <svg viewBox={`0 0 ${world.width} ${world.height}`} className="w-full fill-(--land) stroke-background stroke-[0.6] [stroke-linejoin:round]">
           <path d={world.rest} />
           {SHAPES.map(([code, d]) => (
             <path key={code} d={d} {...mark(code)} />
@@ -79,16 +79,34 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
                 onPointerLeave={() => setNear(undefined)}
               >
                 {/* Easier to hit than what is seen. */}
-                <circle r={9} fill="transparent" stroke="none" />
-                <path
-                  d="M0-5.5 5.5 0 0 5.5-5.5 0z"
-                  strokeWidth={1.5}
+                <circle r={12} fill="transparent" stroke="none" />
+                {/* The map is small on a phone, but they still have to be seen. */}
+                <g
                   className={cn(
-                    'origin-center transition-transform motion-reduce:transition-none',
-                    places.some(wrong) ? 'fill-warning' : 'fill-info',
-                    pointed === pin && 'scale-150',
+                    'transition-transform motion-reduce:transition-none max-sm:scale-180',
+                    pointed === pin && 'sm:scale-130',
                   )}
-                />
+                >
+                  <path
+                    d={places.length > 1 ? 'M0-10 10 0 0 10-10 0z' : 'M0-6.5 6.5 0 0 6.5-6.5 0z'}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    className={places.some(wrong) ? 'fill-warning' : 'fill-foreground'}
+                  />
+                  {places.length > 1 && (
+                    <text
+                      y={3.4}
+                      textAnchor="middle"
+                      stroke="none"
+                      className={cn(
+                        'text-[10px] font-semibold',
+                        places.some(wrong) ? 'fill-(--on-warning)' : 'fill-background',
+                      )}
+                    >
+                      {places.length}
+                    </text>
+                  )}
+                </g>
               </g>
             )
           })}
@@ -105,23 +123,29 @@ export function WorldMap({ shares, selected }: { shares: Share[]; selected?: str
         {pointed && <PinName pin={pointed} />}
       </div>
       {places.length > 0 && (
-        <div className="flex flex-wrap items-baseline gap-x-6 narrow gap-y-1 pt-3">
-          <p id="places" className="text-muted-foreground">
+        <div className="narrow pt-3">
+          <p id="places" className="mb-1.5 text-muted-foreground">
             {t('map-your-servers')}
           </p>
-          <dl aria-labelledby="places" className="contents">
+          <dl aria-labelledby="places" className="grid sm:grid-cols-[max-content_minmax(0,1fr)]">
             {places.map((place) => (
               <div
                 key={place.name}
-                className="flex min-w-0 items-baseline gap-2"
+                className={cn(
+                  '-mx-2 grid gap-x-6 rounded-sm px-2 py-1 sm:col-span-2 sm:grid-cols-subgrid',
+                  pointed?.places.includes(place) && 'bg-muted',
+                )}
                 onPointerEnter={() => setNear(place.name)}
                 onPointerLeave={() => setNear(undefined)}
               >
-                <dt className="flex items-baseline gap-2 font-medium whitespace-nowrap">
-                  <span className={cn('size-2 rotate-45', wrong(place) ? 'bg-warning' : 'bg-info')} aria-hidden />
+                <dt className="flex items-baseline gap-2.5 font-medium">
+                  <span
+                    className={cn('size-2 shrink-0 rotate-45', wrong(place) ? 'bg-warning' : 'bg-foreground')}
+                    aria-hidden
+                  />
                   {place.name}
                 </dt>
-                <dd className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
+                <dd className="flex min-w-0 flex-wrap gap-x-4 text-muted-foreground max-sm:pl-4.5">
                   {place.servers.map((name) => (
                     <span key={name} className={cn(silent.has(name) && 'flex items-baseline gap-1 text-foreground')}>
                       {silent.has(name) && <Mark severity="warning" />}
