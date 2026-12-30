@@ -16,6 +16,10 @@ username = "admin"
 password = { env = "ALERTFOLD_WEB_PASSWORD" }
 # Header in which your reverse proxy sends the username.
 # user_header = "Remote-User"
+# The Websites page, for the sources with [sources.read]. See docs/web-interface.md.
+# [web.pages]
+# websites = false
+# certificate_warning = "30d"
 
 # ---------------------------------------------------------------- sources
 # Tools send their alerts to /api/v1/events. Each source needs its own token of at
@@ -100,6 +104,11 @@ sound_from = "critical"
 # preset = "quiet"          # or "loud"
 # by = ["server"]
 # window_seconds = 120
+# If a server goes down, wait with what fails on it until it is back.
+# wait_for_server = true
+# How to hear of the attacks that CrowdSec and fail2ban block: "each", "daily" or
+# "surges", which is only when there are many more than usual.
+# attacks = "surges"
 # natures.security = { enabled = false }
 
 # Another chat with the same bot, such as a team group. Each destination has its
