@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "alertfold"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "alertfold-sdk",
  "async-trait",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "alertfold-sdk"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "serde",
  "serde_json",
