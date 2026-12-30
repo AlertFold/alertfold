@@ -49,15 +49,34 @@ Stop the old version and start the new one. If the new version changes the datab
 Alertfold updates it on startup, before it receives or sends anything. You can skip
 versions.
 
-After 0.0.2, Alertfold doesn't start if a secret is too short: 32 characters for the token
+### From 0.0.3 or earlier
+
+- **Templates:** if you have your own for Telegram, run `alertfold check` with the new version first.
+  Some functions and filters [aren't available](templates.md#errors) any more, and Alertfold doesn't
+  start with a template that uses them.
+- **Blocked attacks:** a destination with `grouping` gets one message a day about what CrowdSec and
+  fail2ban block, instead of one for each attack. With `preset = "quiet"` it only gets an alert if
+  there are many more than usual. To hear of each one, set [`attacks = "each"`](grouping.md#attacks).
+- **Restricted sources:** if you take a destination out of `allowed_destinations`, it hears nothing
+  more of the alerts of that source, not even of those that were open.
+- **Scripts:** what `/api/v1/crowdsec` answered is now in `/api/v1/attacks`, together with the bans of
+  fail2ban.
+
+### From 0.0.2 or earlier
+
+Alertfold doesn't start if a secret is too short: 32 characters for the token
 of a source and the `secret` of a webhook, and 16 for the web `password`. Before you
 upgrade, replace the short ones in Alertfold and in the tools that use them. If you
 forget one, the error says which, and the database isn't touched.
+
+### The copy of the database
 
 Before updating, Alertfold saves a copy next to the database, named after the version of
 its schema, such as `alertfold.db.schema-5`. There must be enough free space for it. If
 the copy or the update fails, Alertfold reports the error and doesn't start, and the
 database stays as it was.
+
+### Going back
 
 An older version can't open an updated database. To go back:
 
