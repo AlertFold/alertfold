@@ -19,6 +19,11 @@ sends each one where somebody will read it.
 [![License](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Apache--2.0-17268c)](#license)
 [![hotpath-cloud](https://img.shields.io/endpoint?url=https://hotpath.rs/badge-cloud.json)](https://hotpath.rs/app/repos/AlertFold/alertfold)
 
+> [!WARNING]
+> Alertfold is in alpha, and releases may contain breaking changes. Read the
+> [release notes](https://github.com/AlertFold/alertfold/releases) and
+> [how to upgrade](docs/deployment.md#upgrading) before you install a new version.
+
 ## Try it in one command
 
 An invented company, with everything already going wrong. It needs no configuration, sends
@@ -77,10 +82,6 @@ from the demo, and follow your light or dark theme.
 | **Destinations** | [Telegram](docs/destinations.md#telegram), [Slack](docs/destinations.md#slack), [Discord](docs/destinations.md#discord), [ntfy](docs/destinations.md#ntfy), [Gotify](docs/destinations.md#gotify), [email](docs/destinations.md#email) and [webhook](docs/destinations.md#webhook) |
 
 ## Quick start
-
-> [!WARNING]
-> Alertfold is in alpha, and releases may contain breaking changes. Read the release
-> notes and [how to upgrade](docs/deployment.md#upgrading) first.
 
 One file is all the configuration. This one is complete: it takes alerts from Gatus and sends
 them to Telegram, with a topic for each nature.
