@@ -3,13 +3,13 @@ resolver = "3"
 members = ["crates/alertfold-sdk", "crates/alertfold-server"]
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 repository = "https://github.com/AlertFold/alertfold"
 homepage = "https://alertfold.com"
 
 [workspace.dependencies]
-alertfold-sdk = { version = "0.0.3", path = "crates/alertfold-sdk", default-features = false }
+alertfold-sdk = { version = "0.0.4", path = "crates/alertfold-sdk", default-features = false }
 
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
