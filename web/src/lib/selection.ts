@@ -1,27 +1,22 @@
-import type { Act, Incident, Selection } from './types'
-
-export function stateOf(incident: Incident): Selection {
-  return { id: incident.id, acknowledged: !!incident.acknowledged_by, silenced: !!incident.silenced }
-}
+import type { Incident } from './types'
 
 /** The header controls this page. Keep any explicitly selected results beyond it. */
-export function togglePage(picked: Map<number, Selection>, page: Incident[], checked: boolean) {
-  const next = new Map(picked)
+export function togglePage(picked: Set<number>, page: Incident[], checked: boolean) {
+  const next = new Set(picked)
   for (const row of page) {
     if (checked) next.delete(row.id)
-    else next.set(row.id, stateOf(row))
+    else next.add(row.id)
   }
   return next
 }
 
-/** Only send the intended targets. The server checks their state again before writing. */
-export function targets(rows: Selection[], action: Act['action']) {
-  return rows.filter(({ acknowledged, silenced }) => {
-    switch (action) {
-      case 'acknowledge': return !acknowledged
-      case 'release': return acknowledged
-      case 'silence': return !silenced
-      case 'unsilence': return silenced
-    }
-  }).map(({ id }) => id)
+/** Only visible rows refresh. Off-page rows may now qualify for any action. */
+export function availableActions(visible: Incident[], total: number) {
+  const hidden = visible.length < total
+  return {
+    acknowledge: hidden || visible.some((row) => !row.acknowledged_by),
+    release: hidden || visible.some((row) => row.acknowledged_by),
+    silence: hidden || visible.some((row) => !row.silenced),
+    unsilence: hidden || visible.some((row) => row.silenced),
+  }
 }

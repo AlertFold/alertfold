@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::{
+    actions::MAX_BULK_IDS,
     app::App,
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Related, Span, Status},
@@ -151,7 +152,8 @@ pub async fn incidents(
         if !query.open {
             return StatusCode::BAD_REQUEST.into_response();
         }
-        return answer(app.store.selection(filter).await.map(Some));
+        // Fetch one extra ID to detect overflow without returning a partial selection.
+        return selection_response(app.store.selection(filter, MAX_BULK_IDS + 1).await);
     }
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
     answer(
@@ -160,6 +162,15 @@ pub async fn incidents(
             .await
             .map(Some),
     )
+}
+
+fn selection_response(ids: Result<Vec<i64>, StoreError>) -> Response {
+    match ids {
+        Ok(ids) if ids.len() > MAX_BULK_IDS as usize => {
+            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+        }
+        result => answer(result.map(Some)),
+    }
 }
 
 pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Response {
@@ -294,6 +305,19 @@ mod tests {
     use crate::incident::{ChangeKind, Relative, Relatives, Silence};
     use crate::playground;
 
+    #[test]
+    fn selections_are_complete_or_rejected() {
+        let limit = MAX_BULK_IDS as usize;
+        assert_eq!(
+            selection_response(Ok(vec![1; limit])).status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            selection_response(Ok(vec![1; limit + 1])).status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
     /// The pages are checked against these types, so they cannot be old.
     #[test]
     fn the_types_of_the_pages_are_up_to_date() {
@@ -318,7 +342,6 @@ mod tests {
             History::decl(&config),
             Tally::decl(&config),
             crate::store::AlertTally::decl(&config),
-            crate::store::Selection::decl(&config),
             Links::decl(&config),
             SourceKind::decl(&config),
             SourceState::decl(&config),

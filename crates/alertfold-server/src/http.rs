@@ -40,7 +40,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/crowdsec", get(web::index))
         .route("/crowdsec/{view}", get(web::index))
         .route("/api/v1/overview", get(api::overview))
-        .route("/api/v1/incidents", get(api::incidents).post(actions::bulk))
+        .route(
+            "/api/v1/incidents",
+            get(api::incidents)
+                .merge(post(actions::bulk).layer(DefaultBodyLimit::max(actions::MAX_BULK_BODY))),
+        )
         .route("/api/v1/alert-tallies", get(api::alert_tallies))
         .route("/api/v1/incidents/{id}", get(api::incident))
         .route("/api/v1/incidents/{id}/actions", post(actions::act))

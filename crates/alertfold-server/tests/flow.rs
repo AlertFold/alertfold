@@ -1276,9 +1276,7 @@ async fn filtered_alerts_can_be_handled_together() {
             .await
             .unwrap()
     };
-    let first = selected[0]["id"].clone();
-    let second = selected[1]["id"].clone();
-    let ids = json!([first, second, first, 404]);
+    let ids = json!([selected[0], selected[1], selected[0], 404]);
     assert_eq!(
         post(ids.clone(), json!({"action":"silence","seconds":0}))
             .await
@@ -1310,4 +1308,31 @@ async fn filtered_alerts_can_be_handled_together() {
         .unwrap();
     assert_eq!(apply(json!({"action":"release"})).await, 1);
     assert_eq!(read("acknowledged=true").await, json!([]));
+}
+
+#[tokio::test]
+async fn bulk_actions_accept_large_selections_and_reject_overflow_atomically() {
+    let running = start("bulk-limit", 200).await;
+    running.client().send(&failure()).await.unwrap();
+    let post = async |ids: Vec<i64>| {
+        reqwest::Client::new()
+            .post(running.url("/api/v1/incidents"))
+            .basic_auth("admin", Some("web-password-0123"))
+            .json(&json!({"ids": ids, "act": {"action": "acknowledge"}}))
+            .send()
+            .await
+            .unwrap()
+    };
+    let mut ids = vec![i64::MAX; 250_001];
+    ids[0] = 1;
+    assert_eq!(post(ids.clone()).await.status(), 413);
+    assert_eq!(
+        running.read("incidents?open=true&acknowledged=true").await,
+        json!([])
+    );
+    // The full selection exceeds the default 1 MiB request limit.
+    ids.pop();
+    let response = post(ids).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<usize>().await.unwrap(), 1);
 }

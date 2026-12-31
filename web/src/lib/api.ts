@@ -4,7 +4,6 @@ import type { AttackFilter } from './attacks'
 import type {
   Act,
   AlertTally,
-  Selection,
   AttacksPage,
   EngineHealth,
   History,
@@ -56,8 +55,12 @@ export const alertTalliesQuery = queryOptions({
   refetchInterval: REFRESH,
 })
 
+export function bulkError(error: unknown) {
+  return error instanceof ApiError && error.status === 413 ? 'bulk-too-many' : 'action-error-failed'
+}
+
 export function selectAll(filter: Filter) {
-  return read<Selection[]>('incidents', {
+  return read<number[]>('incidents', {
     ...filter, open: true, status: 'open', general: !filter.source, selection: true,
   })
 }

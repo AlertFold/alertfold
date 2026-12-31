@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{
     Action, AlertTally, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next,
     Pending, PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN,
-    Selection, Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
+    Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     checks::{
@@ -867,24 +867,9 @@ impl Store for Sqlite {
             .await
     }
 
-    async fn selection(&self, filter: Filter) -> Result<Vec<Selection>> {
-        self.run(move |t| {
-            matching(
-                t,
-                true,
-                &filter,
-                u32::MAX,
-                "id, acknowledged_by IS NOT NULL, silenced_by IS NOT NULL",
-                |row| {
-                    Ok(Selection {
-                        id: row.get(0)?,
-                        acknowledged: row.get(1)?,
-                        silenced: row.get(2)?,
-                    })
-                },
-            )
-        })
-        .await
+    async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>> {
+        self.run(move |t| matching(t, true, &filter, limit, "id", |row| row.get(0)))
+            .await
     }
 
     async fn act_many(

@@ -120,6 +120,7 @@ bulk-visible = Select all visible alerts
 bulk-one = Select { $title }
 bulk-all = Select all results
 bulk-hidden = Outside this table · { $count }
+bulk-too-many = Too many alerts. Narrow the filters and select again.
 bulk-count = Selected · { $count }
 bulk-clear = Clear selection
 bulk-done = Alerts updated · { $count } of { $total }

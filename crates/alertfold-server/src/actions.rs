@@ -24,6 +24,11 @@ use crate::{
 const LONGEST_SILENCE: i64 = 31 * 24 * 3_600;
 const MAX_NAME: usize = 64;
 
+/// Every ID in a selection must fit in one atomic request. Allow a signed i64,
+/// a comma per ID and room for the JSON envelope and the action.
+pub const MAX_BULK_IDS: u32 = 250_000;
+pub const MAX_BULK_BODY: usize = MAX_BULK_IDS as usize * 21 + 256;
+
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -66,6 +71,9 @@ pub async fn bulk(
 ) -> Response {
     if web::is_from_another_site(&headers) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if ids.len() > MAX_BULK_IDS as usize {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
     let action = match validate(act) {
         Ok(action) => action,

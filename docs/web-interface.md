@@ -64,6 +64,8 @@ or an application label (`app`, `application` or `app.kubernetes.io/name`). Name
 On **Open**, tick the alerts you want to handle together. The checkbox at the top selects the visible
 rows. If there are more, **Select all results** includes the other matches. You can then untick
 individual rows. Changing filters clears the selection. New alerts do not join it automatically.
+A single action can handle up to 250,000 alerts. If more match, narrow the filters before selecting
+all results. Alertfold never silently truncates a selection.
 
 Choose **I'm on it**, **Release**, **Silence** or **End the silence**. Each action skips alerts that
 have ended or are already in the requested state. For example, silencing a group leaves existing

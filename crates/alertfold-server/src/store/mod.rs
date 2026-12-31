@@ -175,16 +175,6 @@ pub struct Filter {
     pub except: Vec<String>,
 }
 
-/// Only the state needed to choose a bulk action.
-#[derive(serde::Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Selection {
-    #[cfg_attr(test, ts(type = "number"))]
-    pub id: i64,
-    pub acknowledged: bool,
-    pub silenced: bool,
-}
-
 /// What somebody does about an incident.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -395,7 +385,7 @@ pub trait Store: Send + Sync {
     /// The open ones, the most severe first, or the others, the latest first.
     async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>>;
 
-    async fn selection(&self, filter: Filter) -> Result<Vec<Selection>>;
+    async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>>;
 
     async fn act_many(
         &self,

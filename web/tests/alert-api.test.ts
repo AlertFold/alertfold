@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { QueryClient } from '@tanstack/react-query'
-import { actMany, alertTalliesQuery, ApiError, incidentsQuery, selectAll } from '../src/lib/api'
+import { actMany, alertTalliesQuery, ApiError, bulkError, incidentsQuery, selectAll } from '../src/lib/api'
 import type { AlertTally } from '../src/lib/types'
 
 function requestUrl(input: Parameters<typeof fetch>[0]) {
@@ -26,7 +26,7 @@ describe('bulk alert requests', () => {
       acknowledged: false, silenced: false, source: undefined,
     } as const
     const client = new QueryClient()
-    const rows = [{ id: 501, acknowledged: false, silenced: false }]
+    const rows = [5, 501]
     fetchSpy.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(rows))
     await client.fetchQuery(incidentsQuery(true, filter, 500))
     expect(await selectAll(filter)).toEqual(rows)
@@ -71,6 +71,16 @@ describe('bulk alert requests', () => {
     expect(options?.method).toBe('POST')
     expect(new Headers(options?.headers).get('content-type')).toBe('application/json')
     expect(await new Response(options?.body).json()).toEqual({ ids: [5, 501], act })
+  })
+
+  test('oversized selections and requests prompt the user to narrow filters', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+    expect(await selectAll({}).catch(bulkError)).toBe('bulk-too-many')
+    expect(await actMany([1], { action: 'silence', seconds: 3600 }).catch(bulkError)).toBe('bulk-too-many')
+    expect(bulkError(new ApiError(403))).toBe('action-error-failed')
+    expect(bulkError(new TypeError('Network error'))).toBe('action-error-failed')
   })
 
   test('failed selection and bulk writes propagate the server status', async () => {
