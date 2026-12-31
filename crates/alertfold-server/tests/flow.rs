@@ -1217,3 +1217,76 @@ fn what_is_refused_leaves_the_database_as_it_was() {
         assert!(!database.0.exists());
     }
 }
+
+#[tokio::test]
+async fn filtered_alerts_can_be_handled_together() {
+    use alertfold_sdk::SubjectKind;
+
+    let running = start("bulk", 200).await;
+    for (key, server) in [("web", "app-1"), ("api", "app-2")] {
+        let details = Details::new(key, Nature::Task, Severity::Critical, "Failed")
+            .service(key)
+            .label("app", "shop")
+            .about(SubjectKind::Site, "https://shop.example.com/health")
+            .about(SubjectKind::Server, server)
+            .about(SubjectKind::Image, "acme/shop:latest");
+        running
+            .client()
+            .send(&Event::Firing(details))
+            .await
+            .unwrap();
+    }
+    running.client().send(&failure()).await.unwrap();
+    let read = async |filter: &str| running.read(&format!("incidents?open=true&{filter}")).await;
+    let one = read("server=app-1&software=acme/shop&app=shop.example.com").await;
+    assert_eq!(one.as_array().unwrap().len(), 1);
+    assert_eq!(one[0]["service"], "web");
+    assert_eq!(read("server=app-1&app=api").await, json!([]));
+    assert_eq!(read("app=acme/shop").await.as_array().unwrap().len(), 2);
+    let selected = read("app=shop&selection=true&limit=1").await;
+    assert_eq!(selected.as_array().unwrap().len(), 2);
+    let counts = running.read("alert-tallies").await;
+    assert_eq!(
+        counts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["app"].as_array().unwrap().contains(&json!("shop")))
+            .count(),
+        2
+    );
+    let post = async |ids: Value, act: Value| {
+        reqwest::Client::new()
+            .post(running.url("/api/v1/incidents"))
+            .basic_auth("admin", Some("web-password-0123"))
+            .header("remote-user", "Mira")
+            .json(&json!({"ids":ids,"act":act}))
+            .send()
+            .await
+            .unwrap()
+    };
+    let ids = json!([1, 2, 1, 404]);
+    assert_eq!(
+        post(ids.clone(), json!({"action":"silence","seconds":0}))
+            .await
+            .status(),
+        422
+    );
+    let apply = async |act: Value| post(ids.clone(), act).await.json::<usize>().await.unwrap();
+    assert_eq!(apply(json!({"action":"acknowledge"})).await, 2);
+    assert_eq!(apply(json!({"action":"acknowledge"})).await, 0);
+    assert_eq!(
+        read("acknowledged=true").await[0]["acknowledged_by"],
+        "Mira"
+    );
+    assert_eq!(apply(json!({"action":"silence","seconds":3600})).await, 2);
+    assert_eq!(read("silenced=false").await[0]["id"], 3);
+    assert_eq!(apply(json!({"action":"unsilence"})).await, 2);
+    running
+        .client()
+        .send(&Event::resolved("web"))
+        .await
+        .unwrap();
+    assert_eq!(apply(json!({"action":"release"})).await, 1);
+    assert_eq!(read("acknowledged=true").await, json!([]));
+}

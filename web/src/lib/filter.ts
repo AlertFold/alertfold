@@ -1,11 +1,14 @@
 import type { Translate } from './i18n'
-import type { Nature, Severity, Status, Tally } from './types'
+import type { AlertTally, Nature, Severity, Status, Tally } from './types'
 
 export interface Filter {
   status?: Status
   nature?: Nature
   severity?: Severity
   source?: string
+  server?: string
+  software?: string
+  app?: string
   acknowledged?: boolean
   silenced?: boolean
 }
@@ -47,28 +50,43 @@ const flag = (value: unknown): boolean | undefined => {
   return undefined
 }
 
+const nameOf = (value: unknown) =>
+  typeof value === 'string' && value ? value : typeof value === 'number' ? String(value) : undefined
+
 /** What the address asks for. Anything unknown is as if it was not there. */
 export function readFilter(search: Record<string, unknown>): Filter {
   const filter: Filter = {
     status: one(STATUSES, search.status),
     nature: one(NATURES, search.nature),
     severity: one(SEVERITIES, search.severity),
-    source:
-      typeof search.source === 'string' && search.source
-        ? search.source
-        : typeof search.source === 'number'
-          ? String(search.source)
-          : undefined,
+    source: nameOf(search.source),
+    server: nameOf(search.server),
+    software: nameOf(search.software),
+    app: nameOf(search.app),
     acknowledged: flag(search.acknowledged),
     silenced: flag(search.silenced),
   }
   return Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined))
 }
 
-export function matches(filter: Filter, tally: Omit<Tally, 'count'>) {
-  return (Object.keys(filter) as (keyof Filter)[]).every(
-    (name) => filter[name] === undefined || filter[name] === tally[name],
-  )
+export function matches(filter: Filter, tally: Omit<Tally, 'count'> & Partial<Omit<AlertTally, 'count'>>) {
+  return (Object.keys(filter) as (keyof Filter)[]).every((name) => {
+    const wanted = filter[name]
+    if (wanted === undefined) return true
+    const actual = tally[name]
+    return Array.isArray(actual) ? actual.includes(String(wanted)) : actual === wanted
+  })
+}
+
+export function subjectOptions(rows: AlertTally[], filter: Filter, name: 'server' | 'software' | 'app') {
+  const counts = new Map<string, number>()
+  const rest = { ...filter, [name]: undefined }
+  for (const row of rows) {
+    if (!matches(rest, row)) continue
+    for (const value of new Set(row[name])) counts.set(value, (counts.get(value) ?? 0) + row.count)
+  }
+  return Array.from(counts, ([value, count]) => ({ value, label: value, count }))
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
 }
 
 /** How many match, how many of those are open, and the worst of the open ones. */

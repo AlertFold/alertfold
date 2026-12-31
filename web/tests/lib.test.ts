@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs'
 import { drawn } from '../scripts/map'
 import { countryName, readAttackFilter } from '../src/lib/attacks'
 import { glows, newest, pins, project } from '../src/lib/map'
-import { readFilter, summary } from '../src/lib/filter'
+import { readFilter, subjectOptions, summary } from '../src/lib/filter'
 import { counted, hasSoftware, kindsOf, modulesOf } from '../src/lib/modules'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
 import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
-import type { Incident, Span, Tally } from '../src/lib/types'
+import type { AlertTally, Incident, Span, Tally } from '../src/lib/types'
 import { adviceOf, originName } from '../src/lib/health'
 import { createTranslator } from '../src/lib/i18n'
 import world from '../src/lib/world.json'
@@ -41,6 +41,23 @@ const span = (start: number, end: number | null, more: Partial<Span> = {}): Span
 })
 
 describe('the filter', () => {
+  test('server, software and app filters intersect without counting an alert twice', () => {
+    const row: AlertTally = {
+      status: 'open', nature: 'outage', severity: 'critical', source: 'gatus',
+      acknowledged: false, silenced: false, count: 2,
+      server: ['app-1', 'app-2'], software: ['acme/shop', 'acme/shop'], app: ['shop', 'shop.example.com'],
+    }
+    const rows = [row, { ...row, server: ['other'], app: ['other'] }]
+    const filter = readFilter({ server: 'app-1', software: 'acme/shop', app: 'shop' })
+    expect(filter).toEqual({ server: 'app-1', software: 'acme/shop', app: 'shop' })
+    expect(summary(rows, filter).count).toBe(2)
+    expect(summary(rows, { ...filter, app: 'sho' }).count).toBe(0)
+    expect(subjectOptions(rows, filter, 'software')).toEqual([
+      { value: 'acme/shop', label: 'acme/shop', count: 2 },
+    ])
+    expect(subjectOptions(rows, filter, 'server').map((item) => item.value)).toEqual(['app-1', 'app-2'])
+  })
+
   test('ignores what it does not know', () => {
     expect(
       readFilter({

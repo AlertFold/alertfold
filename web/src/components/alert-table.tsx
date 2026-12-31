@@ -17,6 +17,7 @@ import { useSteps } from '@/lib/steps'
 import { oneLine, shortDigests, silencedText } from '@/lib/text'
 import { ago, exact } from '@/lib/time'
 import type { Incident } from '@/lib/types'
+import type { BulkSelection } from './bulk-actions'
 import { Mark } from './severity'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table'
 
@@ -74,7 +75,7 @@ const STYLES: Record<string, string> = {
 }
 
 /** As they come, the worst or the latest first, until somebody sorts them. */
-export function AlertTable(props: { incidents: Incident[]; label: string; filter: Filter }) {
+export function AlertTable(props: { incidents: Incident[]; label: string; filter: Filter; selection?: BulkSelection }) {
   const { locale } = useI18n()
   const box = useRef<HTMLDivElement>(null)
   useSteps(box)
@@ -96,10 +97,11 @@ function AlertTableInner(props: {
   incidents: Incident[]
   label: string
   filter: Filter
+  selection?: BulkSelection
   sorting: SortingState
   onSortingChange: React.Dispatch<React.SetStateAction<SortingState>>
 }) {
-  const { incidents, label, filter, sorting, onSortingChange } = props
+  const { incidents, label, filter, selection, sorting, onSortingChange } = props
   const { locale, t } = useI18n()
   const columns = useMemo(() => buildColumns(t, locale), [t, locale])
   const table = useTable({
@@ -115,6 +117,20 @@ function AlertTableInner(props: {
       <TableHeader>
         {table.getHeaderGroups().map((group) => (
           <TableRow key={group.id} className="hover:bg-transparent">
+            {selection && (
+              <TableHead className="w-8">
+                <input
+                  type="checkbox"
+                  className="block size-4 cursor-pointer accent-foreground"
+                  aria-label={t('bulk-visible')}
+                  title={t('bulk-visible')}
+                  checked={selection.checked}
+                  disabled={selection.busy}
+                  ref={(input) => { if (input) input.indeterminate = selection.partial }}
+                  onChange={selection.toggleVisible}
+                />
+              </TableHead>
+            )}
             {group.headers.map((header) => {
               const sorted = header.column.getIsSorted()
               return (
@@ -142,7 +158,21 @@ function AlertTableInner(props: {
       </TableHeader>
       <TableBody>
         {table.getRowModel().rows.map((row) => (
-          <TableRow key={row.id} className="relative">
+          <TableRow key={row.id} className="relative" data-state={selection?.has(row.original.id) ? 'selected' : undefined}>
+            {selection && (
+              <TableCell className="relative z-10 p-0 align-top">
+                <label className="block cursor-pointer py-3">
+                  <input
+                    type="checkbox"
+                    className="block size-4 cursor-pointer accent-foreground"
+                    aria-label={t('bulk-one', { title: row.original.title })}
+                    disabled={selection.busy}
+                    checked={selection.has(row.original.id)}
+                    onChange={() => selection.toggle(row.original)}
+                  />
+                </label>
+              </TableCell>
+            )}
             {row.getAllCells().map((cell) => (
               <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
                 {cell.column.id === 'alert' ? (

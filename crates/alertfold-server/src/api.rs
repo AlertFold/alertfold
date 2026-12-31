@@ -90,6 +90,11 @@ pub struct History {
 pub struct IncidentsQuery {
     open: bool,
     limit: Option<u32>,
+    #[serde(default)]
+    selection: bool,
+    server: Option<String>,
+    software: Option<String>,
+    app: Option<String>,
     status: Option<Status>,
     nature: Option<Nature>,
     severity: Option<Severity>,
@@ -104,6 +109,9 @@ pub struct IncidentsQuery {
 #[derive(Deserialize)]
 pub struct HistoryQuery {
     days: u32,
+    server: Option<String>,
+    software: Option<String>,
+    app: Option<String>,
     status: Option<Status>,
     nature: Option<Nature>,
     severity: Option<Severity>,
@@ -119,11 +127,18 @@ pub async fn overview(State(app): State<Arc<App>>) -> Response {
     answer(read_overview(&app).await.map(Some))
 }
 
+pub async fn alert_tallies(State(app): State<Arc<App>>) -> Response {
+    answer(app.store.alert_tallies().await.map(Some))
+}
+
 pub async fn incidents(
     State(app): State<Arc<App>>,
     Query(query): Query<IncidentsQuery>,
 ) -> Response {
     let filter = Filter {
+        server: query.server,
+        software: query.software,
+        app: query.app,
         status: query.status,
         nature: query.nature,
         severity: query.severity,
@@ -132,6 +147,9 @@ pub async fn incidents(
         silenced: query.silenced,
         except: except(&app, query.general),
     };
+    if query.selection && query.open {
+        return answer(app.store.selection(filter).await.map(Some));
+    }
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
     answer(
         app.store
@@ -163,6 +181,9 @@ pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQue
     let to = Timestamp::now();
     let from = before(to, query.days);
     let filter = Filter {
+        server: query.server,
+        software: query.software,
+        app: query.app,
         status: query.status,
         nature: query.nature,
         severity: query.severity,
@@ -293,6 +314,8 @@ mod tests {
             Span::decl(&config),
             History::decl(&config),
             Tally::decl(&config),
+            crate::store::AlertTally::decl(&config),
+            crate::store::Selection::decl(&config),
             Links::decl(&config),
             SourceKind::decl(&config),
             SourceState::decl(&config),

@@ -130,6 +130,10 @@ truncated: boolean, };
 
 export type Tally = { status: Status, nature: Nature, severity: Severity, source: string, acknowledged: boolean, silenced: boolean, count: number, };
 
+export type AlertTally = { server: Array<string>, software: Array<string>, app: Array<string>, status: Status, nature: Nature, severity: Severity, source: string, acknowledged: boolean, silenced: boolean, count: number, };
+
+export type Selection = { id: number, acknowledged: boolean, silenced: boolean, };
+
 export type Links = { you: string, group: string, };
 
 export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "watchtower" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "uptimekuma" | "jobs" | "github";
