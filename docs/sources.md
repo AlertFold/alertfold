@@ -13,6 +13,11 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 | 413 | The request is larger than 16 MB |
 | 422 | The request couldn't be parsed. The response body explains why |
 
+You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the source's
+`name` in the TOML configuration (never its token). That path only checks the token or
+signature of that source, and returns `401` if `{name}` doesn't exist or doesn't match
+the credentials.
+
 ## Custom events (`kind = "events"`)
 
 Scripts and other tools can send alerts through the HTTP API, using a source of kind

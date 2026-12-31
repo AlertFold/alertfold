@@ -806,6 +806,76 @@ async fn github_signs_instead_of_sending_a_token() {
 }
 
 #[tokio::test]
+async fn a_source_path_only_accepts_its_own_credentials() {
+    let token = TempFile::new("source-events-code", "alertfold-server-0123456789-0123");
+    let other = TempFile::new("source-events-other", "alertfold-other-0123456789-01234");
+    let sources = format!(
+        "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}\n\
+         [[sources]]\nname = \"other-code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
+        token.0.display(),
+        other.0.display(),
+    );
+    let running = start_with("source-events-route", 200, &sources).await;
+    let client = reqwest::Client::new();
+    let event =
+        r#"{"status":"notice","key":"source-path","nature":"task","severity":"info","title":"ok"}"#;
+    let bearer = async |path: &str, token: &str| {
+        client
+            .post(running.url(path))
+            .bearer_auth(token)
+            .body(event)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(
+        bearer("/api/v1/sources/script/events", EVENTS_TOKEN).await,
+        202
+    );
+    assert_eq!(
+        bearer("/api/v1/sources/gatus/events", EVENTS_TOKEN).await,
+        401
+    );
+    assert_eq!(
+        bearer("/api/v1/sources/missing/events", EVENTS_TOKEN).await,
+        401
+    );
+    assert_eq!(bearer("/api/v1/events", EVENTS_TOKEN).await, 202);
+
+    let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
+    // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server-0123456789-0123
+    let signature = "sha256=1663453fe35c762b192047b10ca1d6c7b801127b36945052c11ee1c4af44c72d";
+    let signed = async |path: &str, sig: &str| {
+        client
+            .post(running.url(path))
+            .header("X-GitHub-Event", "secret_scanning_alert")
+            .header("X-Hub-Signature-256", sig)
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(signed("/api/v1/sources/code/events", signature).await, 202);
+    assert_eq!(
+        signed("/api/v1/sources/other-code/events", signature).await,
+        401
+    );
+    assert_eq!(
+        signed("/api/v1/sources/script/events", signature).await,
+        401
+    );
+    assert_eq!(
+        signed("/api/v1/sources/missing/events", signature).await,
+        401
+    );
+    assert_eq!(signed("/api/v1/events", signature).await, 202);
+}
+
+#[tokio::test]
 async fn takes_large_reports_but_not_any_size() {
     let running = start("sizes", 200).await;
     for (size, status) in [(16 * MEGABYTE, 422), (16 * MEGABYTE + 1, 413)] {

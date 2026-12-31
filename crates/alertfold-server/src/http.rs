@@ -68,6 +68,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/healthz", get(healthz))
         .route("/healthz/deliveries", get(deliveries))
         .route("/api/v1/events", post(events))
+        .route("/api/v1/sources/{name}/events", post(source_events))
         .route("/telegram/{destination}", post(telegram))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::map_response(security_headers))
@@ -90,8 +91,32 @@ async fn events(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    ingest(app, None, query, headers, body).await
+}
+
+/// For a single named source: only that source's token or signature is accepted.
+async fn source_events(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    ingest(app, Some(&name), query, headers, body).await
+}
+
+async fn ingest(
+    app: Arc<App>,
+    target_name: Option<&str>,
+    query: Vec<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    let token = authorization(&headers, "Bearer").and_then(|token| app.source(token));
+    let token = authorization(&headers, "Bearer").and_then(|token| match target_name {
+        Some(name) => app.source_named(name, token),
+        None => app.source(token),
+    });
     let signature = text("x-hub-signature-256");
     let max = match (token, signature) {
         (Some(_), _) => MAX_EVENTS,
@@ -102,7 +127,13 @@ async fn events(
     let Ok(body) = body::to_bytes(body, max).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response();
     };
-    let Some(source) = token.or_else(|| app.signer(signature?, &body)) else {
+    let Some(source) = token.or_else(|| {
+        let signature = signature?;
+        match target_name {
+            Some(name) => app.signer_named(name, signature, &body),
+            None => app.signer(signature, &body),
+        }
+    }) else {
         return (StatusCode::UNAUTHORIZED, "unknown signature").into_response();
     };
     // Each job is one, wherever it runs.
