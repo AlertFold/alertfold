@@ -14,7 +14,7 @@ import { isWrong, look, type Look, path, percent, placeNames, recap, took } from
 
 const NONE: WebsitePart = { known: 0, up: 0, checks: 0, ok: 0, average: null, slowest: null }
 const FILL: Record<Look, string> = {
-  up: 'bg-foreground/30',
+  up: 'bg-healthy',
   partial: 'bg-warning',
   down: 'bg-critical',
   unknown: '',
@@ -71,7 +71,7 @@ export function Outdated({ at }: { at: number }) {
 }
 
 /**
- * Each part of the time. What was wrong goes up from the bottom, so that it is not only a color.
+ * Each part of the time. A stripe on the right shows the share of failures.
  * There are too many to stop at each one with a keyboard: the label says the last that failed,
  * and the page of the website has them all in a table.
  */
@@ -107,20 +107,19 @@ export function Uptime({
         return (
           <Tooltip key={starts[index]}>
             <TooltipTrigger asChild>
-              <span className="group flex min-w-0 flex-1 flex-col justify-end">
+              <span className="flex min-w-0 flex-1 hover:brightness-110">
                 {how === 'unknown' ? (
-                  <span className="h-px bg-faint" />
-                ) : how === 'up' ? (
-                  <span className={cn('h-full rounded-xs group-hover:bg-foreground/50', FILL.up)} />
+                  <span className="h-px w-full self-end bg-faint" />
                 ) : (
-                  <>
-                    <span className={cn('min-h-0 flex-1 rounded-t-xs', FILL.up)} />
-                    {/* A short one has to be seen too. */}
-                    <span
-                      className={cn('mt-px rounded-b-xs', FILL[how])}
-                      style={{ height: `${Math.max(30, share * 100)}%` }}
-                    />
-                  </>
+                  <span className="flex w-full overflow-hidden rounded-xs">
+                    {share < 1 && <span className={cn('flex-1', FILL.up)} />}
+                    {share > 0 && (
+                      <span
+                        className={cn('min-w-[2px]', FILL[how])}
+                        style={{ width: `${Math.max(30, share * 100)}%` }}
+                      />
+                    )}
+                  </span>
                 )}
               </span>
             </TooltipTrigger>
@@ -160,7 +159,7 @@ export function StateMark({ state }: { state: Website['state'] }) {
   if (isWrong({ state })) return <Mark severity={state === 'down' ? 'critical' : 'warning'} />
   return (
     <span className="inline-flex h-4 w-1.5 shrink-0 items-end" aria-hidden>
-      <span className={cn('h-1.5 w-full rounded-xs', state === 'up' ? 'bg-foreground/30' : 'border border-faint')} />
+      <span className={cn('h-1.5 w-full rounded-xs', state === 'up' ? FILL.up : 'border border-faint')} />
     </span>
   )
 }
