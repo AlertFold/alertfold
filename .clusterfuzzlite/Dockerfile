@@ -1,4 +1,4 @@
-FROM gcr.io/oss-fuzz-base/base-builder-rust:ubuntu-24-04@sha256:503035e2840f0e084684762b6b1ba4e5bde4a9999f2246ce9d4772f670812ea2
+FROM gcr.io/oss-fuzz-base/base-builder-rust:ubuntu-24-04@sha256:d1be371c4cfc63cb13da67c661c551f84817db1e0dca6508818edd180843de60
 
 # base-builder-rust ships nightly-2025-09-05 (predating stabilized `if let` guards)
 # and sets RUSTUP_TOOLCHAIN, which overrides `rustup default` if left unchanged.
