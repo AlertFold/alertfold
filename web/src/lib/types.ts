@@ -134,7 +134,7 @@ export type AlertTally = { server: Array<string>, software: Array<string>, app: 
 
 export type Links = { you: string, group: string, };
 
-export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "watchtower" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "uptimekuma" | "jobs" | "github";
+export type SourceKind = "events" | "alertmanager" | "gatus" | "diun" | "watchtower" | "trivy" | "crowdsec" | "fail2ban" | "beszel" | "healthchecks" | "uptimekuma" | "jobs" | "github" | "tls";
 
 export type SourceState = { name: string, last_event_at: string | null, 
 /**

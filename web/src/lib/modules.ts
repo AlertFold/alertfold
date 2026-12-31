@@ -65,6 +65,7 @@ const KINDS: Record<Exclude<SourceKind, 'events' | 'jobs'>, string> = {
   healthchecks: 'Healthchecks',
   uptimekuma: 'Uptime Kuma',
   github: 'GitHub',
+  tls: 'TLS',
 }
 
 export function kindLabel(kind: SourceKind, t: Translate) {

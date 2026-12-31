@@ -1,0 +1,398 @@
+//! Normalized TLS certificate alerts from self-hosted hooks, managed KMS/edge
+//! push adapters, local TLS checks, and Certificate Transparency watchers.
+
+use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
+use jiff::Timestamp;
+use serde::Deserialize;
+
+use super::SourceError;
+
+const DEFAULT_PORT: u16 = 443;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Scope {
+    SelfHosted,
+    ManagedEdge,
+    ManagedKms,
+    CtLog,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SelfHosted => "self_hosted",
+            Self::ManagedEdge => "managed_edge",
+            Self::ManagedKms => "managed_kms",
+            Self::CtLog => "ct_log",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TlsStatus {
+    Expiring,
+    Expired,
+    RenewalFailed,
+    Invalid,
+    UnexpectedIssuance,
+    Ok,
+}
+
+#[derive(Debug, Deserialize)]
+struct Payload {
+    scope: Scope,
+    provider: String,
+    #[serde(default)]
+    account_or_zone: Option<String>,
+    domain: String,
+    #[serde(default = "default_port")]
+    port: u16,
+    status: TlsStatus,
+    #[serde(default)]
+    expires_at: Option<Timestamp>,
+    #[serde(default)]
+    days_left: Option<i64>,
+    #[serde(default)]
+    issuer: Option<String>,
+    /// Certificate fingerprint or serial to distinguish separate CT issuances.
+    #[serde(default)]
+    fingerprint: Option<String>,
+}
+
+const fn default_port() -> u16 {
+    DEFAULT_PORT
+}
+
+fn normalized_identifier(value: &str, field: &str) -> Result<String, SourceError> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err(SourceError::Malformed(format!("{field} is empty")));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(SourceError::Malformed(format!(
+            "{field} must not contain whitespace"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn normalized_fingerprint(value: &str) -> Option<String> {
+    let compact: String = value
+        .trim()
+        .chars()
+        .filter(|ch| *ch != ':' && !ch.is_whitespace())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    (!compact.is_empty()).then_some(compact)
+}
+
+fn clean_optional(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
+    let payload: Payload = serde_json::from_slice(body)?;
+    let scope = payload.scope.as_str();
+    let provider = normalized_identifier(&payload.provider, "provider")?;
+    let domain = normalized_identifier(&payload.domain, "domain")?;
+    if payload.port == 0 {
+        return Err(SourceError::Malformed("port must be 1..=65535".to_owned()));
+    }
+
+    let base_key = format!("tls:{scope}:{provider}:{domain}:{}", payload.port);
+    if payload.status == TlsStatus::Ok {
+        return Ok(vec![Event::resolved(base_key)]);
+    }
+
+    let (nature, severity, title) = match payload.status {
+        TlsStatus::Expiring => {
+            let urgent = payload.days_left.is_some_and(|days| days <= 2);
+            let nature = if urgent {
+                Nature::Degradation
+            } else {
+                Nature::Task
+            };
+            let severity = if urgent {
+                Severity::Critical
+            } else {
+                Severity::Warning
+            };
+            let when = match payload.days_left {
+                Some(1) => "in 1 day".to_owned(),
+                Some(days) => format!("in {days} days"),
+                None => "soon".to_owned(),
+            };
+            (
+                nature,
+                severity,
+                format!("TLS certificate for {domain} expires {when}"),
+            )
+        }
+        TlsStatus::Expired => (
+            Nature::Outage,
+            Severity::Critical,
+            format!("TLS certificate for {domain} has expired"),
+        ),
+        TlsStatus::RenewalFailed => (
+            Nature::Outage,
+            Severity::Critical,
+            format!("TLS renewal failed for {domain}"),
+        ),
+        TlsStatus::Invalid => (
+            Nature::Security,
+            Severity::Critical,
+            format!("TLS certificate for {domain} is invalid"),
+        ),
+        TlsStatus::UnexpectedIssuance => (
+            Nature::Security,
+            Severity::Warning,
+            format!("Unexpected TLS certificate issued for {domain}"),
+        ),
+        TlsStatus::Ok => unreachable!("handled above"),
+    };
+
+    let account_or_zone = clean_optional(payload.account_or_zone.as_deref());
+    let issuer = clean_optional(payload.issuer.as_deref());
+    let fingerprint = payload
+        .fingerprint
+        .as_deref()
+        .and_then(normalized_fingerprint);
+
+    let mut summary = Vec::new();
+    if let Some(zone) = account_or_zone {
+        summary.push(format!("Account/Zone: {zone}"));
+    }
+    if let Some(expires_at) = payload.expires_at {
+        summary.push(format!(
+            "Expires at: {}",
+            expires_at.strftime("%Y-%m-%d %H:%M UTC")
+        ));
+    }
+    if let Some(days_left) = payload.days_left {
+        summary.push(format!("Days left: {days_left}"));
+    }
+    if let Some(issuer) = issuer {
+        summary.push(format!("Issuer: {issuer}"));
+    }
+    if let Some(fp) = &fingerprint {
+        summary.push(format!("Fingerprint: {fp}"));
+    }
+
+    // CT log issuances are immutable events rather than ongoing conditions.
+    // Suffix with fingerprint (or expiry) so a second unexpected cert is not
+    // suppressed while retries of the same cert remain idempotent.
+    let key = match payload.status {
+        TlsStatus::UnexpectedIssuance => match (&fingerprint, payload.expires_at) {
+            (Some(fp), _) => format!("{base_key}:{fp}"),
+            (None, Some(expires_at)) => format!("{base_key}:{expires_at}"),
+            (None, None) => base_key,
+        },
+        _ => base_key,
+    };
+
+    let mut details = Details::new(key, default.unwrap_or(nature), severity, title)
+        .summary(summary.join("\n"))
+        .service(domain.clone())
+        .label("scope", scope)
+        .label("provider", provider)
+        .label("domain", domain.clone())
+        .label("port", payload.port.to_string())
+        .about(SubjectKind::Site, domain);
+
+    if let Some(zone) = account_or_zone {
+        details = details.label("account_or_zone", zone);
+    }
+    if let Some(issuer) = issuer {
+        details = details.label("issuer", issuer);
+    }
+    if let Some(expires_at) = payload.expires_at {
+        details = details.label("expires_at", expires_at.to_string());
+    }
+    if let Some(days_left) = payload.days_left {
+        details = details.label("days_left", days_left.to_string());
+    }
+    if let Some(fp) = fingerprint {
+        details = details.label("fingerprint", fp);
+    }
+
+    let event = if payload.status == TlsStatus::UnexpectedIssuance {
+        Event::Notice(details.clamp())
+    } else {
+        Event::Firing(details.clamp())
+    };
+    Ok(vec![event])
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn parse_one(payload: Value) -> Result<Event, SourceError> {
+        let mut events = parse(payload.to_string().as_bytes(), None)?;
+        Ok(events.remove(0))
+    }
+
+    fn firing(payload: Value) -> Details {
+        match parse_one(payload).unwrap() {
+            Event::Firing(details) => details,
+            other => panic!("expected firing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn expiring_transitions_from_task_warning_to_degradation_critical() {
+        let fourteen = firing(json!({
+            "scope": "self_hosted",
+            "provider": "Certbot",
+            "domain": "Shop.Example.com",
+            "port": 443,
+            "status": "expiring",
+            "expires_at": "2030-01-15T00:00:00Z",
+            "days_left": 14,
+            "issuer": "Let's Encrypt"
+        }));
+        assert_eq!(fourteen.key, "tls:self_hosted:certbot:shop.example.com:443");
+        assert_eq!(fourteen.nature, Nature::Task);
+        assert_eq!(fourteen.severity, Severity::Warning);
+        assert_eq!(
+            fourteen.title,
+            "TLS certificate for shop.example.com expires in 14 days"
+        );
+        assert_eq!(fourteen.labels["issuer"], "Let's Encrypt");
+
+        let two = firing(json!({
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": "shop.example.com",
+            "status": "expiring",
+            "days_left": 2
+        }));
+        assert_eq!(two.key, fourteen.key);
+        assert_eq!(two.nature, Nature::Degradation);
+        assert_eq!(two.severity, Severity::Critical);
+        assert_eq!(
+            two.title,
+            "TLS certificate for shop.example.com expires in 2 days"
+        );
+    }
+
+    #[test]
+    fn expired_renewal_failed_and_invalid_map_to_expected_natures() {
+        let expired = firing(json!({
+            "scope": "self_hosted",
+            "provider": "caddy",
+            "domain": "api.example.com",
+            "status": "expired"
+        }));
+        assert_eq!(expired.nature, Nature::Outage);
+        assert_eq!(expired.severity, Severity::Critical);
+        assert_eq!(expired.key, "tls:self_hosted:caddy:api.example.com:443");
+
+        let renewal = firing(json!({
+            "scope": "managed_kms",
+            "provider": "aws-acm",
+            "account_or_zone": "123456789012",
+            "domain": "edge.example.com",
+            "status": "renewal_failed"
+        }));
+        assert_eq!(renewal.nature, Nature::Outage);
+        assert_eq!(renewal.severity, Severity::Critical);
+        assert_eq!(renewal.labels["account_or_zone"], "123456789012");
+
+        let invalid = firing(json!({
+            "scope": "managed_edge",
+            "provider": "cloudflare",
+            "domain": "*.example.com",
+            "port": 8443,
+            "status": "invalid"
+        }));
+        assert_eq!(invalid.nature, Nature::Security);
+        assert_eq!(invalid.severity, Severity::Critical);
+        assert_eq!(invalid.key, "tls:managed_edge:cloudflare:*.example.com:8443");
+    }
+
+    #[test]
+    fn ok_resolves_the_matching_base_key() {
+        let event = parse_one(json!({
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": "Shop.Example.com",
+            "port": 443,
+            "status": "ok"
+        }))
+        .unwrap();
+        assert_eq!(
+            event,
+            Event::resolved("tls:self_hosted:certbot:shop.example.com:443")
+        );
+    }
+
+    #[test]
+    fn unexpected_issuance_emits_security_notice_with_normalized_fingerprint() {
+        let Event::Notice(details) = parse_one(json!({
+            "scope": "ct_log",
+            "provider": "certspotter",
+            "domain": "example.com",
+            "status": "unexpected_issuance",
+            "issuer": "Unknown CA",
+            "fingerprint": "AA:BB:CC:DD"
+        }))
+        .unwrap() else {
+            panic!("expected notice");
+        };
+        assert_eq!(details.nature, Nature::Security);
+        assert_eq!(details.severity, Severity::Warning);
+        assert_eq!(details.key, "tls:ct_log:certspotter:example.com:443:aabbccdd");
+        assert_eq!(details.labels["fingerprint"], "aabbccdd");
+
+        let Event::Notice(by_expiry) = parse_one(json!({
+            "scope": "ct_log",
+            "provider": "certspotter",
+            "domain": "example.com",
+            "status": "unexpected_issuance",
+            "expires_at": "2030-06-01T00:00:00Z"
+        }))
+        .unwrap() else {
+            panic!("expected notice");
+        };
+        assert_eq!(
+            by_expiry.key,
+            "tls:ct_log:certspotter:example.com:443:2030-06-01T00:00:00Z"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_identifiers_and_port() {
+        for bad in [
+            json!({"scope": "self_hosted", "provider": "", "domain": "a.example", "status": "ok"}),
+            json!({"scope": "self_hosted", "provider": "certbot", "domain": " ", "status": "ok"}),
+            json!({"scope": "self_hosted", "provider": "cert bot", "domain": "a.example", "status": "ok"}),
+            json!({"scope": "self_hosted", "provider": "certbot", "domain": "a.example", "port": 0, "status": "ok"}),
+        ] {
+            assert!(matches!(parse_one(bad), Err(SourceError::Malformed(_))));
+        }
+    }
+
+    #[test]
+    fn source_default_nature_overrides_mapping() {
+        let body = json!({
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": "example.com",
+            "status": "expiring",
+            "days_left": 10
+        })
+        .to_string();
+        let Event::Firing(details) = parse(body.as_bytes(), Some(Nature::Degradation))
+            .unwrap()
+            .remove(0)
+        else {
+            panic!("expected firing");
+        };
+        assert_eq!(details.nature, Nature::Degradation);
+    }
+}

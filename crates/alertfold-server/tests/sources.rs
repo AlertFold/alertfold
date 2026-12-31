@@ -211,3 +211,51 @@ fn the_templates_of_the_documentation_send_the_same() {
     let sent: BTreeMap<String, Value> = serde_json::from_str(&sent).unwrap();
     assert!(documented.keys().eq(sent.keys()));
 }
+
+#[tokio::test]
+async fn tls_accepts_both_bearer_and_hmac_signature() {
+    let (url, _stop) = start("tls").await;
+    let body = fs::read(fixtures().join("tls/1-expiring-14d.json")).unwrap();
+    let client = reqwest::Client::new();
+
+    // Bearer token
+    let bearer = client
+        .post(format!("{url}/events"))
+        .bearer_auth(TOKEN)
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), 202);
+
+    // HMAC-SHA256 signature using the same source token
+    let mut mac = Hmac::<Sha256>::new_from_slice(TOKEN.as_bytes()).unwrap();
+    mac.update(&body);
+    let signature: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let signed = client
+        .post(format!("{url}/events"))
+        .header("X-Hub-Signature-256", format!("sha256={signature}"))
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed.status(), 202);
+
+    // Invalid signature is rejected
+    let rejected = client
+        .post(format!("{url}/events"))
+        .header(
+            "X-Hub-Signature-256",
+            "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 401);
+}

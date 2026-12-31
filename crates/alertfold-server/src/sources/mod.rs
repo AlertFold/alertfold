@@ -9,6 +9,7 @@ pub mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
+mod tls;
 pub mod trivy;
 mod uptimekuma;
 pub mod watchtower;
@@ -56,6 +57,7 @@ pub fn parse(
         SourceKind::UptimeKuma => uptimekuma::parse(body, source.nature)?,
         SourceKind::Watchtower => watchtower::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
+        SourceKind::Tls => tls::parse(body, source.nature)?,
     };
     for event in &events {
         event

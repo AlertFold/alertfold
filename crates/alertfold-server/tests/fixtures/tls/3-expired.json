@@ -1,0 +1,11 @@
+{
+  "scope": "self_hosted",
+  "provider": "certbot",
+  "account_or_zone": "node-1",
+  "domain": "shop.example.com",
+  "port": 443,
+  "status": "expired",
+  "expires_at": "2030-01-01T00:00:00Z",
+  "days_left": 0,
+  "issuer": "Let's Encrypt"
+}

@@ -249,10 +249,10 @@ impl App {
             .and_then(|index| self.settings.sources.get(index))
     }
 
-    /// The source that signed this, for GitHub, which cannot send a token.
+    /// The source that signed this: GitHub cannot send a token, and TLS hooks may sign instead.
     pub fn signer(&self, signature: &str, body: &[u8]) -> Option<&Source> {
         self.settings.sources.iter().find(|source| {
-            source.kind == SourceKind::Github
+            matches!(source.kind, SourceKind::Github | SourceKind::Tls)
                 && github::is_signed(source.token.expose(), signature, body)
         })
     }

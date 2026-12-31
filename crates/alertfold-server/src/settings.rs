@@ -346,6 +346,8 @@ pub enum SourceKind {
     Jobs,
     /// Its token is the secret of the webhook.
     Github,
+    /// TLS certificate alerts from hooks, managed KMS/edge push adapters, or CT watchers.
+    Tls,
 }
 
 #[derive(Debug, Deserialize)]
