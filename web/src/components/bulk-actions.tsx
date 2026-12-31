@@ -17,10 +17,17 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
   const current = new Map(picked)
   for (const row of visible) current.set(row.id, stateOf(row))
   const rows = [...current.values()]
-  const all = useMutation({
-    mutationFn: () => selectAll(filter),
-    onSuccess: (rows) => setPicked(new Map(rows.map((row) => [row.id, row]))),
-  })
+  const [loading, setLoading] = useState<'idle' | 'pending' | 'failed'>('idle')
+  async function pickAll() {
+    setLoading('pending')
+    try {
+      const matches = await selectAll(filter)
+      setPicked(new Map(matches.map((row) => [row.id, row])))
+      setLoading('idle')
+    } catch {
+      setLoading('failed')
+    }
+  }
   const apply = useMutation({
     mutationFn: async (act: Act) => {
       const ids = targets(rows, act.action)
@@ -35,11 +42,11 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
       client.invalidateQueries({ queryKey: softwareQuery.queryKey }),
     ]),
   })
-  const busy = all.isPending || apply.isPending
+  const busy = loading === 'pending' || apply.isPending
   const checked = visible.length > 0 && visible.length === incidents.length
   const reset = () => {
     apply.reset()
-    all.reset()
+    setLoading('idle')
   }
   const selection = {
     busy,
@@ -57,6 +64,10 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
       setPicked(togglePage(picked, incidents, checked))
     },
   }
+  const clear = () => {
+    reset()
+    setPicked(new Map())
+  }
   const toolbar = (
     <div className="sticky top-0 z-20 bg-background text-sm">
       {rows.length > 0 && (
@@ -66,35 +77,17 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
             <span>{t('bulk-hidden', { count: rows.length - visible.length })}</span>
           )}
           {cut && checked && rows.length === visible.length && (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => all.mutate()}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={pickAll}>
               {t('bulk-all')}
             </Button>
           )}
-          {rows.some((row) => !row.acknowledged) && (
-            <Button size="sm" variant="solid" disabled={busy} onClick={() => apply.mutate({ action: 'acknowledge' })}>
-              {t('action-ack')}
-            </Button>
-          )}
-          {rows.some((row) => row.acknowledged) && (
-            <Button size="sm" disabled={busy} onClick={() => apply.mutate({ action: 'release' })}>
-              {t('action-release')}
-            </Button>
-          )}
-          {rows.some((row) => !row.silenced) && <SilenceMenu size="sm" disabled={busy} onAction={apply.mutate} />}
-          {rows.some((row) => row.silenced) && (
-            <Button size="sm" disabled={busy} onClick={() => apply.mutate({ action: 'unsilence' })}>
-              {t('action-unsilence')}
-            </Button>
-          )}
-          <Button size="sm" variant="ghost" className="ml-auto" disabled={busy} onClick={() => {
-            reset()
-            setPicked(new Map())
-          }}>
+          <BulkButtons rows={rows} busy={busy} onAction={apply.mutate} />
+          <Button size="sm" variant="ghost" className="ml-auto" disabled={busy} onClick={clear}>
             {t('bulk-clear')}
           </Button>
         </div>
       )}
-      {(all.isError || apply.isError) && <p role="alert" className="py-2">{t('action-error-failed')}</p>}
+      {(loading === 'failed' || apply.isError) && <p role="alert" className="py-2">{t('action-error-failed')}</p>}
       {apply.isSuccess && <p role="status" className="py-2">{t('bulk-done', apply.data)}</p>}
     </div>
   )
@@ -102,3 +95,31 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
 }
 
 export type BulkSelection = ReturnType<typeof useBulk>['selection']
+
+function BulkButtons({ rows, busy, onAction }: {
+  rows: Selection[]
+  busy: boolean
+  onAction: (act: Act) => void
+}) {
+  const { t } = useI18n()
+  return (
+    <>
+      {rows.some((row) => !row.acknowledged) && (
+        <Button size="sm" variant="solid" disabled={busy} onClick={() => onAction({ action: 'acknowledge' })}>
+          {t('action-ack')}
+        </Button>
+      )}
+      {rows.some((row) => row.acknowledged) && (
+        <Button size="sm" disabled={busy} onClick={() => onAction({ action: 'release' })}>
+          {t('action-release')}
+        </Button>
+      )}
+      {rows.some((row) => !row.silenced) && <SilenceMenu size="sm" disabled={busy} onAction={onAction} />}
+      {rows.some((row) => row.silenced) && (
+        <Button size="sm" disabled={busy} onClick={() => onAction({ action: 'unsilence' })}>
+          {t('action-unsilence')}
+        </Button>
+      )}
+    </>
+  )
+}
