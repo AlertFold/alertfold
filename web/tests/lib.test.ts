@@ -6,6 +6,7 @@ import { countryName, readAttackFilter } from '../src/lib/attacks'
 import { glows, newest, pins, project } from '../src/lib/map'
 import { readFilter, subjectOptions, summary } from '../src/lib/filter'
 import { counted, hasSoftware, kindsOf, modulesOf } from '../src/lib/modules'
+import { stateOf, targets, togglePage } from '../src/lib/selection'
 import { byNature, lasting, loudest, median, perDay, problems, recap, runs } from '../src/lib/spans'
 import { cells, DAY, days, duration, HOUR, slotOf, slots, ticks } from '../src/lib/time'
 import { needsSomebody, oneLine, shared, state } from '../src/lib/text'
@@ -416,6 +417,26 @@ describe('an alert', () => {
     acknowledged_by: null,
     silenced: null,
     ...more,
+  })
+  test('checking the visible rows keeps selections beyond the first 500', () => {
+    const beyond = stateOf(alert({ id: 501 }))
+    const picked = new Map([[501, beyond]])
+    const page = Array.from({ length: 500 }, (_, i) => alert({ id: i + 1 }))
+    const all = togglePage(picked, page, false)
+    expect(all.size).toBe(501)
+    expect(picked.size).toBe(1)
+    expect(togglePage(all, page.reverse(), true)).toEqual(picked)
+  })
+  test('each bulk action only targets the applicable rows', () => {
+    const rows = [
+      stateOf(alert({ id: 1, acknowledged_by: 'Mira' })),
+      stateOf(alert({ id: 2, silenced: { by: 'Teo', until: null } })),
+      stateOf(alert({ id: 3 })),
+    ]
+    expect(targets(rows, 'acknowledge')).toEqual([2, 3])
+    expect(targets(rows, 'release')).toEqual([1])
+    expect(targets(rows, 'silence')).toEqual([1, 3])
+    expect(targets(rows, 'unsilence')).toEqual([2])
   })
   test('needs somebody until one is on it, it is silenced or it ends', () => {
     expect(needsSomebody(alert())).toBe(true)

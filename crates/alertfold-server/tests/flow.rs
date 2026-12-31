@@ -1255,17 +1255,30 @@ async fn filtered_alerts_can_be_handled_together() {
             .count(),
         2
     );
+    let client = reqwest::Client::new();
+    let url = running.url("/api/v1/incidents");
+    let request = || client.post(&url);
+    let known = || request().basic_auth("admin", Some("web-password-0123"));
+    let body = json!({"ids": [1], "act": {"action": "acknowledge"}});
+    assert_eq!(request().json(&body).send().await.unwrap().status(), 401);
+    let cross_site = known().header("sec-fetch-site", "cross-site").json(&body);
+    assert_eq!(cross_site.send().await.unwrap().status(), 403);
+    let invalid = client
+        .get(format!("{url}?selection=true&open=false"))
+        .basic_auth("admin", Some("web-password-0123"));
+    assert_eq!(invalid.send().await.unwrap().status(), 400);
+
     let post = async |ids: Value, act: Value| {
-        reqwest::Client::new()
-            .post(running.url("/api/v1/incidents"))
-            .basic_auth("admin", Some("web-password-0123"))
+        known()
             .header("remote-user", "Mira")
             .json(&json!({"ids":ids,"act":act}))
             .send()
             .await
             .unwrap()
     };
-    let ids = json!([1, 2, 1, 404]);
+    let first = selected[0]["id"].clone();
+    let second = selected[1]["id"].clone();
+    let ids = json!([first, second, first, 404]);
     assert_eq!(
         post(ids.clone(), json!({"action":"silence","seconds":0}))
             .await
@@ -1279,7 +1292,15 @@ async fn filtered_alerts_can_be_handled_together() {
         read("acknowledged=true").await[0]["acknowledged_by"],
         "Mira"
     );
-    assert_eq!(apply(json!({"action":"silence","seconds":3600})).await, 2);
+    // A mixed selection preserves the existing silence.
+    let until_end = json!({"action":"silence","seconds":null});
+    assert_eq!(post(json!([1]), until_end).await.status(), 200);
+    assert_eq!(apply(json!({"action":"silence","seconds":3600})).await, 1);
+    assert_eq!(
+        read("server=app-1").await[0]["silenced"]["until"],
+        Value::Null
+    );
+    assert!(read("server=app-2").await[0]["silenced"]["until"].is_string());
     assert_eq!(read("silenced=false").await[0]["id"], 3);
     assert_eq!(apply(json!({"action":"unsilence"})).await, 2);
     running

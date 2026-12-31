@@ -68,7 +68,7 @@ impl Sqlite {
              SELECT i.*,
                (SELECT json_group_array(value) FROM subjects
                 WHERE incident_id = i.id AND kind = 'server') AS servers,
-               (SELECT json_group_array(value) FROM subjects
+               (SELECT json_group_array(DISTINCT value) FROM subjects
                 WHERE incident_id = i.id AND kind IN ('image', 'repository')) AS software,
                (SELECT json_group_array(value) FROM (
                   SELECT value FROM subjects WHERE incident_id = i.id AND kind IN ('site', 'repository', 'image')
@@ -905,9 +905,9 @@ impl Store for Sqlite {
             let eligible = t
                 .prepare_cached(
                     "SELECT id FROM known_incidents
-                 WHERE status = 'open' AND id IN (SELECT value FROM json_each(?1))
-                   AND (?2 IS NULL OR (acknowledged_by IS NOT NULL) = ?2)
-                   AND (?3 IS NULL OR (silenced_by IS NOT NULL) = ?3)",
+                     WHERE status = 'open' AND id IN (SELECT value FROM json_each(?1))
+                       AND (?2 IS NULL OR (acknowledged_by IS NOT NULL) = ?2)
+                       AND (?3 IS NULL OR (silenced_by IS NOT NULL) = ?3)",
                 )?
                 .query_map(params![to_json(&ids)?, ack, muted], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<i64>>>()?;

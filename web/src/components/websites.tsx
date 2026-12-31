@@ -115,8 +115,8 @@ export function Uptime({
                     {share < 1 && <span className={cn('flex-1', FILL.up)} />}
                     {share > 0 && (
                       <span
-                        className={cn('min-w-[2px]', FILL[how])}
-                        style={{ width: `${Math.max(30, share * 100)}%` }}
+                        className={cn('min-w-[3px]', FILL[how])}
+                        style={{ width: `${share * 100}%` }}
                       />
                     )}
                   </span>

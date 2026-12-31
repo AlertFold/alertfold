@@ -147,7 +147,10 @@ pub async fn incidents(
         silenced: query.silenced,
         except: except(&app, query.general),
     };
-    if query.selection && query.open {
+    if query.selection {
+        if !query.open {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
         return answer(app.store.selection(filter).await.map(Some));
     }
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);

@@ -3,26 +3,28 @@ import { useState } from 'react'
 import { actMany, alertTalliesQuery, selectAll, softwareQuery } from '@/lib/api'
 import type { Filter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
+import { stateOf, targets, togglePage } from '@/lib/selection'
 import type { Act, Incident, Selection } from '@/lib/types'
 import { SilenceMenu } from './actions'
 import { Button } from './ui/button'
-
-function state(incident: Incident): Selection {
-  return { id: incident.id, acknowledged: !!incident.acknowledged_by, silenced: !!incident.silenced }
-}
 
 export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
   const { t } = useI18n()
   const client = useQueryClient()
   const [picked, setPicked] = useState(new Map<number, Selection>())
+  const visible = incidents.filter(({ id }) => picked.has(id))
+  // Refresh visible state without adding alerts that arrived after selection.
+  const current = new Map(picked)
+  for (const row of visible) current.set(row.id, stateOf(row))
+  const rows = [...current.values()]
   const all = useMutation({
     mutationFn: () => selectAll(filter),
     onSuccess: (rows) => setPicked(new Map(rows.map((row) => [row.id, row]))),
   })
   const apply = useMutation({
     mutationFn: async (act: Act) => {
-      const ids = [...picked.keys()]
-      return { count: await actMany(ids, act), total: ids.length }
+      const ids = targets(rows, act.action)
+      return { count: await actMany(ids, act), total: rows.length }
     },
     onSuccess: () => setPicked(new Map()),
     onSettled: () => Promise.all([
@@ -34,7 +36,6 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
     ]),
   })
   const busy = all.isPending || apply.isPending
-  const visible = incidents.filter(({ id }) => picked.has(id))
   const checked = visible.length > 0 && visible.length === incidents.length
   const reset = () => {
     apply.reset()
@@ -48,23 +49,22 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
     toggle(incident: Incident) {
       reset()
       const next = new Map(picked)
-      if (!next.delete(incident.id)) next.set(incident.id, state(incident))
+      if (!next.delete(incident.id)) next.set(incident.id, stateOf(incident))
       setPicked(next)
     },
     toggleVisible: () => {
       reset()
-      setPicked(checked ? new Map() : new Map(incidents.map((row) => [row.id, state(row)])))
+      setPicked(togglePage(picked, incidents, checked))
     },
   }
-  // Refresh visible state without adding alerts that arrived after selection.
-  const current = new Map(picked)
-  for (const row of visible) current.set(row.id, state(row))
-  const rows = [...current.values()]
   const toolbar = (
     <div className="sticky top-0 z-20 bg-background text-sm">
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-sm bg-muted px-3 py-2">
           <strong aria-live="polite">{t('bulk-count', { count: rows.length })}</strong>
+          {rows.length > visible.length && (
+            <span>{t('bulk-hidden', { count: rows.length - visible.length })}</span>
+          )}
           {cut && checked && rows.length === visible.length && (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => all.mutate()}>
               {t('bulk-all')}

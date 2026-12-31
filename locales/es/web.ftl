@@ -125,6 +125,7 @@ alerts-filter-app = Web/app
 bulk-visible = Seleccionar todas las alertas visibles
 bulk-one = Seleccionar { $title }
 bulk-all = Seleccionar todos los resultados
+bulk-hidden = Fuera de la tabla · { $count }
 bulk-count = Seleccionadas · { $count }
 bulk-clear = Quitar selección
 bulk-done = Alertas actualizadas · { $count } de { $total }
