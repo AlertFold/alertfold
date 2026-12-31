@@ -9,7 +9,7 @@ pub mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
-mod tls;
+pub mod tls;
 pub mod trivy;
 mod uptimekuma;
 pub mod watchtower;
@@ -137,6 +137,7 @@ mod tests {
             metrics_url: None,
             read: None,
             jobs: Vec::new(),
+            checks: Vec::new(),
         }
     }
 

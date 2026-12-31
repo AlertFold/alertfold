@@ -8,10 +8,13 @@
 
 Where they go is up to the configuration of Alertfold: there are some in this folder.
 It needs a source of `kind = "events"`, whose token is ALERTFOLD_EVENTS_SECRET, in the
-environment or in `.env`.
+environment or in `.env`. For the `tls` scenario, if ALERTFOLD_TLS_SECRET is also set,
+normalized `kind = "tls"` payloads are sent with it; otherwise equivalent `events`
+payloads are sent using ALERTFOLD_EVENTS_SECRET.
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -23,6 +26,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 TOKEN = "ALERTFOLD_EVENTS_SECRET"
+TLS_TOKEN = "ALERTFOLD_TLS_SECRET"
 
 
 # A scenario is a list of steps, and a step is what it says and the events it sends.
@@ -129,23 +133,149 @@ def news():
     ]
 
 
-SCENARIOS = {make.__name__: make for make in (outage, worse, storm, flapping, attack, news)}
+def tls():
+    """A certificate expires step by step (14d, 2d, expired) and is renewed."""
+    domain = "shop.example.com"
+    key = f"tls:self_hosted:certbot:{domain}:443"
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+    def at(days):
+        return (now + datetime.timedelta(days=days)).isoformat().replace("+00:00", "Z")
+
+    def normalized(status, days_left=None):
+        payload = {
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": domain,
+            "port": 443,
+            "status": status,
+            "issuer": "Let's Encrypt",
+        }
+        if days_left is not None:
+            payload["days_left"] = days_left
+            payload["expires_at"] = at(days_left)
+        return ("tls", payload)
+
+    def fallback(status, nature=None, severity=None, title=None, days_left=None):
+        if status == "resolved":
+            return {"status": "resolved", "key": key}
+        summary = f"Days left: {days_left}\nIssuer: Let's Encrypt"
+        if days_left is not None:
+            summary = f"Expires at: {at(days_left)}\n{summary}"
+        return {
+            "status": "firing",
+            "key": key,
+            "nature": nature,
+            "severity": severity,
+            "title": title,
+            "summary": summary,
+            "service": domain,
+            "about": [{"kind": "site", "value": domain}],
+        }
+
+    return [
+        (
+            "expires in 14 days",
+            [
+                (
+                    normalized("expiring", 14),
+                    fallback(
+                        "firing",
+                        "task",
+                        "warning",
+                        f"TLS certificate for {domain} expires in 14 days",
+                        14,
+                    ),
+                )
+            ],
+        ),
+        (
+            "expires in 2 days",
+            [
+                (
+                    normalized("expiring", 2),
+                    fallback(
+                        "firing",
+                        "degradation",
+                        "critical",
+                        f"TLS certificate for {domain} expires in 2 days",
+                        2,
+                    ),
+                )
+            ],
+        ),
+        (
+            "expired",
+            [
+                (
+                    normalized("expired", -1),
+                    fallback(
+                        "firing",
+                        "outage",
+                        "critical",
+                        f"TLS certificate for {domain} has expired",
+                        -1,
+                    ),
+                )
+            ],
+        ),
+        (
+            "renewed",
+            [
+                (
+                    normalized("ok"),
+                    fallback("resolved"),
+                )
+            ],
+        ),
+    ]
+
+
+SCENARIOS = {
+    make.__name__: make for make in (outage, worse, storm, flapping, attack, news, tls)
+}
 
 
 def main():
     options = arguments()
-    token = os.environ.get(TOKEN) or read_env(options.env_file).get(TOKEN)
-    if not token:
+    env = read_env(options.env_file)
+    token = os.environ.get(TOKEN) or env.get(TOKEN)
+    tls_token = os.environ.get(TLS_TOKEN) or env.get(TLS_TOKEN)
+    if not token and not (options.scenarios == ["tls"] and tls_token):
         sys.exit(f"{TOKEN} is not in the environment or in {options.env_file}")
 
     opened = {}
 
-    def send(event):
-        post(options.url, token, event)
-        if event["status"] == "firing":
-            opened[event["key"]] = True
+    def send(item):
+        if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], tuple):
+            (_, tls_payload), fallback_event = item
+            if tls_token:
+                post(options.url, tls_token, tls_payload)
+                key = (
+                    f"tls:{tls_payload['scope']}:{tls_payload['provider']}:"
+                    f"{tls_payload['domain']}:{tls_payload['port']}"
+                )
+                if tls_payload["status"] == "ok":
+                    opened.pop(key, None)
+                else:
+                    opened[key] = (
+                        tls_token,
+                        {
+                            "scope": tls_payload["scope"],
+                            "provider": tls_payload["provider"],
+                            "domain": tls_payload["domain"],
+                            "port": tls_payload["port"],
+                            "status": "ok",
+                        },
+                    )
+                return
+            item = fallback_event
+
+        post(options.url, token, item)
+        if item["status"] == "firing":
+            opened[item["key"]] = (token, {"status": "resolved", "key": item["key"]})
         else:
-            opened.pop(event["key"], None)
+            opened.pop(item["key"], None)
 
     names = options.scenarios
     try:
@@ -161,7 +291,8 @@ def main():
     except KeyboardInterrupt:
         print("\nStopped: what was open ends.")
         for key in list(opened):
-            send({"status": "resolved", "key": key})
+            used_token, resolve_payload = opened[key]
+            post(options.url, used_token, resolve_payload)
 
 
 def arguments():

@@ -8,8 +8,9 @@ use alertfold::{
     channels::telegram::onboarding,
     config::Config,
     demo, http,
-    settings::Destination,
+    settings::{Destination, SourceKind},
     store::{Sqlite, Store},
+    tls_check::{self, CheckTarget},
 };
 use tokio::{net::TcpListener, sync::watch};
 use tracing::{error, info, warn};
@@ -17,13 +18,19 @@ use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "\
 Usage: alertfold [check | unlink NAME] [--config FILE]
+       alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]
        alertfold demo [--listen ADDRESS]
 
   check          read the configuration and its secrets, and start nothing
+  check-tls      probe configured TLS checks on `kind = \"tls\"` sources
   unlink NAME    forget the Telegram chat of a destination, to link another
   demo           try it with invented alerts: it needs no configuration, sends
                  nothing and starts over every 30 minutes
   --config FILE  the default is alertfold.toml
+  --once         check-tls runs once and exits (default without --interval)
+  --interval HOURS
+                 check-tls repeats every HOURS hours until stopped
+  --url URL      send check-tls results to POST URL/api/v1/events
   --listen ADDRESS
                  where the demo is, 127.0.0.1:8080 by default
 ";
@@ -31,6 +38,7 @@ Usage: alertfold [check | unlink NAME] [--config FILE]
 enum Command {
     Serve,
     Check,
+    CheckTls,
     Unlink(String),
     Demo,
 }
@@ -39,6 +47,9 @@ struct Arguments {
     command: Command,
     config: PathBuf,
     listen: SocketAddr,
+    once: bool,
+    interval_hours: Option<u64>,
+    url: Option<String>,
 }
 
 fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
@@ -46,16 +57,32 @@ fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
         command: Command::Serve,
         config: "alertfold.toml".into(),
         listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+        once: false,
+        interval_hours: None,
+        url: None,
     };
     while let Some(argument) = given.next() {
         match argument.as_str() {
             "check" => arguments.command = Command::Check,
+            "check-tls" => arguments.command = Command::CheckTls,
             "unlink" => arguments.command = Command::Unlink(given.next()?),
             "demo" => arguments.command = Command::Demo,
+            "--once" => arguments.once = true,
+            "--interval" => {
+                let hours: u64 = given.next()?.parse().ok()?;
+                if hours == 0 {
+                    return None;
+                }
+                arguments.interval_hours = Some(hours);
+            }
+            "--url" => arguments.url = Some(given.next()?),
             "--listen" => arguments.listen = given.next()?.parse().ok()?,
             "--config" => arguments.config = given.next()?.into(),
             _ => return None,
         }
+    }
+    if arguments.once && arguments.interval_hours.is_some() {
+        return None;
     }
     Some(arguments)
 }
@@ -95,6 +122,10 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         }
         println!("{} is correct", arguments.config.display());
         return Ok(());
+    }
+
+    if let Command::CheckTls = arguments.command {
+        return run_check_tls(config, arguments.url, arguments.interval_hours).await;
     }
 
     if let Command::Unlink(name) = arguments.command {
@@ -144,6 +175,67 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         warn!("a delivery did not finish: it will be tried again on the next start");
     }
     Ok(())
+}
+
+async fn run_check_tls(
+    config: Config<alertfold::config::SecretRef>,
+    url: Option<String>,
+    interval_hours: Option<u64>,
+) -> Result<(), Box<dyn Error>> {
+    let targets: Vec<CheckTarget> = if url.is_some() {
+        let loaded = config.read_secrets()?;
+        loaded
+            .settings
+            .sources
+            .into_iter()
+            .filter(|source| source.kind == SourceKind::Tls && !source.checks.is_empty())
+            .map(|source| CheckTarget {
+                source_name: source.name,
+                token: Some(source.token.expose().to_owned()),
+                checks: source.checks,
+            })
+            .collect()
+    } else {
+        config
+            .settings
+            .sources
+            .into_iter()
+            .filter(|source| source.kind == SourceKind::Tls && !source.checks.is_empty())
+            .map(|source| CheckTarget {
+                source_name: source.name,
+                token: None,
+                checks: source.checks,
+            })
+            .collect()
+    };
+
+    if targets.is_empty() {
+        return Err("no `[[sources.checks]]` configured on any `kind = \"tls\"` source".into());
+    }
+
+    match interval_hours {
+        None => {
+            let has_failure = tls_check::run_once(&targets, url.as_deref()).await?;
+            if url.is_none() && has_failure {
+                return Err("one or more TLS certificates are expired or invalid".into());
+            }
+            Ok(())
+        }
+        Some(hours) => {
+            let every = Duration::from_secs(hours.saturating_mul(3600));
+            let shutdown = terminated();
+            tokio::pin!(shutdown);
+            loop {
+                if let Err(error) = tls_check::run_once(&targets, url.as_deref()).await {
+                    warn!("{error}");
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(every) => {}
+                    () = &mut shutdown => return Ok(()),
+                }
+            }
+        }
+    }
 }
 
 async fn run_demo(listen: SocketAddr) -> Result<(), Box<dyn Error>> {
