@@ -863,7 +863,7 @@ impl Store for Sqlite {
     }
 
     async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
-        self.run(move |t| matching(t, open, &filter, limit, "*", incident))
+        self.run(move |t| matching(t, open, &filter, limit, INCIDENT_COLUMNS, incident))
             .await
     }
 
@@ -3237,6 +3237,11 @@ fn matching<T>(
     )?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
+
+// Keep the computed filter arrays out of the result, even when sorting before LIMIT.
+const INCIDENT_COLUMNS: &str = "id, source, status, nature, severity, title, summary, service,
+    labels, links, about, count, episode, recurring_since, first_seen, last_seen, resolved_at,
+    returned_as, acknowledged_by, silenced_by, silenced_until";
 
 fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
     let mut about: Vec<Subject> = json(row, "about")?;
