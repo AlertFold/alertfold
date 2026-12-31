@@ -3,6 +3,7 @@ import type { Filter } from './filter'
 import type { AttackFilter } from './attacks'
 import type {
   Act,
+  AlertTally,
   AttacksPage,
   EngineHealth,
   History,
@@ -27,7 +28,7 @@ export class ApiError extends Error {
   }
 }
 
-async function read<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal: AbortSignal) {
+async function read<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal) {
   const params = new URLSearchParams()
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) params.set(name, String(value))
@@ -46,6 +47,32 @@ export async function act(id: number, what: Act) {
   })
   if (!response.ok) throw new ApiError(response.status)
   return (await response.json()) as IncidentPage
+}
+
+export const alertTalliesQuery = queryOptions({
+  queryKey: ['alert-tallies'],
+  queryFn: ({ signal }) => read<AlertTally[]>('alert-tallies', {}, signal),
+  refetchInterval: REFRESH,
+})
+
+export function bulkError(error: unknown) {
+  return error instanceof ApiError && error.status === 413 ? 'bulk-too-many' : 'action-error-failed'
+}
+
+export function selectAll(filter: Filter) {
+  return read<number[]>('incidents', {
+    ...filter, open: true, status: 'open', general: !filter.source, selection: true,
+  })
+}
+
+export async function actMany(ids: number[], act: Act) {
+  const response = await fetch('/api/v1/incidents', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids, act }),
+  })
+  if (!response.ok) throw new ApiError(response.status)
+  return (await response.json()) as number
 }
 
 export const overviewQuery = queryOptions({

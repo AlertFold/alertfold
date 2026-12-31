@@ -4,6 +4,7 @@ import { Shell } from '@/components/shell'
 import { type AttackFilter, readAttackFilter } from '@/lib/attacks'
 import { type Filter, readFilter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
+import { parseSearch, stringifySearch } from '@/lib/search'
 import { isOnly, type Only } from '@/lib/websites'
 import { AlertPage } from './routes/alert'
 import { Alerts } from './routes/alerts'
@@ -142,6 +143,8 @@ export const router = createRouter({
     playground,
     connections,
   ]),
+  parseSearch,
+  stringifySearch,
   scrollRestoration: true,
 })
 

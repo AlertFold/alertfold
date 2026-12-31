@@ -38,10 +38,10 @@ export const kindsOf = ({ kinds }: Module, overview?: Pick<Overview, 'sources'>)
   kinds.filter((kind) => has(overview, kind))
 
 /** What the general lists count: a source with an area is not there, unless it is asked for. */
-export function counted(
-  overview: Pick<Overview, 'sources' | 'tallies'>,
+export function counted<T extends Tally>(
+  overview: Pick<Overview, 'sources'> & { tallies: T[] },
   filter: Filter,
-): Tally[] {
+): T[] {
   if (filter.source) return overview.tallies
   const apart = overview.sources
     .filter(({ kind }) => MODULES.some(({ kinds }) => kind && kinds.includes(kind)))

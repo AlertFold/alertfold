@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 
-// Source names only allow letters, digits, '-' and '_', so ':' cannot collide.
+// Services may have arbitrary names, including the reset value.
 const ALL = ':all:'
 
 export interface FilterOption {
@@ -44,8 +44,8 @@ export function FilterSelect(props: {
       )}
     >
       <Select.Root
-        value={value ?? ALL}
-        onValueChange={(next) => onChange(next === ALL ? undefined : next)}
+        value={value === undefined ? ALL : '+' + value}
+        onValueChange={(next) => onChange(next === ALL ? undefined : next.slice(1))}
       >
         <Select.Trigger
           aria-label={label}
@@ -76,11 +76,11 @@ export function FilterSelect(props: {
               <OptionRow value={ALL} label={label} count={allCount} />
               {options.length > 0 && <Select.Separator className="my-1 h-px bg-border" />}
               {populated.map((option) => (
-                <OptionRow key={option.value} {...option} />
+                <OptionRow key={option.value} {...option} value={'+' + option.value} />
               ))}
               {split && <Select.Separator className="my-1 h-px bg-border" />}
               {empty.map((option) => (
-                <OptionRow key={option.value} {...option} />
+                <OptionRow key={option.value} {...option} value={'+' + option.value} />
               ))}
             </Select.Viewport>
             <Select.ScrollDownButton className="flex h-6 cursor-default items-center justify-center bg-card text-muted-foreground">

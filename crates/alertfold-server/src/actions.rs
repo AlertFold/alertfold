@@ -24,6 +24,11 @@ use crate::{
 const LONGEST_SILENCE: i64 = 31 * 24 * 3_600;
 const MAX_NAME: usize = 64;
 
+/// Every ID in a selection must fit in one atomic request. Allow a signed i64,
+/// a comma per ID and room for the JSON envelope and the action.
+pub const MAX_BULK_IDS: u32 = 250_000;
+pub const MAX_BULK_BODY: usize = MAX_BULK_IDS as usize * 21 + 256;
+
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -38,6 +43,59 @@ pub enum Act {
     Unsilence,
 }
 
+fn validate(act: Act) -> Result<Action, (StatusCode, &'static str)> {
+    Ok(match act {
+        Act::Acknowledge => Action::Acknowledge,
+        Act::Release => Action::Release,
+        Act::Unsilence => Action::Unsilence,
+        Act::Silence { seconds } => {
+            if seconds.is_some_and(|seconds| !(1..=LONGEST_SILENCE).contains(&seconds)) {
+                let why = "a silence is from a second to 31 days, or until it ends";
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, why));
+            }
+            Action::Silence(seconds)
+        }
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Bulk {
+    ids: Vec<i64>,
+    act: Act,
+}
+
+pub async fn bulk(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(Bulk { ids, act }): Json<Bulk>,
+) -> Response {
+    if web::is_from_another_site(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if ids.len() > MAX_BULK_IDS as usize {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let action = match validate(act) {
+        Ok(action) => action,
+        Err(error) => return error.into_response(),
+    };
+    let who = who(&app.access, &headers);
+    match app
+        .store
+        .act_many(ids, action, who.clone(), Timestamp::now())
+        .await
+    {
+        Ok(count) => {
+            if count > 0 {
+                info!(count, ?action, who, "done from the alerts list");
+                app.ring();
+            }
+            Json(count).into_response()
+        }
+        Err(error) => failed(&error),
+    }
+}
+
 /// Answers how the alert is then.
 pub async fn act(
     State(app): State<Arc<App>>,
@@ -48,17 +106,9 @@ pub async fn act(
     if web::is_from_another_site(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let action = match act {
-        Act::Acknowledge => Action::Acknowledge,
-        Act::Release => Action::Release,
-        Act::Unsilence => Action::Unsilence,
-        Act::Silence { seconds } => {
-            if seconds.is_some_and(|seconds| !(1..=LONGEST_SILENCE).contains(&seconds)) {
-                let why = "a silence is from a second to 31 days, or until it ends";
-                return (StatusCode::UNPROCESSABLE_ENTITY, why).into_response();
-            }
-            Action::Silence(seconds)
-        }
+    let action = match validate(act) {
+        Ok(action) => action,
+        Err(error) => return error.into_response(),
     };
     let who = who(&app.access, &headers);
     let target = Target::Incident(id);

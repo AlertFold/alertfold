@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::{
+    actions::MAX_BULK_IDS,
     app::App,
     channels::telegram::onboarding::{self, Links},
     incident::{Change, Incident, Related, Span, Status},
@@ -90,6 +91,11 @@ pub struct History {
 pub struct IncidentsQuery {
     open: bool,
     limit: Option<u32>,
+    #[serde(default)]
+    selection: bool,
+    server: Option<String>,
+    software: Option<String>,
+    app: Option<String>,
     status: Option<Status>,
     nature: Option<Nature>,
     severity: Option<Severity>,
@@ -104,6 +110,9 @@ pub struct IncidentsQuery {
 #[derive(Deserialize)]
 pub struct HistoryQuery {
     days: u32,
+    server: Option<String>,
+    software: Option<String>,
+    app: Option<String>,
     status: Option<Status>,
     nature: Option<Nature>,
     severity: Option<Severity>,
@@ -119,11 +128,18 @@ pub async fn overview(State(app): State<Arc<App>>) -> Response {
     answer(read_overview(&app).await.map(Some))
 }
 
+pub async fn alert_tallies(State(app): State<Arc<App>>) -> Response {
+    answer(app.store.alert_tallies().await.map(Some))
+}
+
 pub async fn incidents(
     State(app): State<Arc<App>>,
     Query(query): Query<IncidentsQuery>,
 ) -> Response {
     let filter = Filter {
+        server: query.server,
+        software: query.software,
+        app: query.app,
         status: query.status,
         nature: query.nature,
         severity: query.severity,
@@ -132,6 +148,13 @@ pub async fn incidents(
         silenced: query.silenced,
         except: except(&app, query.general),
     };
+    if query.selection {
+        if !query.open {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        // Fetch one extra ID to detect overflow without returning a partial selection.
+        return selection_response(app.store.selection(filter, MAX_BULK_IDS + 1).await);
+    }
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
     answer(
         app.store
@@ -139,6 +162,15 @@ pub async fn incidents(
             .await
             .map(Some),
     )
+}
+
+fn selection_response(ids: Result<Vec<i64>, StoreError>) -> Response {
+    match ids {
+        Ok(ids) if ids.len() > MAX_BULK_IDS as usize => {
+            StatusCode::PAYLOAD_TOO_LARGE.into_response()
+        }
+        result => answer(result.map(Some)),
+    }
 }
 
 pub async fn incident(State(app): State<Arc<App>>, Path(id): Path<i64>) -> Response {
@@ -163,6 +195,9 @@ pub async fn history(State(app): State<Arc<App>>, Query(query): Query<HistoryQue
     let to = Timestamp::now();
     let from = before(to, query.days);
     let filter = Filter {
+        server: query.server,
+        software: query.software,
+        app: query.app,
         status: query.status,
         nature: query.nature,
         severity: query.severity,
@@ -270,6 +305,19 @@ mod tests {
     use crate::incident::{ChangeKind, Relative, Relatives, Silence};
     use crate::playground;
 
+    #[test]
+    fn selections_are_complete_or_rejected() {
+        let limit = MAX_BULK_IDS as usize;
+        assert_eq!(
+            selection_response(Ok(vec![1; limit])).status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            selection_response(Ok(vec![1; limit + 1])).status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
     /// The pages are checked against these types, so they cannot be old.
     #[test]
     fn the_types_of_the_pages_are_up_to_date() {
@@ -293,6 +341,7 @@ mod tests {
             Span::decl(&config),
             History::decl(&config),
             Tally::decl(&config),
+            crate::store::AlertTally::decl(&config),
             Links::decl(&config),
             SourceKind::decl(&config),
             SourceState::decl(&config),

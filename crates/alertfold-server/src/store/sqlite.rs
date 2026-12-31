@@ -14,9 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    Action, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Pending,
-    PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN, Store,
-    StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
+    Action, AlertTally, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next,
+    Pending, PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN,
+    Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
 use crate::{
     checks::{
@@ -62,6 +62,23 @@ impl Sqlite {
         // room for all of them: with the usual 16, each would push out another.
         connection.set_prepared_statement_cache_capacity(256);
         migrate(&mut connection, path)?;
+        // The list, its counts and bulk selection use the same exact names.
+        connection.execute_batch(
+            "CREATE TEMP VIEW alert_filters AS
+             SELECT i.*,
+               (SELECT json_group_array(value) FROM subjects
+                WHERE incident_id = i.id AND kind = 'server') AS servers,
+               (SELECT json_group_array(DISTINCT value) FROM subjects
+                WHERE incident_id = i.id AND kind IN ('image', 'repository')) AS software,
+               (SELECT json_group_array(value) FROM (
+                  SELECT value FROM subjects WHERE incident_id = i.id AND kind IN ('site', 'repository', 'image')
+                  UNION SELECT i.service
+                  UNION SELECT json_extract(i.labels, '$.app')
+                  UNION SELECT json_extract(i.labels, '$.application')
+                  UNION SELECT json_extract(i.labels, '$.\"app.kubernetes.io/name\"')
+               ) WHERE value IS NOT NULL AND value <> '') AS apps
+             FROM known_incidents i;",
+        )?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })
@@ -846,36 +863,65 @@ impl Store for Sqlite {
     }
 
     async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
+        self.run(move |t| matching(t, open, &filter, limit, INCIDENT_COLUMNS, incident))
+            .await
+    }
+
+    async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>> {
+        self.run(move |t| matching(t, true, &filter, limit, "id", |row| row.get(0)))
+            .await
+    }
+
+    async fn act_many(
+        &self,
+        ids: Vec<i64>,
+        action: Action,
+        who: String,
+        now: Timestamp,
+    ) -> Result<usize> {
         self.run(move |t| {
+            // Check eligibility in the same transaction, including changes since selection.
+            let (ack, muted) = match action {
+                Action::Acknowledge => (Some(false), None),
+                Action::Release => (Some(true), None),
+                Action::Silence(_) => (None, Some(false)),
+                Action::Unsilence => (None, Some(true)),
+            };
+            let eligible = t
+                .prepare_cached(
+                    "SELECT id FROM known_incidents
+                     WHERE status = 'open' AND id IN (SELECT value FROM json_each(?1))
+                       AND (?2 IS NULL OR (acknowledged_by IS NOT NULL) = ?2)
+                       AND (?3 IS NULL OR (silenced_by IS NOT NULL) = ?3)",
+                )?
+                .query_map(params![to_json(&ids)?, ack, muted], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            for &id in &eligible {
+                act(t, None, id, action, &who, now)?;
+            }
+            Ok(eligible.len())
+        })
+        .await
+    }
+
+    async fn alert_tallies(&self) -> Result<Vec<AlertTally>> {
+        self.run(|t| {
             let mut statement = t.prepare_cached(
-                "SELECT * FROM known_incidents
-                 WHERE (status = 'open') = ?1
-                   AND (?2 IS NULL OR nature = ?2)
-                   AND (?3 IS NULL OR severity = ?3)
-                   AND (?4 IS NULL OR source = ?4)
-                   AND (?5 IS NULL OR status = ?5)
-                   AND (?8 IS NULL OR (acknowledged_by IS NOT NULL) = ?8)
-                   AND (?9 IS NULL OR (silenced_by IS NOT NULL) = ?9)
-                   AND source NOT IN (SELECT value FROM json_each(?7))
-                 ORDER BY CASE WHEN ?1 THEN
-                              CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
-                          END, last_seen DESC, id DESC
-                 LIMIT ?6",
+                "SELECT status, nature, severity, source,
+                        acknowledged_by IS NOT NULL AS acknowledged,
+                        silenced_by IS NOT NULL AS silenced,
+                        servers, software, apps, count(*) AS count
+                 FROM alert_filters
+                 GROUP BY status, nature, severity, source, acknowledged, silenced, servers, software, apps",
             )?;
-            let rows = statement.query_map(
-                params![
-                    open,
-                    filter.nature.map(Nature::as_str),
-                    filter.severity.map(Severity::as_str),
-                    filter.source,
-                    filter.status.map(Status::as_str),
-                    limit,
-                    to_json(&filter.except)?,
-                    filter.acknowledged,
-                    filter.silenced
-                ],
-                incident,
-            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(AlertTally {
+                    tally: tally(row)?,
+                    server: json(row, "servers")?,
+                    software: json(row, "software")?,
+                    app: json(row, "apps")?,
+                })
+            })?;
             Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
@@ -891,17 +937,7 @@ impl Store for Sqlite {
                  FROM known_incidents
                  GROUP BY status, nature, severity, source, acknowledged, silenced",
             )?;
-            let rows = statement.query_map([], |row| {
-                Ok(Tally {
-                    status: required(row, "status", status)?,
-                    nature: required(row, "nature", parse)?,
-                    severity: required(row, "severity", parse)?,
-                    source: row.get("source")?,
-                    acknowledged: row.get("acknowledged")?,
-                    silenced: row.get("silenced")?,
-                    count: row.get::<_, u32>("count")? as usize,
-                })
-            })?;
+            let rows = statement.query_map([], tally)?;
             Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
@@ -987,7 +1023,7 @@ impl Store for Sqlite {
             let mut statement = t.prepare_cached(
                 "SELECT id, source, service, title, status, nature, severity, count,
                         first_seen, resolved_at, resolved_at > last_seen AS quiet
-                 FROM known_incidents
+                 FROM alert_filters
                  WHERE (status = 'open' OR coalesce(resolved_at, first_seen) >= ?1)
                    AND (?2 IS NULL OR nature = ?2)
                    AND (?3 IS NULL OR severity = ?3)
@@ -996,6 +1032,9 @@ impl Store for Sqlite {
                    AND (?8 IS NULL OR (acknowledged_by IS NOT NULL) = ?8)
                    AND (?9 IS NULL OR (silenced_by IS NOT NULL) = ?9)
                    AND source NOT IN (SELECT value FROM json_each(?7))
+                   AND (?10 IS NULL OR ?10 IN (SELECT value FROM json_each(servers)))
+                   AND (?11 IS NULL OR ?11 IN (SELECT value FROM json_each(software)))
+                   AND (?12 IS NULL OR ?12 IN (SELECT value FROM json_each(apps)))
                  ORDER BY status = 'open' DESC, first_seen DESC, id DESC
                  LIMIT ?6",
             )?;
@@ -1009,7 +1048,10 @@ impl Store for Sqlite {
                     limit,
                     to_json(&filter.except)?,
                     filter.acknowledged,
-                    filter.silenced
+                    filter.silenced,
+                    filter.server,
+                    filter.software,
+                    filter.app
                 ],
                 |row| {
                     let end: Option<i64> = row.get("resolved_at")?;
@@ -3137,6 +3179,69 @@ fn told(
     }
     Ok(())
 }
+
+fn tally(row: &Row<'_>) -> rusqlite::Result<Tally> {
+    Ok(Tally {
+        status: required(row, "status", status)?,
+        nature: required(row, "nature", parse)?,
+        severity: required(row, "severity", parse)?,
+        source: row.get("source")?,
+        acknowledged: row.get("acknowledged")?,
+        silenced: row.get("silenced")?,
+        count: row.get::<_, u32>("count")? as usize,
+    })
+}
+
+fn matching<T>(
+    t: &Transaction<'_>,
+    open: bool,
+    filter: &Filter,
+    limit: u32,
+    columns: &'static str,
+    read: fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>> {
+    let mut statement = t.prepare_cached(&format!(
+        "SELECT {columns} FROM alert_filters
+         WHERE (status = 'open') = ?1
+           AND (?2 IS NULL OR nature = ?2)
+           AND (?3 IS NULL OR severity = ?3)
+           AND (?4 IS NULL OR source = ?4)
+           AND (?5 IS NULL OR status = ?5)
+           AND (?8 IS NULL OR (acknowledged_by IS NOT NULL) = ?8)
+           AND (?9 IS NULL OR (silenced_by IS NOT NULL) = ?9)
+           AND source NOT IN (SELECT value FROM json_each(?7))
+           AND (?10 IS NULL OR ?10 IN (SELECT value FROM json_each(servers)))
+           AND (?11 IS NULL OR ?11 IN (SELECT value FROM json_each(software)))
+           AND (?12 IS NULL OR ?12 IN (SELECT value FROM json_each(apps)))
+         ORDER BY CASE WHEN ?1 THEN
+                      CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
+                  END, last_seen DESC, id DESC
+         LIMIT ?6"
+    ))?;
+    let rows = statement.query_map(
+        params![
+            open,
+            filter.nature.map(Nature::as_str),
+            filter.severity.map(Severity::as_str),
+            filter.source,
+            filter.status.map(Status::as_str),
+            limit,
+            to_json(&filter.except)?,
+            filter.acknowledged,
+            filter.silenced,
+            filter.server,
+            filter.software,
+            filter.app
+        ],
+        read,
+    )?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+// Keep the computed filter arrays out of the result, even when sorting before LIMIT.
+const INCIDENT_COLUMNS: &str = "id, source, status, nature, severity, title, summary, service,
+    labels, links, about, count, episode, recurring_since, first_seen, last_seen, resolved_at,
+    returned_as, acknowledged_by, silenced_by, silenced_until";
 
 fn incident(row: &Row<'_>) -> rusqlite::Result<Incident> {
     let mut about: Vec<Subject> = json(row, "about")?;

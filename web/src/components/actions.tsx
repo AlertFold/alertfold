@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import { DropdownMenu } from 'radix-ui'
 import { Button } from '@/components/ui/button'
-import { act, ApiError, incidentQuery, softwareQuery } from '@/lib/api'
+import { act, alertTalliesQuery, ApiError, incidentQuery, softwareQuery } from '@/lib/api'
 import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody } from '@/lib/text'
 import type { Act, Incident } from '@/lib/types'
@@ -38,6 +38,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
       return Promise.all([
         client.invalidateQueries({ queryKey: ['incidents'] }),
         client.invalidateQueries({ queryKey: ['overview'] }),
+        client.invalidateQueries({ queryKey: alertTalliesQuery.queryKey }),
         client.invalidateQueries({ queryKey: softwareQuery.queryKey }),
       ])
     },
@@ -63,31 +64,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
               {t('action-unsilence')}
             </Button>
           ) : (
-            <DropdownMenu.Root modal={false}>
-              <DropdownMenu.Trigger asChild>
-                <Button size={size} disabled={isPending}>
-                  {t('action-silence')}
-                  <ChevronDown aria-hidden />
-                </Button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  align="end"
-                  sideOffset={4}
-                  className="z-50 min-w-40 rounded-sm bg-foreground p-1 text-background"
-                >
-                  {SILENCES.map(([labelKey, seconds]) => (
-                    <DropdownMenu.Item
-                      key={labelKey}
-                      onSelect={() => mutate({ action: 'silence', seconds })}
-                      className="cursor-pointer rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
-                    >
-                      {t(labelKey)}
-                    </DropdownMenu.Item>
-                  ))}
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+            <SilenceMenu size={size} disabled={isPending} onAction={mutate} />
           )}
         </>
       )}
@@ -97,5 +74,40 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
         </p>
       )}
     </div>
+  )
+}
+
+export function SilenceMenu({ size, disabled, onAction }: {
+  size: 'sm' | 'default'
+  disabled: boolean
+  onAction: (act: Act) => void
+}) {
+  const { t } = useI18n()
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <Button size={size} disabled={disabled}>
+          {t('action-silence')}
+          <ChevronDown aria-hidden />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={4}
+          className="z-50 min-w-40 rounded-sm bg-foreground p-1 text-background"
+        >
+          {SILENCES.map(([labelKey, seconds]) => (
+            <DropdownMenu.Item
+              key={labelKey}
+              onSelect={() => onAction({ action: 'silence', seconds })}
+              className="cursor-pointer rounded-xs px-2.5 py-1.5 outline-none data-highlighted:bg-background data-highlighted:text-foreground"
+            >
+              {t(labelKey)}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 }

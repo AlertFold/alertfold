@@ -162,6 +162,9 @@ pub enum Target {
 
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
+    pub server: Option<String>,
+    pub software: Option<String>,
+    pub app: Option<String>,
     pub status: Option<Status>,
     pub nature: Option<Nature>,
     pub severity: Option<Severity>,
@@ -194,6 +197,17 @@ pub struct Tally {
     pub silenced: bool,
     #[cfg_attr(test, ts(type = "number"))]
     pub count: usize,
+}
+
+/// Count each incident once, even when it concerns multiple servers or apps.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AlertTally {
+    #[serde(flatten)]
+    pub tally: Tally,
+    pub server: Vec<String>,
+    pub software: Vec<String>,
+    pub app: Vec<String>,
 }
 
 /// One of several programs that report the same to a source.
@@ -371,7 +385,19 @@ pub trait Store: Send + Sync {
     /// The open ones, the most severe first, or the others, the latest first.
     async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>>;
 
+    async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>>;
+
+    async fn act_many(
+        &self,
+        ids: Vec<i64>,
+        action: Action,
+        who: String,
+        now: Timestamp,
+    ) -> Result<usize>;
+
     /// Everything there is, counted by all that a `Filter` looks at.
+    async fn alert_tallies(&self) -> Result<Vec<AlertTally>>;
+
     async fn tallies(&self) -> Result<Vec<Tally>>;
 
     async fn incident(&self, id: i64) -> Result<Option<Incident>>;
