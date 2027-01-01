@@ -272,15 +272,15 @@ impl App {
 
     /// The named GitHub source, if it signed this.
     pub fn signer_named(&self, name: &str, signature: &str, body: &[u8]) -> Option<&Source> {
-        let source = self
-            .settings
-            .sources
+        let sources = &self.settings.sources;
+        let named = sources
             .iter()
             .find(|source| source.name == name && source.kind == SourceKind::Github);
-        // Also if there is none, or how long it takes would say which ones there are.
-        let secret = source.map_or("", |source| source.token.expose());
-        let signed = github::is_signed(secret, signature, body);
-        source.filter(|_| signed)
+        // With the token of any other if there is none, which is refused all the same: how long
+        // it takes would say which ones there are.
+        let token = &named.or(sources.first())?.token;
+        let signed = github::is_signed(token.expose(), signature, body);
+        named.filter(|_| signed)
     }
 
     /// Where the updates of a bot go, if whoever sends them is Telegram.

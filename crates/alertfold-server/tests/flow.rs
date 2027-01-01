@@ -923,6 +923,13 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         401
     );
     assert_eq!(signed("/api/v1/events", signature).await, 202);
+    // Nor with the token of the first source, which is the one tried if there is no such name.
+    // printf %s "$body" | openssl dgst -sha256 -hmac "$EVENTS_TOKEN"
+    let first = "sha256=d00699a6324b45abae9f37468106e47e82cb0ec8239a2949a85543af809c8b85";
+    for name in ["missing", "script"] {
+        let path = format!("/api/v1/sources/{name}/events");
+        assert_eq!(signed(&path, first).await, 401, "{name}");
+    }
 
     // Accepted events are attributed to the matching source.
     let told = calls(&running.webhook, 2).await;
