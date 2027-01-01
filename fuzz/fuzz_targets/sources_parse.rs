@@ -92,7 +92,10 @@ fuzz_target!(|input: Input<'_>| {
         nature,
         allowed_natures,
         success_notices: input.success_notices
-            && matches!(kind, SourceKind::Proxmox | SourceKind::Pbs),
+            && matches!(
+                kind,
+                SourceKind::Proxmox | SourceKind::Pbs | SourceKind::Jobs | SourceKind::Healthchecks
+            ),
         allowed_destinations: None,
         stale_after_hours: None,
         metrics_url: None,

@@ -53,8 +53,10 @@ pub fn parse(
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
-        SourceKind::Jobs => vec![jobs::parse(source, body)?],
-        SourceKind::Healthchecks => healthchecks::parse(body, source.nature)?,
+        SourceKind::Jobs => jobs::parse(source, body)?,
+        SourceKind::Healthchecks => {
+            healthchecks::parse(body, source.nature, source.success_notices)?
+        }
         SourceKind::UptimeKuma => uptimekuma::parse(body, source.nature)?,
         SourceKind::Watchtower => watchtower::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
@@ -167,6 +169,18 @@ mod tests {
     fn refuses_what_it_may_not_send() {
         let result = parse(&source(Some(vec![Nature::Outage])), None, TASK.as_bytes());
         assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
+
+        // Non-events sources also enforce allowed_natures, while resolved passes through.
+        let mut hc = source(Some(vec![Nature::Outage]));
+        hc.kind = SourceKind::Healthchecks;
+        let down = br#"{"status":"down","exit_status":"1","check":{"name":"b","uuid":"u","channels":"a"}}"#;
+        assert_eq!(
+            parse(&hc, None, down),
+            Err(SourceError::NotAllowed(Nature::Task))
+        );
+        let up =
+            br#"{"status":"up","exit_status":"0","check":{"name":"b","uuid":"u","channels":"a"}}"#;
+        assert_eq!(parse(&hc, None, up), Ok(vec![Event::resolved("u")]));
     }
 
     #[test]

@@ -218,8 +218,9 @@ command. Run the script from a wrapper that reports its exit status. Otherwise, 
 find out when `max_silence` expires.
 
 Each job has at most one open alert, which is resolved the next time it reports success.
-A job that has never reported is measured from the moment Alertfold first loaded it from
-the configuration.
+Set `success_notices = true` in the source to also emit a `task` / `info` notice for each
+successful run. A job that has never reported is measured from the moment Alertfold first
+loaded it from the configuration.
 
 Overdue jobs are checked every 30 seconds, starting five minutes after Alertfold starts.
 If Alertfold is down when a job reports and the retries fail, the job is marked as overdue
@@ -717,9 +718,10 @@ If you self-host Healthchecks and Alertfold has a private address, set
 `INTEGRATIONS_ALLOW_PRIVATE_IPS=True` in Healthchecks.
 
 A check that goes down opens a `task` alert with severity `warning`, which is resolved
-when the check is up again. The title says that the job failed if it reported an exit
-status. Otherwise it says that the check is down, because Healthchecks doesn't include the
-reason.
+when the check is up again. Set `success_notices = true` in the source to also emit a
+`task` / `info` notice when a check reports up. The title says that the job failed if it
+reported an exit status. Otherwise it says that the check is down, because Healthchecks
+doesn't include the reason.
 
 Anyone who has a check's ping URL can report a successful run, so Alertfold treats it as a
 secret. The check's identifier is stored in the database but never shown in messages or in
