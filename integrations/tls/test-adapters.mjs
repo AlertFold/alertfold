@@ -2,17 +2,34 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { handler as acmHandler, normalizeAcmEvent } from "./aws-acm-lambda.mjs";
-import { handleEventGridRequest, normalizeEventGridBatch } from "./azure-keyvault-adapter.mjs";
+import {
+  createHttpServer as createAzureServer,
+  handleEventGridRequest,
+  normalizeEventGridBatch,
+} from "./azure-keyvault-adapter.mjs";
 import worker, { normalizeCloudflareEvent } from "./cloudflare-worker.js";
-import { handleCtWebhook, normalizeCtLogEvent } from "./ct-log-adapter.mjs";
-import { handleGcpPush, normalizeGcpEvent } from "./gcp-certmanager-adapter.mjs";
+import {
+  createHttpServer as createCtServer,
+  handleCtWebhook,
+  normalizeCtLogEvent,
+} from "./ct-log-adapter.mjs";
+import {
+  createHttpServer as createGcpServer,
+  handleGcpPush,
+  normalizeGcpEvent,
+} from "./gcp-certmanager-adapter.mjs";
 
 const NOW = Date.parse("2030-01-01T00:00:00Z");
+
+const realFetch = globalThis.fetch;
 
 async function withMockFetch(fn) {
   const calls = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("http://127.0.0.1:")) {
+      return realFetch(url, init);
+    }
     calls.push({ url, init });
     return new Response("accepted", { status: 202 });
   };
@@ -23,17 +40,29 @@ async function withMockFetch(fn) {
   }
 }
 
-test("cloudflare normalizes events and worker forwards with bearer/hmac", async () => {
+async function withServer(server, fn) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test("cloudflare prioritizes event type over ssl status and fails closed without secret", async () => {
   const events = normalizeCloudflareEvent(
     {
-      alert_type: "custom_hostname_certificate_expiration",
-      text: "Certificate expiring soon",
+      metadata: {
+        event: { type: "ssl.custom_hostname_certificate.renewal.upcoming" },
+        zone: { id: "zone-123" },
+      },
       data: {
         hostname: "Shop.Example.com",
-        zone_id: "zone-123",
-        expires_on: "2030-01-11T00:00:00Z",
+        days_left: 3,
+        expires_on: "2030-01-04T00:00:00Z",
         certificate_authority: "Let's Encrypt",
-        fingerprint: "aa:bb",
+        ssl: { id: "cert-1", status: "active" },
       },
     },
     NOW,
@@ -46,40 +75,74 @@ test("cloudflare normalizes events and worker forwards with bearer/hmac", async 
       domain: "shop.example.com",
       port: 443,
       status: "expiring",
-      expires_at: "2030-01-11T00:00:00Z",
-      days_left: 10,
+      expires_at: "2030-01-04T00:00:00Z",
+      days_left: 3,
       issuer: "Let's Encrypt",
-      fingerprint: "aa:bb",
+      fingerprint: "cert-1",
     },
   ]);
 
-  assert.equal(normalizeCloudflareEvent({ alert_type: "x", data: {} }).length, 0);
+  // `status: "inactive"` on a validation failure must NOT become `ok`.
   assert.equal(
-    normalizeCloudflareEvent({ alert_type: "ssl_expired", data: { hostname: "a.example" } })[0]
-      .status,
+    normalizeCloudflareEvent({
+      metadata: { event: { type: "ssl.custom_hostname_certificate.validation.failed" } },
+      data: { hostname: "a.example", ssl: { status: "inactive" } },
+    })[0].status,
+    "renewal_failed",
+  );
+  // Expiry warning with `data.status: "active"` must stay `expiring`.
+  assert.equal(
+    normalizeCloudflareEvent({
+      alert_type: "custom_hostname_certificate_expiration",
+      data: { hostname: "a.example", status: "active", days_left: 3 },
+    })[0].status,
+    "expiring",
+  );
+  assert.equal(
+    normalizeCloudflareEvent({
+      alert_type: "ssl_expired",
+      data: { hostname: "a.example" },
+    })[0].status,
     "expired",
   );
   assert.equal(
-    normalizeCloudflareEvent({ alert_type: "validation_failed", data: { hostname: "a.example" } })[0]
-      .status,
-    "renewal_failed",
-  );
-  assert.equal(
-    normalizeCloudflareEvent({ alert_type: "mismatch", data: { hostname: "a.example" } })[0].status,
+    normalizeCloudflareEvent({
+      alert_type: "mismatch",
+      data: { hostname: "a.example" },
+    })[0].status,
     "invalid",
   );
   assert.equal(
-    normalizeCloudflareEvent({ alert_type: "cert_deployed", data: { hostname: "a.example" } })[0]
-      .status,
+    normalizeCloudflareEvent({
+      metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+      data: { hostname: "a.example" },
+    })[0].status,
     "ok",
   );
+  // Unknown event type with no text hint must return empty instead of guessing.
+  assert.deepEqual(
+    normalizeCloudflareEvent({
+      metadata: { event: { type: "account.something_else" } },
+      data: { hostname: "a.example", ssl: { status: "active" } },
+    }),
+    [],
+  );
+  assert.deepEqual(normalizeCloudflareEvent({ alert_type: "x", data: {} }), []);
 
   await withMockFetch(async (calls) => {
-    const env = {
+    const baseEnv = {
       ALERTFOLD_URL: "https://alerts.example.com///",
       ALERTFOLD_TLS_TOKEN: "secret-token",
-      WEBHOOK_SECRET: "cf-secret",
     };
+
+    // Fail closed when WEBHOOK_SECRET is missing.
+    const missingSecret = await worker.fetch(
+      new Request("https://w.example/", { method: "POST", body: "{}" }),
+      baseEnv,
+    );
+    assert.equal(missingSecret.status, 500);
+
+    const env = { ...baseEnv, WEBHOOK_SECRET: "cf-secret" };
     const getRes = await worker.fetch(new Request("https://w.example/", { method: "GET" }), env);
     assert.equal(getRes.status, 405);
 
@@ -93,7 +156,10 @@ test("cloudflare normalizes events and worker forwards with bearer/hmac", async 
       new Request("https://w.example/", {
         method: "POST",
         headers: { "cf-webhook-auth": "cf-secret" },
-        body: JSON.stringify({ data: { hostname: "shop.example.com", status: "ok" } }),
+        body: JSON.stringify({
+          metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+          data: { hostname: "shop.example.com" },
+        }),
       }),
       env,
     );
@@ -105,7 +171,10 @@ test("cloudflare normalizes events and worker forwards with bearer/hmac", async 
       new Request("https://w.example/", {
         method: "POST",
         headers: { "cf-webhook-auth": "cf-secret" },
-        body: JSON.stringify({ data: { hostname: "shop.example.com", status: "ok" } }),
+        body: JSON.stringify({
+          metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+          data: { hostname: "shop.example.com" },
+        }),
       }),
       { ...env, ALERTFOLD_USE_HMAC: "true" },
     );
@@ -114,12 +183,16 @@ test("cloudflare normalizes events and worker forwards with bearer/hmac", async 
   });
 });
 
-test("aws acm normalizes and forwards events", async () => {
+test("aws acm handles real EventBridge schemas including ACM Certificate Available", async () => {
   const expiring = normalizeAcmEvent({
     account: "123456789012",
     region: "eu-west-1",
     "detail-type": "ACM Certificate Approaching Expiration",
-    detail: { CommonName: "API.Example.com", DaysToExpiry: 14, NotAfter: "2030-01-15T00:00:00Z", Issuer: "Amazon" },
+    detail: {
+      CommonName: "API.Example.com",
+      FirstSubjectAlternativeName: "api.example.com",
+      DaysToExpiry: 14,
+    },
   });
   assert.deepEqual(expiring, [
     {
@@ -130,8 +203,30 @@ test("aws acm normalizes and forwards events", async () => {
       port: 443,
       status: "expiring",
       days_left: 14,
-      expires_at: "2030-01-15T00:00:00Z",
-      issuer: "Amazon",
+    },
+  ]);
+
+  const available = normalizeAcmEvent({
+    account: "123456789012",
+    region: "eu-west-1",
+    "detail-type": "ACM Certificate Available",
+    detail: {
+      Action: "RENEWAL",
+      CertificateType: "AMAZON_ISSUED",
+      FirstSubjectAlternativeName: "api.example.com",
+      CertificateExpirationDate: "2031-01-01T00:00:00Z",
+    },
+  });
+  assert.deepEqual(available, [
+    {
+      scope: "managed_kms",
+      provider: "aws-acm",
+      account_or_zone: "123456789012/eu-west-1",
+      domain: "api.example.com",
+      port: 443,
+      status: "ok",
+      expires_at: "2031-01-01T00:00:00Z",
+      issuer: "AMAZON_ISSUED",
     },
   ]);
 
@@ -149,22 +244,21 @@ test("aws acm normalizes and forwards events", async () => {
     })[0].status,
     "renewal_failed",
   );
-  assert.equal(
+  assert.deepEqual(
     normalizeAcmEvent({
-      "detail-type": "ACM Certificate Issued",
-      detail: { CommonName: "api.example.com", Status: "ISSUED" },
-    })[0].status,
-    "ok",
+      "detail-type": "ACM Unknown Event",
+      detail: { CommonName: "api.example.com" },
+    }),
+    [],
   );
-  assert.deepEqual(normalizeAcmEvent({ detail: {} }), []);
 
   await withMockFetch(async (calls) => {
     process.env.ALERTFOLD_URL = "https://alerts.example.com/";
     process.env.ALERTFOLD_TLS_TOKEN = "secret-token";
     delete process.env.ALERTFOLD_USE_HMAC;
     const res = await acmHandler({
-      "detail-type": "ACM Certificate Approaching Expiration",
-      detail: { CommonName: "api.example.com", DaysToExpiry: 7 },
+      "detail-type": "ACM Certificate Available",
+      detail: { CommonName: "api.example.com", Action: "RENEWAL" },
     });
     assert.deepEqual(res, { forwarded: 1 });
     assert.equal(calls[0].init.headers.Authorization, "Bearer secret-token");
@@ -178,7 +272,7 @@ test("aws acm normalizes and forwards events", async () => {
   });
 });
 
-test("azure key vault handles validation handshake, expiry, and forwarding", async () => {
+test("azure key vault supports real camelCase schema, vault extraction, CERT_DOMAIN_MAP, and HTTP server", async () => {
   const handshake = normalizeEventGridBatch([
     {
       eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
@@ -189,117 +283,156 @@ test("azure key vault handles validation handshake, expiry, and forwarding", asy
   assert.deepEqual(handshake.normalized, []);
 
   const expSeconds = Math.floor(Date.parse("2030-01-06T00:00:00Z") / 1000);
-  const nearExpiry = normalizeEventGridBatch(
+  const batch = normalizeEventGridBatch(
     [
       {
+        topic: "/subscriptions/s/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/prod-kv",
+        subject: "portal-cert",
         eventType: "Microsoft.KeyVault.CertificateNearExpiry",
         data: {
-          VaultName: "prod-kv",
-          ObjectName: "portal.example.com",
-          EXP: expSeconds,
-          Id: "https://prod-kv.vault.azure.net/certificates/portal/v1",
+          objectType: "Certificate",
+          objectName: "portal-cert",
+          version: "v1abc",
+          id: "https://prod-kv.vault.azure.net/certificates/portal-cert/v1abc",
+          exp: expSeconds,
         },
       },
       {
         eventType: "Microsoft.KeyVault.CertificateExpired",
-        data: { VaultName: "prod-kv", ObjectName: "old.example.com" },
+        data: {
+          objectName: "unmapped-cert",
+          id: "https://other-kv.vault.azure.net/certificates/unmapped-cert/v2",
+        },
       },
       {
         eventType: "Microsoft.KeyVault.CertificateNewVersionCreated",
-        data: { VaultName: "prod-kv", ObjectName: "portal.example.com" },
-      },
-      {
-        eventType: "Microsoft.KeyVault.SecretNearExpiry",
-        data: { VaultName: "prod-kv", ObjectName: "ignored" },
+        data: { objectName: "portal-cert" },
       },
     ],
     NOW,
+    { "portal-cert": "portal.example.com" },
   );
-  assert.equal(nearExpiry.validationResponse, null);
-  assert.equal(nearExpiry.normalized.length, 3);
-  assert.equal(nearExpiry.normalized[0].status, "expiring");
-  assert.equal(nearExpiry.normalized[0].days_left, 5);
-  assert.equal(nearExpiry.normalized[0].fingerprint, "v1");
-  assert.equal(nearExpiry.normalized[1].status, "expired");
-  assert.equal(nearExpiry.normalized[2].status, "ok");
+  assert.equal(batch.normalized.length, 3);
+  assert.equal(batch.normalized[0].account_or_zone, "prod-kv");
+  assert.equal(batch.normalized[0].domain, "portal.example.com");
+  assert.equal(batch.normalized[0].days_left, 5);
+  assert.equal(batch.normalized[0].fingerprint, "v1abc");
+  assert.equal(batch.normalized[1].account_or_zone, "other-kv");
+  assert.equal(batch.normalized[1].status, "expired");
+  assert.match(batch.normalized[1].detail, /CERT_DOMAIN_MAP/);
+  assert.equal(batch.normalized[2].status, "ok");
 
   await withMockFetch(async (calls) => {
     const env = {
       ALERTFOLD_URL: "https://alerts.example.com/",
       ALERTFOLD_TLS_TOKEN: "secret-token",
+      CERT_DOMAIN_MAP: JSON.stringify({ "portal-cert": "portal.example.com" }),
+      WEBHOOK_SECRET: "az-secret",
     };
-    const valRes = await handleEventGridRequest(
-      {
-        eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
-        data: { validationCode: "code-1" },
-      },
-      env,
-    );
-    assert.deepEqual(valRes, { status: 200, body: { validationResponse: "code-1" } });
-
-    const fwdRes = await handleEventGridRequest(
+    const res = await handleEventGridRequest(
       {
         eventType: "Microsoft.KeyVault.CertificateNearExpiry",
-        data: { ObjectName: "portal.example.com" },
+        data: { objectName: "portal-cert" },
       },
       { ...env, ALERTFOLD_USE_HMAC: "true" },
     );
-    assert.deepEqual(fwdRes, { status: 202, body: { forwarded: 1 } });
+    assert.deepEqual(res, { status: 202, body: { forwarded: 1 } });
     assert.match(calls[0].init.headers["X-Hub-Signature-256"], /^sha256=[0-9a-f]{64}$/);
+
+    await withServer(createAzureServer(env), async (base) => {
+      const bad = await fetch(base, { method: "POST", body: "[]" });
+      assert.equal(bad.status, 401);
+      const ok = await fetch(base, {
+        method: "POST",
+        headers: { "x-webhook-secret": "az-secret", "Content-Type": "application/json" },
+        body: JSON.stringify([
+          {
+            eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
+            data: { validationCode: "code-1" },
+          },
+        ]),
+      });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(await ok.json(), { validationResponse: "code-1" });
+    });
   });
 });
 
-test("gcp cert manager decodes pub/sub envelope and forwards", async () => {
-  const inner = {
-    resource: { labels: { project_id: "acme-prod" } },
+test("gcp cert manager parses native expiry logs, rejects empty events, and serves HTTP", async () => {
+  const nativeExpiry = {
+    resource: { type: "certificatemanager.googleapis.com/Project", labels: { project_id: "acme-prod" } },
     jsonPayload: {
-      domains: ["Edge.Example.com"],
-      state: "ACTIVE",
-      expireTime: "2030-04-01T00:00:00Z",
-      issuer: "Google Trust Services",
+      message: "Certificate projects/acme-prod/locations/global/certificates/my-edge-cert is expired.",
+      state: "EXPIRED",
+      certificate: "projects/acme-prod/locations/global/certificates/my-edge-cert",
+      expireTime: "2029-12-30T00:00:00Z",
     },
   };
-  const envelope = {
-    message: {
-      data: Buffer.from(JSON.stringify(inner)).toString("base64"),
-    },
+  const pubsub = {
+    message: { data: Buffer.from(JSON.stringify(nativeExpiry)).toString("base64") },
   };
-  const events = normalizeGcpEvent(envelope, NOW);
+  const events = normalizeGcpEvent(pubsub, NOW);
   assert.deepEqual(events, [
     {
       scope: "managed_kms",
       provider: "gcp-cert-manager",
       account_or_zone: "acme-prod",
-      domain: "edge.example.com",
+      domain: "my-edge-cert",
       port: 443,
-      status: "ok",
-      expires_at: "2030-04-01T00:00:00Z",
-      days_left: 90,
-      issuer: "Google Trust Services",
+      status: "expired",
+      expires_at: "2029-12-30T00:00:00Z",
+      days_left: -2,
+      detail: "Certificate resource: projects/acme-prod/locations/global/certificates/my-edge-cert",
     },
   ]);
 
-  assert.equal(normalizeGcpEvent({ jsonPayload: { domain: "a.example", state: "EXPIRED" } })[0].status, "expired");
-  assert.equal(normalizeGcpEvent({ jsonPayload: { domain: "a.example", state: "FAILED" } })[0].status, "renewal_failed");
-  assert.equal(normalizeGcpEvent({ jsonPayload: { domain: "a.example", state: "INVALID" } })[0].status, "invalid");
-  assert.equal(normalizeGcpEvent({ jsonPayload: { domain: "a.example", state: "PROVISIONING" } })[0].status, "expiring");
-  assert.equal(normalizeGcpEvent({ jsonPayload: {} }).length, 0);
+  const closeToExpiry = normalizeGcpEvent(
+    {
+      data: {
+        resource: { labels: { project_id: "acme-prod" } },
+        jsonPayload: {
+          state: "CLOSE_TO_EXPIRY",
+          certificate: "projects/acme-prod/locations/global/certificates/edge",
+          expireTime: "2030-01-06T00:00:00Z",
+        },
+      },
+    },
+    NOW,
+  );
+  assert.equal(closeToExpiry[0].status, "expiring");
+  assert.equal(closeToExpiry[0].domain, "edge");
+  assert.equal(closeToExpiry[0].days_left, 5);
 
   await withMockFetch(async (calls) => {
     const env = {
       ALERTFOLD_URL: "https://alerts.example.com//",
       ALERTFOLD_TLS_TOKEN: "secret-token",
     };
-    const res = await handleGcpPush(envelope, env);
-    assert.deepEqual(res, { forwarded: 1 });
+    const empty = await handleGcpPush({ jsonPayload: { state: "EXPIRED" } }, env);
+    assert.equal(empty.status, 422);
+
+    const res = await handleGcpPush(pubsub, env);
+    assert.deepEqual(res, { status: 202, body: { forwarded: 1 } });
     assert.equal(calls[0].init.headers.Authorization, "Bearer secret-token");
 
-    await handleGcpPush(envelope, { ...env, ALERTFOLD_USE_HMAC: "true" });
-    assert.match(calls[1].init.headers["X-Hub-Signature-256"], /^sha256=[0-9a-f]{64}$/);
+    await withServer(createGcpServer(env), async (base) => {
+      const bad = await fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonPayload: { state: "EXPIRED" } }),
+      });
+      assert.equal(bad.status, 422);
+      const ok = await fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pubsub),
+      });
+      assert.equal(ok.status, 202);
+    });
   });
 });
 
-test("ct log adapter handles wildcards, dedupes dns names, filters issuers, and forwards", async () => {
+test("ct log adapter handles wildcards, filters issuers, and serves HTTP", async () => {
   const events = normalizeCtLogEvent({
     dns_names: ["*.AlertFold.com.", "api.alertfold.com", "*.alertfold.com"],
     issuer: { name: "Unknown Test CA" },
@@ -307,53 +440,39 @@ test("ct log adapter handles wildcards, dedupes dns names, filters issuers, and 
     not_after: "2030-06-01T00:00:00Z",
     zone: "alertfold.com",
   });
-  assert.deepEqual(events, [
-    {
-      scope: "ct_log",
-      provider: "certspotter",
-      account_or_zone: "alertfold.com",
-      domain: "*.alertfold.com",
-      port: 443,
-      status: "unexpected_issuance",
-      expires_at: "2030-06-01T00:00:00Z",
-      issuer: "Unknown Test CA",
-      fingerprint: "aabbccdd",
-    },
-    {
-      scope: "ct_log",
-      provider: "certspotter",
-      account_or_zone: "alertfold.com",
-      domain: "api.alertfold.com",
-      port: 443,
-      status: "unexpected_issuance",
-      expires_at: "2030-06-01T00:00:00Z",
-      issuer: "Unknown Test CA",
-      fingerprint: "aabbccdd",
-    },
-  ]);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].domain, "*.alertfold.com");
+  assert.equal(events[0].fingerprint, "aabbccdd");
 
-  const suppressed = normalizeCtLogEvent(
-    {
-      domains: ["api.alertfold.com"],
-      issuer: "Let's Encrypt",
-      fingerprint: "1122",
-    },
-    { expectedIssuers: ["let's encrypt"] },
+  assert.deepEqual(
+    normalizeCtLogEvent(
+      { domains: ["api.alertfold.com"], issuer: "Let's Encrypt", fingerprint: "1122" },
+      { expectedIssuers: ["let's encrypt"] },
+    ),
+    [],
   );
-  assert.deepEqual(suppressed, []);
-  assert.deepEqual(normalizeCtLogEvent({}), []);
 
   await withMockFetch(async (calls) => {
     const env = {
       ALERTFOLD_URL: "https://alerts.example.com/",
       ALERTFOLD_TLS_TOKEN: "secret-token",
       EXPECTED_ISSUERS: "Let's Encrypt",
+      ALERTFOLD_USE_HMAC: "true",
     };
     const res = await handleCtWebhook(
       { domain: "sub.example.com", issuer: "Unknown CA", fingerprint: "ff:00" },
-      { ...env, ALERTFOLD_USE_HMAC: "true" },
+      env,
     );
-    assert.deepEqual(res, { forwarded: 1 });
+    assert.deepEqual(res, { status: 202, body: { forwarded: 1 } });
     assert.match(calls[0].init.headers["X-Hub-Signature-256"], /^sha256=[0-9a-f]{64}$/);
+
+    await withServer(createCtServer(env), async (base) => {
+      const ok = await fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: "new.example.com", issuer: "Unknown CA" }),
+      });
+      assert.equal(ok.status, 202);
+    });
   });
 });

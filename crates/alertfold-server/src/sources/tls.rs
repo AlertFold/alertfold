@@ -36,6 +36,7 @@ enum TlsStatus {
     Expired,
     RenewalFailed,
     Invalid,
+    Unreachable,
     UnexpectedIssuance,
     Ok,
 }
@@ -59,6 +60,9 @@ struct Payload {
     /// Certificate fingerprint or serial to distinguish separate CT issuances.
     #[serde(default)]
     fingerprint: Option<String>,
+    /// Optional diagnostic error detail (e.g. network or TLS handshake error).
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 const fn default_port() -> u16 {
@@ -110,7 +114,17 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         return Err(SourceError::Malformed("port must be 1..=65535".to_owned()));
     }
 
-    let base_key = format!("tls:{scope}:{provider}:{domain}:{}", payload.port);
+    let account_or_zone = clean_optional(payload.account_or_zone.as_deref());
+    let base_key = match account_or_zone {
+        Some(zone) => {
+            let normalized_zone = zone.to_ascii_lowercase();
+            format!(
+                "tls:{scope}:{provider}:{normalized_zone}:{domain}:{}",
+                payload.port
+            )
+        }
+        None => format!("tls:{scope}:{provider}:{domain}:{}", payload.port),
+    };
     if payload.status == TlsStatus::Ok {
         return Ok(vec![Event::resolved(base_key)]);
     }
@@ -154,6 +168,11 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             Severity::Critical,
             format!("TLS certificate for {domain} is invalid"),
         ),
+        TlsStatus::Unreachable => (
+            Nature::Outage,
+            Severity::Critical,
+            format!("TLS endpoint {domain}:{} is unreachable", payload.port),
+        ),
         TlsStatus::UnexpectedIssuance => (
             Nature::Security,
             Severity::Warning,
@@ -162,8 +181,8 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         TlsStatus::Ok => unreachable!("handled above"),
     };
 
-    let account_or_zone = clean_optional(payload.account_or_zone.as_deref());
     let issuer = clean_optional(payload.issuer.as_deref());
+    let detail = clean_optional(payload.detail.as_deref());
     let fingerprint = payload
         .fingerprint
         .as_deref()
@@ -188,6 +207,9 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     if let Some(fp) = &fingerprint {
         summary.push(format!("Fingerprint: {fp}"));
     }
+    if let Some(detail) = detail {
+        summary.push(format!("Detail: {detail}"));
+    }
 
     // CT log issuances are immutable events rather than ongoing conditions.
     // Suffix with fingerprint (or expiry) so a second unexpected cert is not
@@ -207,8 +229,12 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         .label("scope", scope)
         .label("provider", provider)
         .label("domain", domain.clone())
-        .label("port", payload.port.to_string())
-        .about(SubjectKind::Site, domain);
+        .label("port", payload.port.to_string());
+
+    // Only relate as a Site when it looks like a hostname (Key Vault object names may not be).
+    if domain.contains('.') {
+        details = details.about(SubjectKind::Site, domain);
+    }
 
     if let Some(zone) = account_or_zone {
         details = details.label("account_or_zone", zone);
@@ -510,5 +536,57 @@ mod tests {
         };
         assert_eq!(ct_one.key, ct_retry.key);
         assert_ne!(ct_one.key, ct_two.key);
+    }
+
+    #[test]
+    fn isolates_alerts_by_account_or_zone_and_includes_detail_and_site_check() {
+        let east = firing(json!({
+            "scope": "managed_kms",
+            "provider": "aws-acm",
+            "account_or_zone": "123456789012/us-east-1",
+            "domain": "api.example.com",
+            "status": "expired"
+        }));
+        let west = firing(json!({
+            "scope": "managed_kms",
+            "provider": "aws-acm",
+            "account_or_zone": "123456789012/eu-west-1",
+            "domain": "api.example.com",
+            "status": "expired"
+        }));
+        assert_ne!(east.key, west.key);
+
+        let resolve_east = parse_one(json!({
+            "scope": "managed_kms",
+            "provider": "aws-acm",
+            "account_or_zone": "123456789012/us-east-1",
+            "domain": "api.example.com",
+            "status": "ok"
+        }))
+        .unwrap();
+        assert_eq!(resolve_east, Event::resolved(east.key));
+        assert_ne!(resolve_east, Event::resolved(west.key));
+
+        let unreachable = firing(json!({
+            "scope": "self_hosted",
+            "provider": "check-tls",
+            "domain": "edge.example.com",
+            "port": 8443,
+            "status": "unreachable",
+            "detail": "connection refused"
+        }));
+        assert_eq!(unreachable.nature, Nature::Outage);
+        assert_eq!(unreachable.severity, Severity::Critical);
+        assert!(unreachable.summary.contains("connection refused"));
+
+        let kv_cert = firing(json!({
+            "scope": "managed_kms",
+            "provider": "azure-keyvault",
+            "account_or_zone": "prod-kv",
+            "domain": "portal-cert",
+            "status": "expiring",
+            "days_left": 10
+        }));
+        assert!(kv_cert.about.is_empty());
     }
 }

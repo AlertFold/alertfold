@@ -964,6 +964,12 @@ impl<S> Settings<S> {
                         source.name, check.domain
                     ));
                 }
+                if domain.contains(':') && domain.parse::<std::net::IpAddr>().is_err() {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} must not include a port (use the `port` field)",
+                        source.name, check.domain
+                    ));
+                }
                 let provider = check.provider.trim().to_ascii_lowercase();
                 if provider.is_empty() || provider.chars().any(char::is_whitespace) {
                     return Err(format!(

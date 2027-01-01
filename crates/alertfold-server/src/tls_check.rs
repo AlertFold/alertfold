@@ -50,6 +50,7 @@ pub enum CheckStatus {
     Expiring,
     Expired,
     Invalid,
+    Unreachable,
 }
 
 impl CheckStatus {
@@ -59,11 +60,12 @@ impl CheckStatus {
             Self::Expiring => "expiring",
             Self::Expired => "expired",
             Self::Invalid => "invalid",
+            Self::Unreachable => "unreachable",
         }
     }
 
     pub const fn is_failure(self) -> bool {
-        matches!(self, Self::Expired | Self::Invalid)
+        matches!(self, Self::Expired | Self::Invalid | Self::Unreachable)
     }
 }
 
@@ -89,7 +91,7 @@ pub struct CheckResult {
     pub issuer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -577,11 +579,40 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
     };
 
     let connector = TlsConnector::from(config);
-    let connect = tokio::time::timeout(timeout, async {
-        let stream = TcpStream::connect((domain.as_str(), port)).await?;
-        connector.connect(server_name, stream).await
-    })
-    .await;
+    let tcp = match tokio::time::timeout(timeout, TcpStream::connect((domain.as_str(), port))).await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            return CheckResult {
+                scope: SCOPE,
+                provider,
+                domain,
+                port,
+                status: CheckStatus::Unreachable,
+                expires_at: None,
+                days_left: None,
+                issuer: None,
+                fingerprint: None,
+                detail: Some(error.to_string()),
+            };
+        }
+        Err(_) => {
+            return CheckResult {
+                scope: SCOPE,
+                provider,
+                domain,
+                port,
+                status: CheckStatus::Unreachable,
+                expires_at: None,
+                days_left: None,
+                issuer: None,
+                fingerprint: None,
+                detail: Some(format!("timed out after {}s", timeout.as_secs())),
+            };
+        }
+    };
+
+    let connect = tokio::time::timeout(timeout, connector.connect(server_name, tcp)).await;
 
     match connect {
         Ok(Ok(stream)) => {
@@ -628,12 +659,15 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
             provider,
             domain,
             port,
-            status: CheckStatus::Invalid,
+            status: CheckStatus::Unreachable,
             expires_at: None,
             days_left: None,
             issuer: None,
             fingerprint: None,
-            detail: Some(format!("timed out after {}s", timeout.as_secs())),
+            detail: Some(format!(
+                "TLS handshake timed out after {}s",
+                timeout.as_secs()
+            )),
         },
     }
 }
@@ -676,6 +710,7 @@ pub async fn run_once(targets: &[CheckTarget], url: Option<&str>) -> Result<bool
     };
 
     let mut has_failure = false;
+    let mut report_errors = Vec::new();
     for target in targets {
         for check in &target.checks {
             let result = probe(check, DEFAULT_TIMEOUT).await;
@@ -684,15 +719,30 @@ pub async fn run_once(targets: &[CheckTarget], url: Option<&str>) -> Result<bool
                 has_failure = true;
             }
             if let (Some(base_url), Some(http)) = (url, &client) {
-                let token = target.token.as_deref().ok_or_else(|| {
-                    format!(
-                        "source {:?} has no loaded token to ingest TLS check results",
-                        target.source_name
-                    )
-                })?;
-                send_report(http, base_url, token, &result).await?;
+                match target.token.as_deref() {
+                    Some(token) => {
+                        if let Err(error) = send_report(http, base_url, token, &result).await {
+                            eprintln!(
+                                "failed to report {}:{} ({error})",
+                                result.domain, result.port
+                            );
+                            report_errors.push(error);
+                        }
+                    }
+                    None => {
+                        let error = format!(
+                            "source {:?} has no loaded token to ingest TLS check results",
+                            target.source_name
+                        );
+                        eprintln!("{error}");
+                        report_errors.push(error);
+                    }
+                }
             }
         }
+    }
+    if !report_errors.is_empty() {
+        return Err(report_errors.join("; "));
     }
     Ok(has_failure)
 }
@@ -1093,7 +1143,7 @@ mod tests {
             provider: "check-tls".to_owned(),
         };
         let closed_result = probe(&closed, Duration::from_secs(2)).await;
-        assert_eq!(closed_result.status, CheckStatus::Invalid);
+        assert_eq!(closed_result.status, CheckStatus::Unreachable);
         assert!(closed_result.detail.is_some());
     }
 
@@ -1169,5 +1219,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(token_err.contains("no loaded token"));
+
+        // A failed report for the first target must not prevent reporting the second.
+        let ok_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/events"))
+            .and(header("authorization", "Bearer ok-token-123"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&ok_server)
+            .await;
+        let bad_target = CheckTarget {
+            source_name: "bad".to_owned(),
+            token: None,
+            checks: target.checks.clone(),
+        };
+        let good_target = CheckTarget {
+            source_name: "good".to_owned(),
+            token: Some("ok-token-123".to_owned()),
+            checks: target.checks.clone(),
+        };
+        let partial_err = run_once(&[bad_target, good_target], Some(&ok_server.uri()))
+            .await
+            .unwrap_err();
+        assert!(partial_err.contains("no loaded token"));
+        ok_server.verify().await;
     }
 }

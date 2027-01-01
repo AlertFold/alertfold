@@ -13,19 +13,31 @@ export function normalizeAcmEvent(event) {
   const detailType = String(event?.["detail-type"] ?? "");
   const account = event?.account ? String(event.account) : undefined;
   const region = event?.region ? String(event.region) : undefined;
-  const domain = String(detail.CommonName ?? detail.DomainName ?? "")
+  const domain = String(
+    detail.CommonName ?? detail.FirstSubjectAlternativeName ?? detail.DomainName ?? "",
+  )
     .trim()
     .toLowerCase();
   if (!domain) return [];
 
-  const lowerType = detailType.toLowerCase();
-  let status = "expiring";
-  if (lowerType.includes("expired") || (typeof detail.DaysToExpiry === "number" && detail.DaysToExpiry < 0)) {
-    status = "expired";
-  } else if (lowerType.includes("action required") || lowerType.includes("failed")) {
-    status = "renewal_failed";
-  } else if (detail.Status === "ISSUED" && !lowerType.includes("expiration")) {
-    status = "ok";
+  let status;
+  switch (detailType) {
+    case "ACM Certificate Approaching Expiration":
+      status = typeof detail.DaysToExpiry === "number" && detail.DaysToExpiry < 0
+        ? "expired"
+        : "expiring";
+      break;
+    case "ACM Certificate Expired":
+      status = "expired";
+      break;
+    case "ACM Certificate Renewal Action Required":
+      status = "renewal_failed";
+      break;
+    case "ACM Certificate Available":
+      status = "ok";
+      break;
+    default:
+      return [];
   }
 
   const normalized = {
@@ -42,11 +54,12 @@ export function normalizeAcmEvent(event) {
   if (typeof detail.DaysToExpiry === "number") {
     normalized.days_left = detail.DaysToExpiry;
   }
-  if (detail.NotAfter) {
-    normalized.expires_at = String(detail.NotAfter);
+  const expiresAt = detail.CertificateExpirationDate ?? detail.NotAfter;
+  if (expiresAt) {
+    normalized.expires_at = String(expiresAt);
   }
-  if (detail.Issuer) {
-    normalized.issuer = String(detail.Issuer);
+  if (detail.Issuer ?? detail.CertificateType) {
+    normalized.issuer = String(detail.Issuer ?? detail.CertificateType);
   }
   return [normalized];
 }

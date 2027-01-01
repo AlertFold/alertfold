@@ -1,14 +1,21 @@
-// Zero-dependency adapter translating Certificate Transparency (CT) webhook
+// Zero-dependency HTTP adapter translating Certificate Transparency (CT) webhook
 // payloads (Certspotter-compatible or generic JSON) into Alertfold's normalized
 // `kind = "tls"` format with `scope: "ct_log"` and `status: "unexpected_issuance"`.
 //
+// Run standalone: `node integrations/tls/ct-log-adapter.mjs`
 // Environment variables:
 //   ALERTFOLD_URL            - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN      - token of your [[sources]] entry with kind = "tls"
 //   ALERTFOLD_USE_HMAC       - optional "true" to sign with X-Hub-Signature-256
 //   EXPECTED_ISSUERS         - optional comma-separated allowed issuer substrings
+//   WEBHOOK_SECRET           - optional shared secret verified via x-webhook-secret
+//   PORT                     - optional listen port when run standalone (default 8080)
 
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
+
+const MAX_BODY_BYTES = 1024 * 1024;
 
 function cleanDomain(value) {
   let domain = String(value ?? "").trim().toLowerCase();
@@ -28,6 +35,12 @@ function isExpectedIssuer(issuer, expectedIssuers) {
   if (!issuer || !expectedIssuers?.length) return false;
   const lower = issuer.toLowerCase();
   return expectedIssuers.some((entry) => lower.includes(entry.toLowerCase()));
+}
+
+function secretsMatch(provided, expected) {
+  const a = Buffer.from(String(provided));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function normalizeCtLogEvent(payload, options = {}) {
@@ -100,5 +113,59 @@ export async function handleCtWebhook(payload, env = process.env) {
   for (const item of normalized) {
     await postToAlertfold(env, item);
   }
-  return { forwarded: normalized.length };
+  return { status: 202, body: { forwarded: normalized.length } };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("payload too large"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(Object.assign(new Error("invalid JSON"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+export function createHttpServer(env = process.env) {
+  return createServer(async (req, res) => {
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "method not allowed" }));
+      return;
+    }
+    if (env.WEBHOOK_SECRET && !secretsMatch(req.headers["x-webhook-secret"] ?? "", env.WEBHOOK_SECRET)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    try {
+      const payload = await readJsonBody(req);
+      const result = await handleCtWebhook(payload, env);
+      res.writeHead(result.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result.body));
+    } catch (error) {
+      const status = error?.status ?? 500;
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: error?.message ?? "internal error" }));
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? 8080);
+  createHttpServer(process.env).listen(port);
 }

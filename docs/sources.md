@@ -758,17 +758,20 @@ Requests to `POST /api/v1/events` accept either authentication method with the s
 | `account_or_zone` | No | Account, project, or zone identifier |
 | `domain` | Yes | Domain name (lowercased, no whitespace) |
 | `port` | No | Port `1..=65535`, defaults to `443` |
-| `status` | Yes | `expiring`, `expired`, `renewal_failed`, `invalid`, `unexpected_issuance`, or `ok` |
+| `status` | Yes | `expiring`, `expired`, `renewal_failed`, `invalid`, `unreachable`, `unexpected_issuance`, or `ok` |
 | `expires_at` | No | Expiry timestamp in RFC 3339 format (UTC) |
 | `days_left` | No | Whole days remaining (negative once expired) |
 | `issuer` | No | Certificate issuer name |
 | `fingerprint` | No | Certificate fingerprint or serial (colons and spaces are stripped, lowercased) |
+| `detail` | No | Optional error reason (for example TCP/DNS timeout or handshake error) |
 
 ### Alert key and status mapping
 
-Ongoing conditions share the key `tls:{scope}:{provider}:{domain}:{port}`, so an alert folds
-in place as expiry escalates from warning to critical to expired, and resolves when the
-same source later reports `status: "ok"`.
+Ongoing conditions share the key `tls:{scope}:{provider}:{account_or_zone}:{domain}:{port}`
+when `account_or_zone` is set (or `tls:{scope}:{provider}:{domain}:{port}` when omitted),
+so alerts from different accounts, regions, or vaults never collide or resolve each other.
+Alertfold folds updates in place as expiry escalates from warning to critical to expired,
+and resolves when the same source later reports `status: "ok"`.
 
 For `unexpected_issuance` (CT log watchers), Alertfold emits a one-off notice and appends
 `:{fingerprint}` (or `:{expires_at}` when no fingerprint is provided) so separate
@@ -782,6 +785,7 @@ idempotent.
 | `expired` | — | `outage` | `critical` | firing |
 | `renewal_failed` | — | `outage` | `critical` | firing |
 | `invalid` | — | `security` | `critical` | firing |
+| `unreachable` | — | `outage` | `critical` | firing |
 | `unexpected_issuance` | — | `security` | `warning` | notice |
 | `ok` | — | — | — | resolved |
 
@@ -827,16 +831,19 @@ for DOMAIN in $RENEWED_DOMAINS; do
 done
 ```
 
-For renewal failures, run `certbot renew` from a wrapper that reports `renewal_failed`:
+For renewal failures, wrap each lineage separately (so a failure is attributed to the
+specific certificate that failed) or report a host-level renewal failure using
+`$(hostname -f)`:
 
 ```sh
 #!/bin/sh
+set -eu
 TOKEN="$(cat /etc/alertfold/tls.token)"
 URL="https://alerts.example.com/api/v1/events"
-DOMAIN="shop.example.com"
+CERT_NAME="${1:?cert-name required}"
 
-if ! certbot renew --quiet; then
-  BODY="$(jq -n --arg domain "$DOMAIN" \
+if ! certbot renew --cert-name "$CERT_NAME" --quiet; then
+  BODY="$(jq -n --arg domain "$CERT_NAME" \
     '{scope:"self_hosted",provider:"certbot",domain:$domain,port:443,status:"renewal_failed"}')"
   curl -fsS --max-time 10 \
     -H "Authorization: Bearer $TOKEN" \
@@ -848,7 +855,8 @@ fi
 #### acme.sh
 
 Pass `--reloadcmd` when issuing or installing a certificate to resolve alerts after renewal,
-and wrap `acme.sh --cron` to report `renewal_failed`:
+and wrap `acme.sh --renew -d "$DOMAIN"` per domain (rather than blaming a single fixed
+domain for every failure in `--cron`):
 
 ```sh
 #!/bin/sh
@@ -873,14 +881,16 @@ curl -fsS --max-time 10 \
 In cron:
 
 ```sh
-acme.sh --cron --home /root/.acme.sh || /usr/local/bin/acme-alertfold-hook.sh renewal_failed shop.example.com
+for DOMAIN in shop.example.com api.example.com; do
+  acme.sh --renew -d "$DOMAIN" --home /root/.acme.sh || /usr/local/bin/acme-alertfold-hook.sh renewal_failed "$DOMAIN"
+done
 ```
 
 #### Caddy
 
 Caddy manages renewals internally without shell hooks in its default configuration. Use
 `alertfold check-tls` (below) to probe the live certificate served by Caddy every 6 to 12
-hours, or post from a lightweight helper watching Caddy's admin API:
+hours, or post from a lightweight helper:
 
 ```sh
 #!/bin/sh
@@ -889,23 +899,34 @@ set -eu
 TOKEN="$(cat /etc/alertfold/tls.token)"
 URL="https://alerts.example.com/api/v1/events"
 DOMAIN="shop.example.com"
-EXPIRES_RAW="$(echo | openssl s_client -servername "$DOMAIN" -connect "$DOMAIN:443" 2>/dev/null \
-  | openssl x509 -enddate -noout | cut -d= -f2)"
-EXPIRES_AT="$(date -u -d "$EXPIRES_RAW" +%Y-%m-%dT%H:%M:%SZ)"
-DAYS_LEFT="$(( ( $(date -u -d "$EXPIRES_RAW" +%s) - $(date -u +%s) ) / 86400 ))"
 
-if [ "$DAYS_LEFT" -lt 0 ]; then
-  STATUS="expired"
-elif [ "$DAYS_LEFT" -le 14 ]; then
-  STATUS="expiring"
+EXPIRES_RAW="$( (echo | openssl s_client -servername "$DOMAIN" -connect "$DOMAIN:443" 2>/dev/null \
+  | openssl x509 -enddate -noout | cut -d= -f2) || true)"
+
+if [ -z "$EXPIRES_RAW" ]; then
+  BODY="$(jq -n --arg domain "$DOMAIN" \
+    '{scope:"self_hosted",provider:"caddy",domain:$domain,port:443,status:"unreachable",detail:"TLS connection failed"}')"
 else
-  STATUS="ok"
+  EXPIRES_EPOCH="$(date -u -d "$EXPIRES_RAW" +%s)"
+  NOW_EPOCH="$(date -u +%s)"
+  EXPIRES_AT="$(date -u -d "@$EXPIRES_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+  DIFF_SECS="$(( EXPIRES_EPOCH - NOW_EPOCH ))"
+  DAYS_LEFT="$(( DIFF_SECS / 86400 ))"
+
+  if [ "$DIFF_SECS" -le 0 ]; then
+    STATUS="expired"
+  elif [ "$DAYS_LEFT" -le 14 ]; then
+    STATUS="expiring"
+  else
+    STATUS="ok"
+  fi
+
+  BODY="$(jq -n \
+    --arg domain "$DOMAIN" --arg status "$STATUS" \
+    --arg expires "$EXPIRES_AT" --argjson days "$DAYS_LEFT" \
+    '{scope:"self_hosted",provider:"caddy",domain:$domain,port:443,status:$status,expires_at:$expires,days_left:$days}')"
 fi
 
-BODY="$(jq -n \
-  --arg domain "$DOMAIN" --arg status "$STATUS" \
-  --arg expires "$EXPIRES_AT" --argjson days "$DAYS_LEFT" \
-  '{scope:"self_hosted",provider:"caddy",domain:$domain,port:443,status:$status,expires_at:$expires,days_left:$days}')"
 curl -fsS --max-time 10 \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -947,13 +968,17 @@ curl -fsS -X POST https://alerts.example.com/api/v1/events \
 
 | Provider | Scope | Adapter | Trigger |
 |---|---|---|---|
-| Cloudflare | `managed_edge` | [`cloudflare-worker.js`](../integrations/tls/cloudflare-worker.js) | SSL/TLS and custom hostname notification webhooks |
-| AWS ACM | `managed_kms` | [`aws-acm-lambda.mjs`](../integrations/tls/aws-acm-lambda.mjs) + [`aws-acm-eventbridge.json`](../integrations/tls/aws-acm-eventbridge.json) | EventBridge rule for expiring and renewal/validation events |
-| Azure Key Vault | `managed_kms` | [`azure-keyvault-adapter.mjs`](../integrations/tls/azure-keyvault-adapter.mjs) | Event Grid `CertificateNearExpiry`, `CertificateExpired`, `CertificateNewVersionCreated` |
-| GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Eventarc / Log Sink push via Pub/Sub |
+| Cloudflare | `managed_edge` | [`cloudflare-worker.js`](../integrations/tls/cloudflare-worker.js) | SSL/TLS and custom hostname notification webhooks (requires `WEBHOOK_SECRET` matched against `cf-webhook-auth`) |
+| AWS ACM | `managed_kms` | [`aws-acm-lambda.mjs`](../integrations/tls/aws-acm-lambda.mjs) + [`aws-acm-eventbridge.json`](../integrations/tls/aws-acm-eventbridge.json) | EventBridge rule for expiring, expired, renewal-action, and `ACM Certificate Available` events |
+| Azure Key Vault | `managed_kms` | [`azure-keyvault-adapter.mjs`](../integrations/tls/azure-keyvault-adapter.mjs) | Event Grid `CertificateNearExpiry`, `CertificateExpired`, `CertificateNewVersionCreated` (set `CERT_DOMAIN_MAP` to map object names to hostnames) |
+| GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Eventarc / Log Sink push (`certificates_expiry` or Audit Log), raw or Pub/Sub-wrapped |
 
 Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
-`ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`.
+`ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`. The Cloudflare
+Worker requires `WEBHOOK_SECRET` (fails closed with `500` when unset). The Azure, GCP, and
+CT log adapters can be imported as handlers or run directly as standalone HTTP servers
+(`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`, with optional
+`WEBHOOK_SECRET` verified against `x-webhook-secret`).
 
 ### Certificate Transparency (`ct_log`)
 
