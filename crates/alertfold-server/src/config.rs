@@ -584,6 +584,11 @@ mod tests {
             ),
             (
                 "tls",
+                "checks = [{ domain = \"shop..example.com\" }]",
+                "not a valid host name",
+            ),
+            (
+                "tls",
                 "checks = [{ domain = \"Example.com\" }, { domain = \"example.com.\", port = 443 }]",
                 "duplicate check",
             ),

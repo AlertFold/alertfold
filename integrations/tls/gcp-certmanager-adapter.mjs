@@ -28,23 +28,23 @@ function unwrapEnvelope(envelope) {
   return envelope;
 }
 
-function mapStatus(state = "", messageText = "") {
-  const text = `${state} ${messageText}`.toLowerCase();
-  if (text.includes("expired")) return "expired";
-  if (text.includes("failed") || text.includes("error")) return "renewal_failed";
-  if (text.includes("invalid") || text.includes("mismatch")) return "invalid";
-  if (text.includes("active") || text.includes("renewed") || text.includes("succeeded")) {
-    return "ok";
-  }
-  if (text.includes("close_to_expiry") || text.includes("expir")) {
-    return "expiring";
-  }
-  return "expiring";
-}
+// `certificates_expiry` logs only have the first two. The others are for what you send yourself.
+const STATUS_BY_STATE = {
+  CLOSE_TO_EXPIRY: "expiring",
+  EXPIRED: "expired",
+  FAILED: "renewal_failed",
+  ACTIVE: "ok",
+};
 
 function extractProject(resourceName = "") {
   const match = /^projects\/([^/]+)\//.exec(resourceName);
   return match ? match[1] : undefined;
+}
+
+// Names are only unique inside of a location.
+function extractLocation(resourceName = "") {
+  const match = /\/locations\/([^/]+)\//.exec(resourceName);
+  return match && match[1] !== "global" ? match[1] : undefined;
 }
 
 function extractCertShortName(resourceName = "") {
@@ -58,28 +58,30 @@ function secretsMatch(provided, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-export function normalizeGcpEvent(envelope, nowMs = Date.now()) {
+function readEntry(envelope) {
   const payload = unwrapEnvelope(envelope);
-  const resource = payload?.resource?.labels ?? {};
-  const proto = payload?.protoPayload ?? {};
-  const jsonPayload = payload?.jsonPayload ?? payload;
+  const jsonPayload = payload?.jsonPayload ?? payload ?? {};
+  const state = String(jsonPayload.state ?? jsonPayload.status ?? "").toUpperCase();
+  return { payload, jsonPayload, status: STATUS_BY_STATE[state] };
+}
 
-  // Native `certificatemanager.googleapis.com/certificates_expiry` logs provide
-  // `jsonPayload.certificate` (resource name) rather than a DNS domain field.
-  const certResource = jsonPayload.certificate ?? proto.resourceName ?? jsonPayload.name ?? "";
-  const domain = String(
+/** One event for each certificate: a log entry has those that expire at about the same time. */
+export function normalizeGcpEvent(envelope, nowMs = Date.now()) {
+  const { payload, jsonPayload, status } = readEntry(envelope);
+  // Any other log entry, such as the audit ones, says nothing about the expiry.
+  if (!status) return [];
+
+  const labels = payload?.resource?.labels ?? {};
+  // See the message CertificatesExpiry in the logs.proto of Certificate Manager.
+  const resources = Array.isArray(jsonPayload.certificates)
+    ? jsonPayload.certificates
+    : [jsonPayload.certificate ?? ""];
+  const named =
     jsonPayload.domain ??
-      jsonPayload.hostname ??
-      (Array.isArray(jsonPayload.domains) ? jsonPayload.domains[0] : undefined) ??
-      resource.certificate_name ??
-      extractCertShortName(certResource) ??
-      "",
-  )
-    .trim()
-    .toLowerCase();
-  if (!domain) return [];
+    jsonPayload.hostname ??
+    (Array.isArray(jsonPayload.domains) ? jsonPayload.domains[0] : undefined);
 
-  const expiresAt = jsonPayload.expireTime ?? jsonPayload.expires_at ?? undefined;
+  const expiresAt = jsonPayload.expireTime ?? jsonPayload.expire_time ?? jsonPayload.expires_at;
   const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
   const daysLeft =
     typeof jsonPayload.days_left === "number"
@@ -88,30 +90,35 @@ export function normalizeGcpEvent(envelope, nowMs = Date.now()) {
         ? Math.floor((expiresMs - nowMs) / 86_400_000)
         : undefined;
 
-  const status = mapStatus(
-    jsonPayload.state ?? jsonPayload.status ?? proto.status?.message,
-    jsonPayload.message ?? payload?.textPayload ?? "",
-  );
-  const project =
-    resource.project_id ??
-    jsonPayload.project_id ??
-    extractProject(certResource);
+  const events = [];
+  for (const entry of resources) {
+    const resource = String(entry ?? "");
+    const domain = String(
+      named ?? extractCertShortName(resource) ?? labels.certificate_name ?? resource,
+    )
+      .trim()
+      .toLowerCase();
+    if (!domain) continue;
 
-  const event = {
-    scope: "managed_kms",
-    provider: "gcp-cert-manager",
-    domain,
-    port: 443,
-    status,
-  };
-  if (project) event.account_or_zone = String(project);
-  if (expiresAt) event.expires_at = String(expiresAt);
-  if (typeof daysLeft === "number") event.days_left = daysLeft;
-  if (jsonPayload.issuer) event.issuer = String(jsonPayload.issuer);
-  if (certResource && !domain.includes(".")) {
-    event.detail = `Certificate resource: ${certResource}`;
+    const event = {
+      scope: "managed_kms",
+      provider: "gcp-cert-manager",
+      domain,
+      port: 443,
+      status,
+    };
+    const project = labels.project_id ?? jsonPayload.project_id ?? extractProject(resource);
+    const zone = [project, extractLocation(resource)].filter(Boolean).join("/");
+    if (zone) event.account_or_zone = zone;
+    if (expiresAt) event.expires_at = String(expiresAt);
+    if (typeof daysLeft === "number") event.days_left = daysLeft;
+    if (jsonPayload.issuer) event.issuer = String(jsonPayload.issuer);
+    if (resource && !domain.includes(".")) {
+      event.detail = `Certificate resource: ${resource}`;
+    }
+    events.push(event);
   }
-  return [event];
+  return events;
 }
 
 async function postToAlertfold(env, payload) {
@@ -134,7 +141,8 @@ async function postToAlertfold(env, payload) {
 
 export async function handleGcpPush(envelope, env = process.env) {
   const normalized = normalizeGcpEvent(envelope);
-  if (normalized.length === 0) {
+  // Only for the entries of interest: Pub/Sub sends again what gets an error.
+  if (normalized.length === 0 && readEntry(envelope).status) {
     return { status: 422, body: { error: "missing domain or certificate identifier" } };
   }
   for (const item of normalized) {
@@ -194,5 +202,8 @@ export function createHttpServer(env = process.env) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8080);
+  if (!process.env.WEBHOOK_SECRET) {
+    console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
+  }
   createHttpServer(process.env).listen(port);
 }

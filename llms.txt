@@ -53,7 +53,7 @@ topic = "alerts"
 
 - `alertfold [--config FILE]`: run the server. The default file is `alertfold.toml`.
 - `alertfold check [--config FILE]`: validate the configuration and its secrets.
-- `alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]`: probe `[[sources.checks]]` configured on `kind = "tls"` sources using the built-in TLS verifier. Without `--url`, exits non-zero when any certificate is expired or invalid; with `--url`, posts normalized events to `POST URL/api/v1/events`.
+- `alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]`: probe `[[sources.checks]]` configured on `kind = "tls"` sources using the built-in TLS verifier. Without `--url`, exits non-zero when any certificate is expired, invalid or unreachable; with `--url`, posts normalized events to `POST URL/api/v1/events`.
 - `alertfold unlink NAME`: forget the Telegram chat of a destination, to connect another.
 - `alertfold demo [--listen ADDRESS]`: run with invented data. It needs no configuration and sends nothing, so it is the safe way to explore the web interface.
 

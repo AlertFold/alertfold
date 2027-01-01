@@ -364,7 +364,8 @@ test("gcp cert manager parses native expiry logs, rejects empty events, and serv
     jsonPayload: {
       message: "Certificate projects/acme-prod/locations/global/certificates/my-edge-cert is expired.",
       state: "EXPIRED",
-      certificate: "projects/acme-prod/locations/global/certificates/my-edge-cert",
+      count: "1",
+      certificates: ["projects/acme-prod/locations/global/certificates/my-edge-cert"],
       expireTime: "2029-12-30T00:00:00Z",
     },
   };
@@ -392,7 +393,10 @@ test("gcp cert manager parses native expiry logs, rejects empty events, and serv
         resource: { labels: { project_id: "acme-prod" } },
         jsonPayload: {
           state: "CLOSE_TO_EXPIRY",
-          certificate: "projects/acme-prod/locations/global/certificates/edge",
+          certificates: [
+            "projects/acme-prod/locations/global/certificates/edge",
+            "projects/acme-prod/locations/europe-west1/certificates/edge",
+          ],
           expireTime: "2030-01-06T00:00:00Z",
         },
       },
@@ -402,6 +406,15 @@ test("gcp cert manager parses native expiry logs, rejects empty events, and serv
   assert.equal(closeToExpiry[0].status, "expiring");
   assert.equal(closeToExpiry[0].domain, "edge");
   assert.equal(closeToExpiry[0].days_left, 5);
+  assert.deepEqual(
+    closeToExpiry.map((event) => event.account_or_zone),
+    ["acme-prod", "acme-prod/europe-west1"],
+  );
+
+  // Nothing but an exact state opens or closes an alert.
+  for (const state of ["INACTIVE", "STATE_UNSPECIFIED", undefined]) {
+    assert.deepEqual(normalizeGcpEvent({ jsonPayload: { state, domain: "a.example" } }, NOW), []);
+  }
 
   await withMockFetch(async (calls) => {
     const env = {
@@ -410,6 +423,9 @@ test("gcp cert manager parses native expiry logs, rejects empty events, and serv
     };
     const empty = await handleGcpPush({ jsonPayload: { state: "EXPIRED" } }, env);
     assert.equal(empty.status, 422);
+    const audit = await handleGcpPush({ protoPayload: { methodName: "CreateCertificate" } }, env);
+    assert.deepEqual(audit, { status: 202, body: { forwarded: 0 } });
+    assert.equal(calls.length, 0);
 
     const res = await handleGcpPush(pubsub, env);
     assert.deepEqual(res, { status: 202, body: { forwarded: 1 } });
@@ -473,6 +489,59 @@ test("ct log adapter handles wildcards, filters issuers, and serves HTTP", async
         body: JSON.stringify({ domain: "new.example.com", issuer: "Unknown CA" }),
       });
       assert.equal(ok.status, 202);
+    });
+  });
+});
+
+test("ct log adapter reads the webhook of Cert Spotter and its basic authentication", async () => {
+  // As in https://sslmate.com/help/reference/certspotter_webhook
+  const webhook = {
+    id: "17174131604",
+    endpoints: [
+      { dns_name: "certs.example.com", monitored_domain: ".example.com", wildcard: false },
+      { dns_name: "*.api.example.com", monitored_domain: ".example.com", wildcard: true },
+    ],
+    issuance: {
+      id: "17174131604",
+      dns_names: ["certs.example.com", "*.api.example.com", "someone-else.example.net"],
+      issuer: {
+        friendly_name: "Sectigo",
+        name: "C=GB, O=Sectigo Limited, CN=Sectigo DV",
+        caa_domains: ["sectigo.com"],
+      },
+      not_after: "2030-03-26T23:59:59Z",
+      cert_sha256: null,
+      tbs_sha256: "AB12",
+    },
+  };
+  const events = normalizeCtLogEvent(webhook);
+  assert.deepEqual(
+    events.map((event) => event.domain),
+    ["certs.example.com", "*.api.example.com"],
+  );
+  assert.equal(events[0].issuer, "Sectigo");
+  assert.equal(events[0].fingerprint, "ab12");
+  assert.equal(events[0].expires_at, "2030-03-26T23:59:59Z");
+  assert.deepEqual(normalizeCtLogEvent(webhook, { expectedIssuers: ["sectigo.com"] }), []);
+
+  await withMockFetch(async (calls) => {
+    const env = {
+      ALERTFOLD_URL: "https://alerts.example.com",
+      ALERTFOLD_TLS_TOKEN: "secret-token",
+      WEBHOOK_SECRET: "hook:secret",
+    };
+    assert.equal((await handleCtWebhook({ issuance: {} }, env)).status, 422);
+
+    await withServer(createCtServer(env), async (base) => {
+      const send = (headers) =>
+        fetch(base, { method: "POST", headers, body: JSON.stringify(webhook) });
+      const basic = (pair) => ({ Authorization: `Basic ${Buffer.from(pair).toString("base64")}` });
+      assert.equal((await send({})).status, 401);
+      assert.equal((await send(basic("user:wrong"))).status, 401);
+      assert.equal(calls.length, 0);
+      assert.equal((await send(basic("user:hook:secret"))).status, 202);
+      assert.equal((await send({ "x-webhook-secret": "hook:secret" })).status, 202);
+      assert.equal(calls.length, 4);
     });
   });
 });

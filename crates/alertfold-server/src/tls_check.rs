@@ -496,6 +496,22 @@ fn is_expired_error(error: &std::io::Error) -> bool {
     )
 }
 
+/// Whether the handshake failed because of the certificate, and not because the connection
+/// was cut or the two sides do not speak the same protocol.
+fn is_certificate_error(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|tls_err| {
+            matches!(
+                tls_err,
+                rustls::Error::InvalidCertificate(_)
+                    | rustls::Error::NoCertificatesPresented
+                    | rustls::Error::General(_)
+            )
+        })
+}
+
 struct HandshakeOutcome<'a> {
     chain_ok: bool,
     chain_expired: bool,
@@ -638,9 +654,10 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
         }
         Ok(Err(error)) => {
             let expired = is_expired_error(&error);
+            let about_certificate = is_certificate_error(&error);
             let detail = error.to_string();
             let leaf = inspect_leaf_der(&domain, port, timeout).await;
-            result_from_cert(
+            let mut result = result_from_cert(
                 domain,
                 provider,
                 port,
@@ -652,7 +669,11 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
                     leaf_der: leaf.as_deref(),
                     detail: Some(detail),
                 },
-            )
+            );
+            if result.status == CheckStatus::Invalid && !about_certificate {
+                result.status = CheckStatus::Unreachable;
+            }
+            result
         }
         Err(_) => CheckResult {
             scope: SCOPE,
@@ -708,6 +729,9 @@ pub async fn run_once(targets: &[CheckTarget], url: Option<&str>) -> Result<bool
     } else {
         None
     };
+
+    // A problem of this machine, and not of any of the domains.
+    build_strict_config()?;
 
     let mut has_failure = false;
     let mut report_errors = Vec::new();
@@ -1110,14 +1134,21 @@ mod tests {
         ));
         assert!(is_expired_error(&expired));
 
+        assert!(is_certificate_error(&expired));
+
         let other_tls = std::io::Error::other(rustls::Error::General("boom".to_owned()));
         assert!(!is_expired_error(&other_tls));
+        assert!(is_certificate_error(&other_tls));
+
+        let protocol = std::io::Error::other(rustls::Error::HandshakeNotComplete);
+        assert!(!is_certificate_error(&protocol));
 
         let plain = std::io::Error::other("not tls");
         assert!(!is_expired_error(&plain));
 
         let no_inner = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
         assert!(!is_expired_error(&no_inner));
+        assert!(!is_certificate_error(&no_inner));
     }
 
     #[tokio::test]
@@ -1145,6 +1176,20 @@ mod tests {
         let closed_result = probe(&closed, Duration::from_secs(2)).await;
         assert_eq!(closed_result.status, CheckStatus::Unreachable);
         assert!(closed_result.detail.is_some());
+
+        // One that accepts and hangs up says nothing about the certificate.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        });
+        let hangs_up = TlsCheck { port, ..closed };
+        let cut_result = probe(&hangs_up, Duration::from_secs(2)).await;
+        server.abort();
+        assert_eq!(cut_result.status, CheckStatus::Unreachable);
+        assert!(cut_result.detail.is_some());
     }
 
     #[tokio::test]

@@ -196,5 +196,8 @@ export function createHttpServer(env = process.env) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8080);
+  if (!process.env.WEBHOOK_SECRET) {
+    console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
+  }
   createHttpServer(process.env).listen(port);
 }

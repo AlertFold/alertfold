@@ -831,9 +831,8 @@ for DOMAIN in $RENEWED_DOMAINS; do
 done
 ```
 
-For renewal failures, wrap each lineage separately (so a failure is attributed to the
-specific certificate that failed) or report a host-level renewal failure using
-`$(hostname -f)`:
+For renewal failures, run this for each certificate, with its name in `certbot certificates`.
+It reports `ok` under that same name once the renewal works, which closes the alert:
 
 ```sh
 #!/bin/sh
@@ -842,14 +841,18 @@ TOKEN="$(cat /etc/alertfold/tls.token)"
 URL="https://alerts.example.com/api/v1/events"
 CERT_NAME="${1:?cert-name required}"
 
-if ! certbot renew --cert-name "$CERT_NAME" --quiet; then
-  BODY="$(jq -n --arg domain "$CERT_NAME" \
-    '{scope:"self_hosted",provider:"certbot",domain:$domain,port:443,status:"renewal_failed"}')"
-  curl -fsS --max-time 10 \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/json" \
-    --data "$BODY" "$URL" >/dev/null
+if certbot renew --cert-name "$CERT_NAME" --quiet; then
+  STATUS="ok"
+else
+  STATUS="renewal_failed"
 fi
+
+BODY="$(jq -n --arg domain "$CERT_NAME" --arg status "$STATUS" \
+  '{scope:"self_hosted",provider:"certbot",domain:$domain,port:443,status:$status}')"
+curl -fsS --max-time 10 \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  --data "$BODY" "$URL" >/dev/null
 ```
 
 #### acme.sh
@@ -878,11 +881,17 @@ curl -fsS --max-time 10 \
   --data "$BODY" "$URL" >/dev/null
 ```
 
-In cron:
+Run this from cron. `acme.sh` exits with 2 when it is not yet time to renew, which is not a
+failure:
 
 ```sh
+#!/bin/sh
 for DOMAIN in shop.example.com api.example.com; do
-  acme.sh --renew -d "$DOMAIN" --home /root/.acme.sh || /usr/local/bin/acme-alertfold-hook.sh renewal_failed "$DOMAIN"
+  acme.sh --renew -d "$DOMAIN" --home /root/.acme.sh
+  CODE=$?
+  if [ "$CODE" -ne 0 ] && [ "$CODE" -ne 2 ]; then
+    /usr/local/bin/acme-alertfold-hook.sh renewal_failed "$DOMAIN"
+  fi
 done
 ```
 
@@ -971,14 +980,24 @@ curl -fsS -X POST https://alerts.example.com/api/v1/events \
 | Cloudflare | `managed_edge` | [`cloudflare-worker.js`](../integrations/tls/cloudflare-worker.js) | SSL/TLS and custom hostname notification webhooks (requires `WEBHOOK_SECRET` matched against `cf-webhook-auth`) |
 | AWS ACM | `managed_kms` | [`aws-acm-lambda.mjs`](../integrations/tls/aws-acm-lambda.mjs) + [`aws-acm-eventbridge.json`](../integrations/tls/aws-acm-eventbridge.json) | EventBridge rule for expiring, expired, renewal-action, and `ACM Certificate Available` events |
 | Azure Key Vault | `managed_kms` | [`azure-keyvault-adapter.mjs`](../integrations/tls/azure-keyvault-adapter.mjs) | Event Grid `CertificateNearExpiry`, `CertificateExpired`, `CertificateNewVersionCreated` (set `CERT_DOMAIN_MAP` to map object names to hostnames) |
-| GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Eventarc / Log Sink push (`certificates_expiry` or Audit Log), raw or Pub/Sub-wrapped |
+| GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Log Sink push of the `certificates_expiry` log, raw or Pub/Sub-wrapped |
 
 Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
 `ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`. The Cloudflare
 Worker requires `WEBHOOK_SECRET` (fails closed with `500` when unset). The Azure, GCP, and
 CT log adapters can be imported as handlers or run directly as standalone HTTP servers
-(`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`, with optional
-`WEBHOOK_SECRET` verified against `x-webhook-secret`).
+(`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`).
+
+Without authentication, anyone who reaches an adapter can open and close your alerts. Set
+`WEBHOOK_SECRET` and send it in the `x-webhook-secret` header. Cert Spotter can't send
+headers of your own: put the secret in the URL of its webhook, as the password
+(`https://certspotter:SECRET@ct.example.com/`). Pub/Sub can't send them either: leave the
+GCP adapter without a secret, and behind something that checks the identity token of the
+subscription.
+
+GCP logs certificates that are about to expire or have expired, but nothing when they are
+renewed. To close those alerts, send `status: "ok"` with the same `scope`, `provider`,
+`account_or_zone`, `domain` and `port`.
 
 ### Certificate Transparency (`ct_log`)
 
@@ -1030,7 +1049,7 @@ When `[[sources.checks]]` is configured on a `kind = "tls"` source, Alertfold ca
 those endpoints directly using its built-in TLS verifier (no external binaries required):
 
 ```sh
-# Check once and print one line per endpoint (exits 1 if any cert is expired or invalid)
+# Check once and print one line per endpoint (exits 1 if any cert is expired or invalid, or can't be reached)
 alertfold check-tls --config alertfold.toml
 
 # Check once and report normalized events to a running Alertfold server
@@ -1042,7 +1061,8 @@ alertfold check-tls --config alertfold.toml --interval 6 --url http://127.0.0.1:
 
 Each probe verifies the full certificate chain with the platform trust store, extracts
 `notAfter`, `issuer`, and the SHA-256 leaf fingerprint, and maps the result to `ok`,
-`expiring` (when `days_left <= warn_days`), `expired`, or `invalid`. When `--url` is passed,
+`expiring` (when `days_left <= warn_days`), `expired`, `invalid`, or `unreachable` when the
+connection fails before the certificate can be judged. When `--url` is passed,
 each result is posted to `POST URL/api/v1/events` with that source's token, and the command
 exits `0` once all reports are accepted.
 

@@ -970,6 +970,13 @@ impl<S> Settings<S> {
                         source.name, check.domain
                     ));
                 }
+                // What the probe does with it, which would fail on every run.
+                if rustls::pki_types::ServerName::try_from(domain.as_str()).is_err() {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} is not a valid host name",
+                        source.name, check.domain
+                    ));
+                }
                 let provider = check.provider.trim().to_ascii_lowercase();
                 if provider.is_empty() || provider.chars().any(char::is_whitespace) {
                     return Err(format!(

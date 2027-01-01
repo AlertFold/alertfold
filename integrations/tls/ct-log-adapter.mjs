@@ -8,7 +8,8 @@
 //   ALERTFOLD_TLS_TOKEN      - token of your [[sources]] entry with kind = "tls"
 //   ALERTFOLD_USE_HMAC       - optional "true" to sign with X-Hub-Signature-256
 //   EXPECTED_ISSUERS         - optional comma-separated allowed issuer substrings
-//   WEBHOOK_SECRET           - optional shared secret verified via x-webhook-secret
+//   WEBHOOK_SECRET           - optional shared secret: the password of HTTP Basic
+//                              authentication, or the header x-webhook-secret
 //   PORT                     - optional listen port when run standalone (default 8080)
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -31,10 +32,11 @@ function cleanFingerprint(value) {
   return compact || undefined;
 }
 
-function isExpectedIssuer(issuer, expectedIssuers) {
-  if (!issuer || !expectedIssuers?.length) return false;
-  const lower = issuer.toLowerCase();
-  return expectedIssuers.some((entry) => lower.includes(entry.toLowerCase()));
+function isExpectedIssuer(names, expectedIssuers) {
+  if (!expectedIssuers?.length) return false;
+  return names.some((name) =>
+    expectedIssuers.some((entry) => name.toLowerCase().includes(entry.toLowerCase())),
+  );
 }
 
 function secretsMatch(provided, expected) {
@@ -43,31 +45,61 @@ function secretsMatch(provided, expected) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** The secret is the password in the URL for Cert Spotter, which sends no headers of yours. */
+function isAuthorized(headers, secret) {
+  if (!secret) return true;
+  const [scheme, encoded = ""] = String(headers.authorization ?? "").split(" ");
+  if (scheme.toLowerCase() === "basic") {
+    const pair = Buffer.from(encoded, "base64").toString("utf8");
+    return secretsMatch(pair.slice(pair.indexOf(":") + 1), secret);
+  }
+  return secretsMatch(headers["x-webhook-secret"] ?? "", secret);
+}
+
+function certificateDomains(payload, certificate) {
+  const names = [];
+  // Cert Spotter: only the names that you monitor, and not all those of the certificate.
+  if (Array.isArray(payload?.endpoints)) {
+    names.push(...payload.endpoints.map((endpoint) => endpoint?.dns_name));
+  }
+  if (!names.some(Boolean)) {
+    if (Array.isArray(certificate.dns_names)) names.push(...certificate.dns_names);
+    if (Array.isArray(certificate.domains)) names.push(...certificate.domains);
+    if (certificate.domain) names.push(certificate.domain);
+  }
+  return Array.from(new Set(names.map(cleanDomain).filter(Boolean)));
+}
+
+/** Reads the webhook of Cert Spotter, which has the certificate in `issuance`, or a flat one. */
 export function normalizeCtLogEvent(payload, options = {}) {
+  const certificate = payload?.issuance ?? payload ?? {};
   const provider = String(payload?.provider ?? options.provider ?? "certspotter")
     .trim()
     .toLowerCase();
-  const issuer =
-    typeof payload?.issuer === "string"
-      ? payload.issuer.trim()
-      : payload?.issuer?.name
-        ? String(payload.issuer.name).trim()
-        : undefined;
+  const by = certificate.issuer;
+  const issuerNames = (
+    typeof by === "string" ? [by] : [by?.friendly_name, by?.name, ...(by?.caa_domains ?? [])]
+  )
+    .filter(Boolean)
+    .map((name) => String(name).trim());
+  const issuer = issuerNames[0];
 
-  if (isExpectedIssuer(issuer, options.expectedIssuers)) {
+  if (isExpectedIssuer(issuerNames, options.expectedIssuers)) {
     return [];
   }
 
-  const rawNames = [];
-  if (Array.isArray(payload?.dns_names)) rawNames.push(...payload.dns_names);
-  if (Array.isArray(payload?.domains)) rawNames.push(...payload.domains);
-  if (payload?.domain) rawNames.push(payload.domain);
-
-  const uniqueDomains = Array.from(new Set(rawNames.map(cleanDomain).filter(Boolean)));
+  const uniqueDomains = certificateDomains(payload, certificate);
   if (uniqueDomains.length === 0) return [];
 
-  const expiresAt = payload?.not_after ?? payload?.expires_at ?? undefined;
-  const fingerprint = cleanFingerprint(payload?.cert_sha256 ?? payload?.fingerprint);
+  const expiresAt = certificate.not_after ?? certificate.expires_at ?? undefined;
+  // The hashes can be null, and the fields of `issuance` are chosen in Cert Spotter.
+  const fingerprint = cleanFingerprint(
+    certificate.cert_sha256 ??
+      certificate.fingerprint ??
+      certificate.tbs_sha256 ??
+      certificate.id ??
+      payload?.id,
+  );
   const zone = payload?.account_or_zone ?? payload?.zone ?? undefined;
 
   return uniqueDomains.map((domain) => {
@@ -110,6 +142,10 @@ export async function handleCtWebhook(payload, env = process.env) {
     .map((entry) => entry.trim())
     .filter(Boolean);
   const normalized = normalizeCtLogEvent(payload, { expectedIssuers });
+  // Those of an expected issuer are left out on purpose, and the ones without a name are not.
+  if (certificateDomains(payload, payload?.issuance ?? payload ?? {}).length === 0) {
+    return { status: 422, body: { error: "missing domain" } };
+  }
   for (const item of normalized) {
     await postToAlertfold(env, item);
   }
@@ -147,7 +183,7 @@ export function createHttpServer(env = process.env) {
       res.end(JSON.stringify({ error: "method not allowed" }));
       return;
     }
-    if (env.WEBHOOK_SECRET && !secretsMatch(req.headers["x-webhook-secret"] ?? "", env.WEBHOOK_SECRET)) {
+    if (!isAuthorized(req.headers, env.WEBHOOK_SECRET)) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "unauthorized" }));
       return;
@@ -167,5 +203,8 @@ export function createHttpServer(env = process.env) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8080);
+  if (!process.env.WEBHOOK_SECRET) {
+    console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
+  }
   createHttpServer(process.env).listen(port);
 }
