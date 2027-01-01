@@ -255,8 +255,12 @@ pub async fn page(State(app): State<Arc<App>>, Query(mut search): Query<Search>)
         .collect();
     let names = tools.keys().cloned().collect();
     // All of them: a block may be longer than the days asked for.
-    let found = app.store.since(names, Timestamp::UNIX_EPOCH).await;
-    api::answer(found.map(|incidents| Some(sum_up(incidents, &tools, &search, now))))
+    let mut found = Vec::new();
+    let read = super::each(&*app.store, names, |incident| {
+        found.extend(Found::of(incident, &tools));
+    });
+    let read = read.await;
+    api::answer(read.map(|()| Some(sum_up(found, &search, now))))
 }
 
 pub fn tool(kind: SourceKind) -> Option<Tool> {
@@ -305,6 +309,12 @@ fn plain(address: String) -> String {
 }
 
 impl Found {
+    /// None if it is not an attack.
+    fn of(incident: Incident, tools: &HashMap<String, Tool>) -> Option<Self> {
+        let tool = *tools.get(&incident.source)?;
+        Some(Self::read(incident, tool)).filter(|found| found.attack.rule != EXAMPLE)
+    }
+
     fn read(incident: Incident, tool: Tool) -> Self {
         let mut attack = match tool {
             Tool::Crowdsec => Attack::read(&incident),
@@ -379,22 +389,10 @@ impl<'a> Block<'a> {
     }
 }
 
-/// From the attacks, the latest first.
-fn sum_up(
-    incidents: Vec<Incident>,
-    tools: &HashMap<String, Tool>,
-    search: &Search,
-    now: Timestamp,
-) -> AttacksPage {
+fn sum_up(mut found: Vec<Found>, search: &Search, now: Timestamp) -> AttacksPage {
     let from = api::before(now, search.days);
-    let mut found: Vec<_> = incidents
-        .into_iter()
-        .filter_map(|incident| {
-            let tool = *tools.get(&incident.source)?;
-            Some(Found::read(incident, tool))
-        })
-        .filter(|found| found.attack.rule != EXAMPLE)
-        .collect();
+    // All that is below needs the latest first.
+    found.sort_unstable_by_key(|one| std::cmp::Reverse((one.at, one.id)));
     say_where_from(&mut found);
     let known_since = found.last().map(|found| found.at);
     // Whatever the filter.
@@ -807,7 +805,9 @@ mod tests {
     fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> AttacksPage {
         let tools = [Tool::Crowdsec, Tool::Fail2ban];
         let tools = tools.map(|tool| (tool.as_str().to_owned(), tool)).into();
-        super::sum_up(incidents, &tools, search, now)
+        let found = incidents.into_iter();
+        let found = found.filter_map(|incident| Found::of(incident, &tools));
+        super::sum_up(found.collect(), search, now)
     }
 
     #[test]

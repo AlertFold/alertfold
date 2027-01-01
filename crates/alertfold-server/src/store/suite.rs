@@ -81,6 +81,7 @@ macro_rules! store_suite {
             spans_are_those_going_on_since_then,
             what_is_open_or_recent_can_be_read_apart,
             some_sources_can_be_read_apart,
+            a_lot_is_read_a_bit_at_a_time,
             a_destination_is_stuck_until_something_arrives,
             who_shares_a_message_can_be_chosen,
             what_is_known_to_be_the_same_can_share_a_message,
@@ -1925,6 +1926,36 @@ pub async fn what_is_open_or_recent_can_be_read_apart<S: Store>(new: impl AsyncF
     let heard: Vec<_> = heard.into_iter().map(|one| one.title).collect();
     assert_eq!(heard, ["new is down", "again is down", "ended is down"]);
     assert!(store.current(vec![], at(0)).await.unwrap().is_empty());
+}
+
+pub async fn a_lot_is_read_a_bit_at_a_time<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let tell = async |source, key: &str, second| {
+        let routed = Routed {
+            copy: None,
+            hosts: Default::default(),
+            event: Event::Notice(details(key, Severity::Info)),
+            destinations: vec![],
+        };
+        let told = store.ingest(source, vec![routed], at(second)).await;
+        told.unwrap();
+    };
+    for (second, source) in ["a", "b", "a", "c", "a", "b"].into_iter().enumerate() {
+        tell(source, &format!("n{second}"), second as i64).await;
+    }
+    let both = || vec!["a".to_owned(), "b".to_owned()];
+    let (mut before, mut titles) = (None, Vec::new());
+    for expected in [2, 2, 1, 0] {
+        let some = store.told_before(both(), before, 2).await.unwrap();
+        assert_eq!(some.len(), expected);
+        before = some.last().map(|last| last.id).or(before);
+        titles.extend(some.into_iter().map(|one| one.title));
+        // What comes in meanwhile is not in what is left.
+        tell("a", &format!("late{expected}"), 90).await;
+    }
+    let all = ["n5", "n4", "n2", "n1", "n0"].map(|key| format!("{key} is down"));
+    assert_eq!(titles, all);
+    assert!(store.told_before(vec![], None, 9).await.unwrap().is_empty());
 }
 
 pub async fn some_sources_can_be_read_apart<S: Store>(new: impl AsyncFn() -> S) {

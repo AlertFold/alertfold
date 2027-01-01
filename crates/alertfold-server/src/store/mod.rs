@@ -416,6 +416,15 @@ pub trait Store: Send + Sync {
     /// What these sources first told after `from`, the latest first.
     async fn since(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;
 
+    /// What these sources told before the one with this number, or the latest without
+    /// it, the last one first. To read a lot without having all of it in memory.
+    async fn told_before(
+        &self,
+        sources: Vec<String>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Incident>>;
+
     /// What these sources have open, however old it is, and what they last said after
     /// `from`. In the same order.
     async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>>;

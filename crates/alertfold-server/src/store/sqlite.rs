@@ -1091,6 +1091,26 @@ impl Store for Sqlite {
         .await
     }
 
+    async fn told_before(
+        &self,
+        sources: Vec<String>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            // The `+` is for it to go by number, and not sort all those of the sources.
+            let mut statement = t.prepare_cached(
+                "SELECT * FROM known_incidents
+                 WHERE id < ?1 AND +source IN (SELECT value FROM json_each(?2))
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let before = before.unwrap_or(i64::MAX);
+            let rows = statement.query_map(params![before, to_json(&sources)?, limit], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
     async fn current(&self, sources: Vec<String>, from: Timestamp) -> Result<Vec<Incident>> {
         self.run(move |t| {
             let mut statement = t.prepare_cached(
