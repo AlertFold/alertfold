@@ -93,7 +93,9 @@ async fn says_which_tool_has_the_wrong_address_and_counts_the_strangers() {
     for client in [
         // The source of another, and one that does not exist.
         script.clone().source("code").unwrap(),
-        script.source("scripts").unwrap(),
+        script.clone().source("scripts").unwrap(),
+        // Its token, where the name should be.
+        script.source(SCRIPT_TOKEN).unwrap(),
         stranger.clone(),
         stranger.source("script").unwrap(),
     ] {
@@ -121,8 +123,9 @@ async fn says_which_tool_has_the_wrong_address_and_counts_the_strangers() {
         .collect();
     let expected = [
         r#"source="script" address="code""#,
-        r#"source="script" address="scripts""#,
-        r#"source="code" address="codes""#,
+        r#"source="script" error="there is no source with the name in the address""#,
+        r#"source="script" error="there is no source with the name in the address""#,
+        r#"source="code" error="there is no source with the name in the address""#,
         "requests=3",
     ];
     assert_eq!(refused.len(), expected.len(), "{said:#?}");

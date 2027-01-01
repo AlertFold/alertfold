@@ -266,32 +266,6 @@ impl App {
         })
     }
 
-    /// The named source, if the token belongs to it.
-    pub fn source_named(&self, name: &str, token: &str) -> Option<&Source> {
-        let (index, source) = self
-            .settings
-            .sources
-            .iter()
-            .enumerate()
-            .find(|(_, source)| source.name == name)?;
-        let token = hash(token);
-        let known = self.tokens.get(index)?;
-        bool::from(known.ct_eq(&token)).then_some(source)
-    }
-
-    /// The named GitHub source, if it signed this.
-    pub fn signer_named(&self, name: &str, signature: &str, body: &[u8]) -> Option<&Source> {
-        let sources = &self.settings.sources;
-        let named = sources
-            .iter()
-            .find(|source| source.name == name && source.kind == SourceKind::Github);
-        // With the token of any other if there is none, which is refused all the same: how long
-        // it takes would say which ones there are.
-        let token = &named.or(sources.first())?.token;
-        let signed = github::is_signed(token.expose(), signature, body);
-        named.filter(|_| signed)
-    }
-
     /// Where the updates of a bot go, if whoever sends them is Telegram.
     pub fn inbox(&self, destination: &str, secret: &str) -> Option<&Inbox> {
         let inbox = self.inboxes.get(destination)?;
