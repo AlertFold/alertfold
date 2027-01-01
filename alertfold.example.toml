@@ -22,7 +22,8 @@ password = { env = "ALERTFOLD_WEB_PASSWORD" }
 # certificate_warning = "30d"
 
 # ---------------------------------------------------------------- sources
-# Tools send their alerts to /api/v1/events. Each source needs its own token of at
+# Tools send their alerts to /api/v1/events, or to /api/v1/sources/NAME/events, which
+# only accepts the token of that source. Each source needs its own token of at
 # least 32 characters. Generate one with: openssl rand -hex 32
 
 [[sources]]
