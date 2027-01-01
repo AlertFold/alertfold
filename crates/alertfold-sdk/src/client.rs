@@ -109,8 +109,9 @@ impl Client {
     ///
     /// With its [`retries`](Self::retries) it can take half a minute to fail, and two minutes if
     /// nothing answers. Alertfold may get the same events twice, which does not tell anybody
-    /// twice. Wait for it before sending the end of the same problem: if the start arrives
-    /// later, the alert stays open.
+    /// twice, unless they have both the start and the end of a problem: that one would start
+    /// again. Send its end on its own, and only once this is done: if the start arrives later,
+    /// the alert stays open.
     pub async fn send_all(&self, events: &[Event]) -> Result<(), ClientError> {
         let mut wait = self.first_wait;
         for _ in 0..self.retries {
