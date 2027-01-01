@@ -1,7 +1,7 @@
 # Sources
 
-A source is a tool that sends alerts to Alertfold. Every source posts to
-`/api/v1/events` and authenticates with its own token in the `Authorization: Bearer`
+A source is a tool that sends alerts to Alertfold. By default, sources post to
+`/api/v1/events`. Each one authenticates with its own token in the `Authorization: Bearer`
 header. The token identifies the source, and its `kind` determines how the request is
 parsed. GitHub is the exception: it signs requests with the token instead of sending it.
 
@@ -14,10 +14,9 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 | 422 | The request couldn't be parsed. The response body explains why |
 
 You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the source's
-`name` in the TOML configuration (never its token; URL-encode spaces or reserved
-characters). That path only checks the token or signature of that source, accepts the same
-`?copy=NAME` query parameter, and returns `401` if `{name}` doesn't exist or doesn't match
-the credentials.
+`name` in the TOML configuration (never its token). That path only checks the token or
+signature of that source, accepts the same `?copy=NAME` query parameter, and returns `401`
+if `{name}` doesn't exist or doesn't match the credentials.
 
 `/api/v1/events` still accepts every source. To accept only per-source paths, block it in
 your reverse proxy, but first change the URL in every tool that uses it, or its alerts

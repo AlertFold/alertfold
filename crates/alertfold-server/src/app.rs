@@ -276,10 +276,11 @@ impl App {
             .settings
             .sources
             .iter()
-            .find(|source| source.name == name)?;
-        (source.kind == SourceKind::Github
-            && github::is_signed(source.token.expose(), signature, body))
-        .then_some(source)
+            .find(|source| source.name == name && source.kind == SourceKind::Github);
+        // Also if there is none, or how long it takes would say which ones there are.
+        let secret = source.map_or("", |source| source.token.expose());
+        let signed = github::is_signed(secret, signature, body);
+        source.filter(|_| signed)
     }
 
     /// Where the updates of a bot go, if whoever sends them is Telegram.

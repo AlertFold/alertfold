@@ -118,11 +118,16 @@ async fn ingest(
         None => app.source(token),
     });
     let signature = text("x-hub-signature-256");
+    // The token may be right and the name wrong. It does not say which, nor if there is one.
+    let unknown = |what: &'static str| {
+        let error = target_name.map_or(what, |_| "the credentials do not match this source");
+        (StatusCode::UNAUTHORIZED, error).into_response()
+    };
     let max = match (token, signature) {
         (Some(_), _) => MAX_EVENTS,
         // It has to be read to know who it is from.
         (None, Some(_)) => MAX_BODY,
-        (None, None) => return (StatusCode::UNAUTHORIZED, "unknown token").into_response(),
+        (None, None) => return unknown("unknown token"),
     };
     let Ok(body) = body::to_bytes(body, max).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response();
@@ -134,7 +139,7 @@ async fn ingest(
             None => app.signer(signature, &body),
         }
     }) else {
-        return (StatusCode::UNAUTHORIZED, "unknown signature").into_response();
+        return unknown("unknown signature");
     };
     // Each job is one, wherever it runs.
     let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);

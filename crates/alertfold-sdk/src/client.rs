@@ -1,6 +1,6 @@
 use std::{fmt, time::Duration};
 
-use crate::Event;
+use crate::{Event, Invalid};
 
 /// Sends events to one Alertfold server, as one source.
 #[derive(Clone)]
@@ -36,10 +36,17 @@ impl Client {
 
     /// Sends to the path of this source, `/api/v1/sources/{name}/events`, which only accepts
     /// its own token. `name` is the one in the configuration of the server. It is needed
-    /// where the proxy blocks `/api/v1/events`.
-    pub fn source(mut self, name: &str) -> Self {
-        self.source = Some(encode(name));
-        self
+    /// where the proxy blocks `/api/v1/events`. Servers up to 0.0.4 do not have that path.
+    pub fn source(mut self, name: &str) -> Result<Self, Invalid> {
+        // As the server wants them. Any other, such as `..`, could lead to another path.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if name.is_empty() || !name.chars().all(plain) {
+            return Err(Invalid(format!(
+                "source name {name:?}: use letters, digits, - and _"
+            )));
+        }
+        self.source = Some(name.to_owned());
+        Ok(self)
     }
 
     /// For one of several programs that report the same problems with the same keys. What
@@ -88,7 +95,7 @@ impl Client {
     }
 }
 
-/// Percent-encoded, for a part of the path or of the query.
+/// Percent-encoded, for the query.
 fn encode(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for byte in text.bytes() {
@@ -153,23 +160,27 @@ mod tests {
     #[tokio::test]
     async fn sends_to_the_path_of_its_source() {
         let server = MockServer::start().await;
-        Mock::given(path("/api/v1/sources/night%20jobs%2F%C3%B1/events"))
+        Mock::given(path("/api/v1/sources/night_jobs-2/events"))
             .and(query_param("copy", "app 1"))
             .respond_with(ResponseTemplate::new(202))
             .expect(2)
             .mount(&server)
             .await;
         let client = Client::new(&server.uri(), "t");
-        // In any order, and the last name is the one that counts.
+        // In any order.
         for client in [
-            client
-                .clone()
-                .source("other")
-                .source("night jobs/ñ")
-                .copy("app 1"),
-            client.copy("app 1").source("night jobs/ñ"),
+            client.clone().source("night_jobs-2").unwrap().copy("app 1"),
+            client.copy("app 1").source("night_jobs-2").unwrap(),
         ] {
             client.send(&Event::resolved("db")).await.unwrap();
+        }
+    }
+
+    #[test]
+    fn a_source_has_a_name_that_the_server_takes() {
+        for name in ["", "..", "a/b", "night jobs", "a?copy=b", "ñ"] {
+            let client = Client::new("https://alerts.example.com", "t");
+            assert!(client.source(name).is_err(), "{name:?}");
         }
     }
 

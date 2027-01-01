@@ -308,8 +308,9 @@ async fn an_alert_of_two_copies_ends_when_both_say_so() {
     let long = format!("?copy={}", "x".repeat(101));
     assert_eq!(gatus(&long, "TRIGGERED").await, 422);
 
-    // The same with the events of any program.
-    let (one, other) = (running.client().copy("one"), running.client().copy("other"));
+    // The same with the events of any program, also in the path of its source.
+    let named = |copy| running.client().source("script").unwrap().copy(copy);
+    let (one, other) = (named("one"), named("other"));
     for client in [&one, &other] {
         client.send(&failure()).await.unwrap();
     }
@@ -842,10 +843,6 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         202
     );
     assert_eq!(
-        bearer("/api/v1/sources/script/events?copy=app-1", EVENTS_TOKEN).await,
-        202
-    );
-    assert_eq!(
         bearer("/api/v1/sources/gatus/events", EVENTS_TOKEN).await,
         401
     );
@@ -854,6 +851,12 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         401
     );
     assert_eq!(bearer("/api/v1/events", EVENTS_TOKEN).await, 202);
+    // With a good token, what is wrong may be the name.
+    let wrong = running.client().source("missing").unwrap();
+    assert_eq!(
+        wrong.send(&failure()).await.unwrap_err().to_string(),
+        "Alertfold answered 401: the credentials do not match this source"
+    );
     // allowed_natures is enforced on the named endpoint.
     assert_eq!(
         bearer(
