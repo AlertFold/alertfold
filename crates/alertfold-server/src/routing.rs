@@ -58,6 +58,7 @@ mod tests {
             token: "token".into(),
             nature: None,
             allowed_natures: None,
+            success_notices: false,
             allowed_destinations,
             stale_after_hours: None,
             metrics_url: None,

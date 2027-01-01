@@ -1124,6 +1124,200 @@ be the same in the configuration of the server. Redirects aren't followed, so us
 address. It has to be `https://`, except for the same machine. In a private network, add
 `--allow-http` to send the token without encryption.
 
+## Proxmox VE (`kind = "proxmox"`)
+
+In Proxmox VE 8.3 or later, go to **Datacenter → Notifications → Notification Targets →
+Add → Webhook**:
+
+- **URL:** `https://alerts.example.com/api/v1/sources/proxmox/events`
+- **Method:** `POST`
+- **Secrets:** add `token` with your source token
+- **Headers:**
+  - `Content-Type`: `application/json`
+  - `Authorization`: `Bearer {{ secrets.token }}`
+- **Body:**
+
+  ```json
+  {
+    "title": {{ json title }},
+    "message": {{ json message }},
+    "severity": {{ json severity }},
+    "timestamp": {{ timestamp }},
+    "fields": {{ json fields }}
+  }
+  ```
+
+Use `{{ json ... }}` so multi-line logs and quotes produce valid JSON, and keep
+`{{ timestamp }}` unquoted.
+
+Creating a target alone doesn't send anything. Add a **Notification Matcher** that targets
+it, and clear any legacy `mailto` setting on backup jobs in `/etc/pve/jobs.cfg` so backups
+go through the central notification system.
+
+```toml
+[[sources]]
+name = "proxmox"
+kind = "proxmox"
+token = { env = "ALERTFOLD_PROXMOX_TOKEN" }
+# Set true to also receive an info notice when a scheduled backup succeeds.
+# success_notices = false
+```
+
+| Proxmox VE event (`fields.type`) | Nature | Severity | Behavior |
+|---|---|---|---|
+| `vzdump` (with `job-id`) | `task` | `critical` / `warning` | Opens on failure, resolves on next `info` success |
+| `vzdump` (manual, no `job-id`) | `task` | `critical` / `warning` | Notice (never cross-resolves unrelated manual runs) |
+| `replication` | `degradation` | `critical` / `warning` | Notice |
+| `fencing` | `outage` | `critical` | Notice |
+| `package-updates` | `update` | `info` | Daily notice per host (UTC) |
+| `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
+| `system-mail` (other root mail) | `task` | `warning` | Notice |
+| GUI **Test** (empty `fields`) | `task` | `info` | Notice |
+| Unrecognized `fields.type` | `task` | mapped from severity | Notice |
+
+### Complete Proxmox onboarding stack
+
+Proxmox webhooks don't detect a dead node, a backup that never ran, or brute-force attempts
+against SSH and port `8006`. Combine `kind = "proxmox"` (and `kind = "pbs"` if you run
+Proxmox Backup Server) with Alertfold's existing sources:
+
+```toml
+[[sources]]
+name = "proxmox"
+kind = "proxmox"
+token = { env = "ALERTFOLD_PROXMOX_TOKEN" }
+
+[[sources]]
+name = "backup-watchdog"
+kind = "jobs"
+token = { env = "ALERTFOLD_BACKUP_WATCHDOG_TOKEN" }
+
+[[sources.jobs]]
+name = "vzdump-nightly"
+max_silence = "26h"
+severity = "critical"
+server = "pve-1"
+
+[[servers]]
+name = "pve-1"
+aliases = ["pve-1.example.com", "10.20.0.10"]
+sites = ["pve.example.com"]
+```
+
+From a `vzdump` hookscript attached via `script /usr/local/bin/vzdump-alertfold-hook.sh` in
+`/etc/pve/jobs.cfg`, ping the `jobs` source so a silent or disabled backup still alerts
+when `max_silence` expires. Keep the token in a root-only file (`chmod 600`), because
+`vzdump` doesn't inherit shell environment variables:
+
+```sh
+#!/bin/sh
+# Save as /usr/local/bin/vzdump-alertfold-hook.sh (chmod +x)
+phase="$1"
+case "$phase" in
+  job-end)   status=ok ;;
+  job-abort) status=failed ;;
+  *)         exit 0 ;;
+esac
+token=$(cat /etc/pve/priv/alertfold-watchdog.token)
+curl -sS --fail --retry 5 --retry-connrefused --max-time 10 -o /dev/null \
+  -H "Authorization: Bearer $token" \
+  --data-urlencode "job=vzdump-nightly" \
+  --data-urlencode "status=$status" \
+  https://alerts.example.com/api/v1/sources/backup-watchdog/events
+```
+
+Note that `vzdump` calls `job-end` even when an individual guest fails (`backup-abort`).
+The `jobs` watchdog checks that the schedule ran; `kind = "proxmox"` reports guest and job
+failures.
+
+Add host monitoring with [Beszel](#beszel-kind--beszel) or
+[Alertmanager](#alertmanager-kind--alertmanager) (`node_exporter` /
+`prometheus-pve-exporter`) so `wait_for_server = true` can suppress downstream alerts while
+a node is down. Run [Gatus](#gatus-kind--gatus) or [Uptime Kuma](#uptime-kuma-kind--uptimekuma)
+**outside** the watched Proxmox host to monitor both the node (`icmp://`) and Alertfold's
+`/healthz`. Add [CrowdSec](#crowdsec-kind--crowdsec) or [fail2ban](#fail2ban-kind--fail2ban)
+for SSH and web UI brute-force alerts.
+
+### Limitations
+
+- Don't set `stale_after_hours` on `proxmox`: Proxmox doesn't resend active alerts.
+- Don't set `nature` on `proxmox` unless you want every event on that source (including
+  `fencing` and `package-updates`) to use that single nature.
+- Proxmox doesn't send resolved events for `fencing`, `replication`, `package-updates`, or
+  `system-mail`, so those are sent as notices.
+- `success_notices = true` sends an `info` notice for every successful run; route `info`
+  quietly so routine backups don't wake you.
+
+## Proxmox Backup Server (`kind = "pbs"`)
+
+In Proxmox Backup Server 3.3 or later, go to **Configuration → Notifications →
+Notification Targets → Add → Webhook** and use the same template as Proxmox VE, pointing to
+`/api/v1/sources/pbs/events`:
+
+- **URL:** `https://alerts.example.com/api/v1/sources/pbs/events`
+- **Method:** `POST`
+- **Secrets:** add `token` with your source token
+- **Headers:**
+  - `Content-Type`: `application/json`
+  - `Authorization`: `Bearer {{ secrets.token }}`
+- **Body:**
+
+  ```json
+  {
+    "title": {{ json title }},
+    "message": {{ json message }},
+    "severity": {{ json severity }},
+    "timestamp": {{ timestamp }},
+    "fields": {{ json fields }}
+  }
+  ```
+
+Add a **Notification Matcher** targeting the webhook so events are sent.
+
+```toml
+[[sources]]
+name = "pbs"
+kind = "pbs"
+token = { env = "ALERTFOLD_PBS_TOKEN" }
+# Set true to also receive an info notice for every successful job run.
+# success_notices = false
+```
+
+| PBS event (`fields.type`) | Nature | Severity | Behavior |
+|---|---|---|---|
+| `backup`, `prune`, `gc`, `sync`, `verification`, `tape-backup` | `task` | `critical` / `warning` | Opens on failure when `job-id` or `datastore` is present; resolves on next `info` success |
+| `backup`, `prune`, `gc`, `sync`, `verification`, `tape-backup` (manual) | `task` | `critical` / `warning` | Notice when neither `job-id` nor `datastore` is present |
+| `tape-load` | `task` | `warning` / `critical` | Notice |
+| `package-updates` | `update` | `info` | Daily notice per host (UTC) |
+| `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
+| `system-mail` (other root mail) | `task` | `warning` | Notice |
+| GUI **Test** (empty `fields`) | `task` | `info` | Notice |
+| Unrecognized `fields.type` | `task` | mapped from severity | Notice |
+
+For recurring PBS jobs, Alertfold prefers `job-id` over `datastore` when both are present
+so multiple verification or sync jobs sharing a datastore stay separate.
+
+### Complete Proxmox Backup Server onboarding stack
+
+Pair `kind = "pbs"` with the same companion sources used for Proxmox VE:
+
+- **Scheduled jobs (`kind = "jobs"`):** catch a backup or sync schedule that stops running.
+- **Host monitoring (`beszel` or `alertmanager`):** CPU, memory, datastore disk usage, and
+  node-down detection.
+- **External reachability (`gatus` or `uptimekuma`):** check PBS outside the watched host
+  and monitor Alertfold's `/healthz`.
+- **`[[servers]]`:** link the PBS hostname, FQDN, IP, and web UI domain so alerts from
+  different tools appear together on the alert page.
+- **Security (`crowdsec` or `fail2ban`):** cover SSH and port `8007` brute-force alerts.
+
+### Limitations
+
+- Don't set `stale_after_hours` on `pbs`: PBS doesn't resend active alerts.
+- Don't set `nature` on `pbs` unless you want every event on that source (including
+  `package-updates`) to use that single nature.
+- Frequent incremental backup or sync schedules with `success_notices = true` generate one
+  `info` notice per run. Route `info` quietly if you enable it.
+
 # Webhook destination
 
 Use a webhook to send alerts to your own programs:

@@ -14,7 +14,7 @@ This file is for AI agents that install, configure, call or change Alertfold. It
 - **About**: the servers, websites, images, repositories, attacker addresses and advisories of an alert, read from each tool and written the same way. It relates alerts from different tools, and grouping can use it (`by = ["server"]`). `[[servers]]` with `name`, `aliases` and `sites` says which names are the same server.
 - **Key**: identifies a problem within its source. Events with the same key update the same alert.
 
-Source kinds: `events`, `jobs`, `alertmanager`, `gatus`, `uptimekuma`, `beszel`, `healthchecks`, `github`, `trivy`, `diun`, `watchtower`, `crowdsec`, `fail2ban`, `tls`.
+Source kinds: `events`, `jobs`, `alertmanager`, `gatus`, `uptimekuma`, `beszel`, `healthchecks`, `github`, `trivy`, `diun`, `watchtower`, `crowdsec`, `fail2ban`, `tls`, `proxmox`, `pbs`.
 
 Channels: `telegram`, `slack`, `discord`, `ntfy`, `gotify`, `email`, `webhook`.
 

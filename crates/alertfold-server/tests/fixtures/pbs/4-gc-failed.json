@@ -1,0 +1,11 @@
+{
+  "title": "Garbage collection failed on datastore 'main'",
+  "message": "I/O error while reading chunk index",
+  "severity": "error",
+  "timestamp": 1767312600,
+  "fields": {
+    "type": "gc",
+    "hostname": "pbs-1",
+    "datastore": "main"
+  }
+}

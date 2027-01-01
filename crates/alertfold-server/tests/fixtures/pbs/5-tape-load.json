@@ -1,0 +1,10 @@
+{
+  "title": "Please insert tape T0001",
+  "message": "Waiting for media in drive0",
+  "severity": "notice",
+  "timestamp": 1767313200,
+  "fields": {
+    "type": "tape-load",
+    "hostname": "pbs-1"
+  }
+}

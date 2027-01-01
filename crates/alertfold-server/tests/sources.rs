@@ -174,6 +174,8 @@ fn every_source_has_fixtures() {
     // It is where the format of Alertfold itself is read.
     kinds.remove("mod");
     kinds.insert("events".to_owned());
+    // Shares src/sources/proxmox.rs.
+    kinds.insert("pbs".to_owned());
     let folders: BTreeSet<_> = list(&fixtures()).iter().map(|path| name(path)).collect();
     assert_eq!(folders, kinds);
 }
@@ -217,6 +219,175 @@ fn the_templates_of_the_documentation_send_the_same() {
     let sent = read("healthchecks/2-report-failed.json");
     let sent: BTreeMap<String, Value> = serde_json::from_str(&sent).unwrap();
     assert!(documented.keys().eq(sent.keys()));
+
+    // Both Proxmox templates use Handlebars helpers that produce JSON values.
+    for (heading, fixture) in [
+        ("Proxmox VE", "proxmox/2-vzdump-failed.json"),
+        ("Proxmox Backup Server", "pbs/2-verification-failed.json"),
+    ] {
+        let template = section(heading).split("```json").nth(1).unwrap();
+        let template = template.split("```").next().unwrap();
+        let filled = template
+            .replace("{{ json title }}", "\"t\"")
+            .replace("{{ json message }}", "\"m\"")
+            .replace("{{ json severity }}", "\"info\"")
+            .replace("{{ timestamp }}", "0")
+            .replace("{{ json fields }}", "{}");
+        let documented: BTreeMap<String, Value> = serde_json::from_str(&filled).unwrap();
+        let sent: BTreeMap<String, Value> = serde_json::from_str(&read(fixture)).unwrap();
+        assert!(documented.keys().eq(sent.keys()), "{heading}");
+    }
+}
+
+async fn start_with(kind: &str, extra: &str) -> (String, watch::Sender<bool>) {
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let number = STARTED.fetch_add(1, Ordering::Relaxed);
+    let id = std::process::id();
+    let token = std::env::temp_dir().join(format!("alertfold-extra-{id}-{number}-{kind}"));
+    fs::write(&token, TOKEN).unwrap();
+    let config = Config::parse(&format!(
+        "[web]\nno_password = true\n[[sources]]\nname = \"{kind}\"\nkind = \"{kind}\"\n\
+         token = {{ file = '{}' }}\n{extra}",
+        token.display()
+    ))
+    .unwrap()
+    .read_secrets()
+    .unwrap();
+    fs::remove_file(token).unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (app, _) = App::start(config.access, config.settings, store, &stopped)
+        .await
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, http::router(app)).await });
+    (url, stop)
+}
+
+#[tokio::test]
+async fn proxmox_and_pbs_success_notices_and_named_routes() {
+    let client = reqwest::Client::new();
+
+    let (pve_url, _pve_stop) = start_with("proxmox", "success_notices = true").await;
+    for file in [
+        "proxmox/2-vzdump-failed.json",
+        "proxmox/3-vzdump-ok.json",
+    ] {
+        let res = client
+            .post(format!("{pve_url}/sources/proxmox/events"))
+            .bearer_auth(TOKEN)
+            .body(fs::read(fixtures().join(file)).unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 202, "{file}");
+    }
+    // Wrong source name rejects the same token.
+    let wrong = client
+        .post(format!("{pve_url}/sources/pbs/events"))
+        .bearer_auth(TOKEN)
+        .body(fs::read(fixtures().join("proxmox/1-test.json")).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+
+    let all = incidents(&pve_url).await;
+    assert_eq!(all.len(), 2);
+    assert!(all.values().any(|i| i["status"] == "resolved"));
+    assert!(
+        all.values()
+            .any(|i| i["status"] == "notice" && i["severity"] == "info")
+    );
+
+    // Manual backup without job-id never closes a scheduled job failure.
+    let manual_fail = serde_json::json!({
+        "title": "Manual backup failed",
+        "message": "VM 100 failed",
+        "severity": "error",
+        "timestamp": 1767314000,
+        "fields": { "type": "vzdump", "hostname": "pve-1" }
+    });
+    let manual_ok = serde_json::json!({
+        "title": "Manual backup ok",
+        "message": "VM 101 ok",
+        "severity": "info",
+        "timestamp": 1767314010,
+        "fields": { "type": "vzdump", "hostname": "pve-1" }
+    });
+    let sched_fail = serde_json::json!({
+        "title": "Scheduled backup failed",
+        "message": "job failed",
+        "severity": "error",
+        "timestamp": 1767314000,
+        "fields": { "type": "vzdump", "hostname": "pve-1", "job-id": "nightly" }
+    });
+    for body in [sched_fail, manual_fail, manual_ok] {
+        let res = client
+            .post(format!("{pve_url}/sources/proxmox/events"))
+            .bearer_auth(TOKEN)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 202);
+    }
+    let after_manual = incidents(&pve_url).await;
+    assert!(
+        after_manual
+            .values()
+            .any(|i| i["status"] == "open" && i["title"] == "Scheduled backup failed")
+    );
+
+    // Same-minute distinct SMART failures both persist.
+    for dev in ["/dev/sda", "/dev/sdb"] {
+        let mail = serde_json::json!({
+            "title": "SMART error (FailedHealthCheck) detected on host: pve-1",
+            "message": format!("Device: {dev}, failed SMART health check"),
+            "severity": "unknown",
+            "timestamp": 1767315000,
+            "fields": { "type": "system-mail", "hostname": "pve-1" }
+        });
+        let res = client
+            .post(format!("{pve_url}/sources/proxmox/events"))
+            .bearer_auth(TOKEN)
+            .body(mail.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 202);
+    }
+    let smart_count = incidents(&pve_url)
+        .await
+        .values()
+        .filter(|i| i["nature"] == "degradation" && i["severity"] == "critical")
+        .count();
+    assert_eq!(smart_count, 2);
+
+    // PBS named route + success_notices.
+    let (pbs_url, _pbs_stop) = start_with("pbs", "success_notices = true").await;
+    for file in [
+        "pbs/2-verification-failed.json",
+        "pbs/3-verification-ok.json",
+    ] {
+        let res = client
+            .post(format!("{pbs_url}/sources/pbs/events"))
+            .bearer_auth(TOKEN)
+            .body(fs::read(fixtures().join(file)).unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 202, "{file}");
+    }
+    let pbs_all = incidents(&pbs_url).await;
+    assert_eq!(pbs_all.len(), 2);
+    assert!(pbs_all.values().any(|i| i["status"] == "resolved"));
+    assert!(
+        pbs_all
+            .values()
+            .any(|i| i["status"] == "notice" && i["severity"] == "info")
+    );
 }
 
 #[tokio::test]

@@ -98,6 +98,10 @@ pub struct Source<S = Secret> {
     pub nature: Option<Nature>,
     /// The only natures this source may send. Only for `kind = "events"`.
     pub allowed_natures: Option<Vec<Nature>>,
+    /// Emit an info notice alongside resolving a routine job success.
+    /// Supported for `proxmox` and `pbs`.
+    #[serde(default)]
+    pub success_notices: bool,
     /// The only destinations its incidents may reach, whatever the routes say.
     pub allowed_destinations: Option<Vec<String>>,
     /// Closes an alert that the source has not repeated for this long, if it is
@@ -386,6 +390,10 @@ pub enum SourceKind {
     Github,
     /// TLS certificate alerts from hooks, managed KMS/edge push adapters, or CT watchers.
     Tls,
+    /// Proxmox VE notification webhook.
+    Proxmox,
+    /// Proxmox Backup Server notification webhook.
+    Pbs,
 }
 
 #[derive(Debug, Deserialize)]
@@ -871,6 +879,7 @@ impl<S> Source<S> {
             token: read(self.token)?,
             nature: self.nature,
             allowed_natures: self.allowed_natures,
+            success_notices: self.success_notices,
             allowed_destinations: self.allowed_destinations,
             stale_after_hours: self.stale_after_hours,
             metrics_url: self.metrics_url,
@@ -945,6 +954,14 @@ impl<S> Settings<S> {
             if source.allowed_natures.is_some() && source.kind != SourceKind::Events {
                 return Err(format!(
                     "source {:?}: `allowed_natures` is only for kind = \"events\"",
+                    source.name
+                ));
+            }
+            if source.success_notices
+                && !matches!(source.kind, SourceKind::Proxmox | SourceKind::Pbs)
+            {
+                return Err(format!(
+                    "source {:?}: `success_notices` is only for kind = \"proxmox\" or \"pbs\"",
                     source.name
                 ));
             }
@@ -1251,5 +1268,45 @@ mod tests {
     #[test]
     fn a_secret_is_not_printed() {
         assert_eq!(format!("{:?}", Secret::from("hunter2")), "Secret(..)");
+    }
+
+    #[test]
+    fn success_notices_only_allowed_for_proxmox_and_pbs() {
+        let valid = |kind| {
+            let source = Source {
+                name: "s".into(),
+                kind,
+                token: Secret::from("01234567890123456789012345678901"),
+                nature: None,
+                allowed_natures: None,
+                success_notices: true,
+                allowed_destinations: None,
+                stale_after_hours: None,
+                metrics_url: None,
+                read: None,
+                jobs: Vec::new(),
+                checks: Vec::new(),
+            };
+            Settings {
+                page: None,
+                retention_days: 90,
+                sources: vec![source],
+                destinations: Vec::new(),
+                routes: Vec::new(),
+                places: Vec::new(),
+                servers: Vec::new(),
+                pages: Pages::default(),
+                demo: false,
+                per_source_only: false,
+            }
+            .validate()
+        };
+        assert!(valid(SourceKind::Proxmox).is_ok());
+        assert!(valid(SourceKind::Pbs).is_ok());
+        assert!(
+            valid(SourceKind::Gatus)
+                .unwrap_err()
+                .contains("success_notices")
+        );
     }
 }

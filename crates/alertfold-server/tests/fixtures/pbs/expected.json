@@ -1,0 +1,130 @@
+{
+  "1-test.json": [
+    {
+      "about": [],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "product": "pbs"
+      },
+      "links": [],
+      "nature": "task",
+      "service": null,
+      "severity": "info",
+      "silenced": null,
+      "source": "pbs",
+      "status": "notice",
+      "summary": "This is a test notification sent from Proxmox Backup Server.",
+      "title": "Test notification"
+    }
+  ],
+  "2-verification-failed.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pbs-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "datastore": "main",
+        "hostname": "pbs-1",
+        "job_id": "verify-main",
+        "product": "pbs",
+        "type": "verification"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pbs-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "pbs",
+      "status": "open",
+      "summary": "Corrupt chunk detected in ct/101/2026-01-01T00:00:00Z",
+      "title": "Verify datastore 'main' failed"
+    }
+  ],
+  "3-verification-ok.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pbs-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "datastore": "main",
+        "hostname": "pbs-1",
+        "job_id": "verify-main",
+        "product": "pbs",
+        "type": "verification"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pbs-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "pbs",
+      "status": "resolved",
+      "summary": "Corrupt chunk detected in ct/101/2026-01-01T00:00:00Z",
+      "title": "Verify datastore 'main' failed"
+    }
+  ],
+  "4-gc-failed.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pbs-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "datastore": "main",
+        "hostname": "pbs-1",
+        "product": "pbs",
+        "type": "gc"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pbs-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "pbs",
+      "status": "open",
+      "summary": "I/O error while reading chunk index",
+      "title": "Garbage collection failed on datastore 'main'"
+    }
+  ],
+  "5-tape-load.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pbs-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pbs-1",
+        "product": "pbs",
+        "type": "tape-load"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pbs-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "pbs",
+      "status": "notice",
+      "summary": "Waiting for media in drive0",
+      "title": "Please insert tape T0001"
+    }
+  ]
+}

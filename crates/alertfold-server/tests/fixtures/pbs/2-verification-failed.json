@@ -1,0 +1,12 @@
+{
+  "title": "Verify datastore 'main' failed",
+  "message": "Corrupt chunk detected in ct/101/2026-01-01T00:00:00Z",
+  "severity": "error",
+  "timestamp": 1767225900,
+  "fields": {
+    "type": "verification",
+    "hostname": "pbs-1",
+    "job-id": "verify-main",
+    "datastore": "main"
+  }
+}
