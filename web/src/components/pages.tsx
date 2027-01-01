@@ -4,10 +4,12 @@ import { formatNumber } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { lastPage, ROWS } from '@/lib/pages'
 
-/** Which rows of a list these are, and the way to the others. */
-export function Pages({ page = 1, total }: { page?: number; total: number }) {
+/** Which rows of a list these are, and the way to the others. While `loading`, the total is that of
+    the list before, which may have fewer pages. */
+export function Pages({ page = 1, total, loading }: { page?: number; total: number; loading?: boolean }) {
   const { locale, t } = useI18n()
   const last = lastPage(total)
+  if (page > last && loading) return null
   // There were more when somebody opened it.
   if (page > last) return <Navigate to="." search={(before) => at(before, last)} replace />
   if (total === 0) return null

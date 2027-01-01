@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { Bell, BellOff, CircleDashed, UserCheck } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { AlertTable } from '@/components/alert-table'
 import { Area, Empty, tab } from '@/components/area'
 import { useBulk } from '@/components/bulk-actions'
@@ -203,13 +203,16 @@ function List({ status, filter, view }: { status: Status; filter: Filter; view: 
   const { data: incidents, isPlaceholderData } = useQuery(
     incidentsQuery(status === 'open', { ...filter, status }, view),
   )
+  // Until the next page comes, the rows are still those of the one before.
+  const [seen, setSeen] = useState(view)
+  if (!isPlaceholderData && (seen.page !== view.page || seen.sort !== view.sort)) setSeen(view)
   if (!incidents) return <Skeleton className="h-80" />
   const total = overview && summary(counted(overview, filter), { ...filter, status }).count
   const cut = total !== undefined && incidents.length < total
   const apart = filter.source ? [] : modulesOf(overview)
   return (
     <section aria-busy={isPlaceholderData} className={isPlaceholderData ? 'opacity-60' : undefined}>
-      <Results incidents={incidents} status={status} filter={filter} view={view} cut={cut} />
+      <Results incidents={incidents} status={status} filter={filter} view={view} from={seen} cut={cut} />
       {total !== undefined && <Pages page={view.page} total={total} />}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
         {status === 'notice' &&
@@ -229,11 +232,12 @@ function List({ status, filter, view }: { status: Status; filter: Filter; view: 
   )
 }
 
-function Results({ incidents, status, filter, view, cut }: {
+function Results({ incidents, status, filter, view, from, cut }: {
   incidents: AlertRow[]
   status: Status
   filter: Filter
   view: View
+  from: View
   cut: boolean
 }) {
   const { t } = useI18n()
@@ -253,6 +257,7 @@ function Results({ incidents, status, filter, view, cut }: {
           label={statusLabel(status, t)}
           filter={filter}
           view={view}
+          from={from}
           onSort={(sort) => navigate({ search: (before) => ({ ...before, page: undefined, sort }), resetScroll: false })}
         />
       )}

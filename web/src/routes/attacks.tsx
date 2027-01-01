@@ -279,7 +279,7 @@ export function AttacksList() {
               <OutcomeLegend counts={data.counts} selected={filter.outcome} />
             </div>
             <Attacks rows={data.rows} />
-            <Pages page={page} total={total} />
+            <Pages page={page} total={total} loading={found.isPlaceholderData} />
           </>
         )
       }}
@@ -321,7 +321,7 @@ export function AttacksAddresses() {
           ) : (
             <>
               <Attackers rows={data.rows} blocked={blocked} />
-              <Pages page={page} total={data.addresses} />
+              <Pages page={page} total={data.addresses} loading={found.isPlaceholderData} />
             </>
           )}
           {blocked && data.known_since && (

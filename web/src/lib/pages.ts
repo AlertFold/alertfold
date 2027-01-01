@@ -39,6 +39,13 @@ export function nextSort(by: SortBy, sort?: Sort): string | undefined {
   return sort.descending === first ? text(!first) : undefined
 }
 
+/** If an alert left the page that it was opened from, and the first one is where to look: it goes
+    there when it ends. An empty page says nothing, and the first one does. */
+export function isOnFirst(id: number, page: { id: number }[], first?: { id: number }[]): boolean {
+  const has = (rows?: { id: number }[]) => rows?.some((row) => row.id === id) ?? false
+  return !has(page) && (page.length === 0 || has(first))
+}
+
 export const lastPage = (total: number) => Math.max(1, Math.ceil(total / ROWS))
 
 /** What to ask the server for. */

@@ -60,6 +60,8 @@ interface Props {
   filter: Filter
   /** The server sorts them, because the others are not here. */
   view: View
+  /** Where the rows come from: not yet the view that was asked for, while it loads. */
+  from: View
   onSort: (sort?: string) => void
   selection?: BulkSelection
 }
@@ -78,7 +80,7 @@ export function AlertTable(props: Props) {
 }
 
 function AlertTableInner(props: Props) {
-  const { incidents, label, filter, view, onSort, selection } = props
+  const { incidents, label, filter, view, from, onSort, selection } = props
   const sort = readSort(view.sort)
   const { locale, t } = useI18n()
   const columns = useMemo(() => buildColumns(t, locale), [t, locale])
@@ -153,7 +155,7 @@ function AlertTableInner(props: Props) {
             {row.getAllCells().map((cell) => (
               <TableCell key={cell.id} className={cn('align-top', STYLES[cell.column.id])}>
                 {cell.column.id === 'severity' ? (
-                  <Title incident={row.original} search={{ ...filter, ...view }} />
+                  <Title incident={row.original} search={{ ...filter, ...from }} />
                 ) : (
                   <table.FlexRender cell={cell} />
                 )}

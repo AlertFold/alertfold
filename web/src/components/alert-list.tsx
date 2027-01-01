@@ -9,7 +9,7 @@ import { useI18n } from '@/lib/i18n-react'
 import { useSteps } from '@/lib/steps'
 import { shortDigests } from '@/lib/text'
 import { ago } from '@/lib/time'
-import type { View } from '@/lib/pages'
+import { isOnFirst, type View } from '@/lib/pages'
 import type { Incident, Status } from '@/lib/types'
 import { Mark } from './severity'
 
@@ -19,16 +19,19 @@ export function AlertList(props: { status: Status; filter: Filter; view: View; c
   const { t } = useI18n()
   const open = status === 'open'
   const asked = useQuery(incidentsQuery(open, { ...filter, status }, view))
-  // It may have ended since, and its new list has not so many pages.
-  const none = asked.data?.length === 0 && view.page !== undefined
-  const first = useQuery({ ...incidentsQuery(open, { ...filter, status }, { sort: view.sort }), enabled: none })
-  const data = none ? first.data : asked.data
+  // It may have ended since, and then it is in another list.
+  const page = view.page !== undefined && !asked.isPlaceholderData ? asked.data : undefined
+  const left = page !== undefined && !page.some(({ id }) => id === current.id)
+  const start = { sort: view.sort }
+  const first = useQuery({ ...incidentsQuery(open, { ...filter, status }, start), enabled: left })
+  const moved = left && isOnFirst(current.id, page, first.data)
+  const data = moved ? first.data : asked.data
   const box = useRef<HTMLElement>(null)
   useSteps(box, true)
   const ready = data !== undefined
   useEffect(() => {
     box.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
-  }, [current.id, ready])
+  }, [current.id, ready, moved])
 
   return (
     <nav
@@ -45,7 +48,7 @@ export function AlertList(props: { status: Status; filter: Filter; view: View; c
               <Link
                 to="/alerts/$id"
                 params={{ id: String(incident.id) }}
-                search={{ ...filter, ...view }}
+                search={{ ...filter, ...(moved ? start : view) }}
                 data-step
                 aria-current={active ? 'page' : undefined}
                 activeProps={{ 'aria-current': active ? 'page' : undefined }}
