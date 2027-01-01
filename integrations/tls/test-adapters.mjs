@@ -272,6 +272,32 @@ test("cloudflare reads the notifications of its dashboard, and says what it leav
   });
 });
 
+test("the token is not sent in the clear", async () => {
+  const fromWorker = (env) =>
+    worker.fetch(
+      new Request("https://w.example/", {
+        method: "POST",
+        headers: { "cf-webhook-auth": "cf-secret" },
+        body: JSON.stringify({ alert_type: "ssl_expired", data: { hostname: "a.example" } }),
+      }),
+      { ...env, WEBHOOK_SECRET: "cf-secret" },
+    );
+  const fromServer = (env) =>
+    handleCtWebhook({ domain: "a.example", issuer: "X", fingerprint: "1" }, env);
+  for (const send of [fromWorker, fromServer]) {
+    await withMockFetch(async (calls) => {
+      const env = { ALERTFOLD_URL: "http://alertfold:8080", ALERTFOLD_TLS_TOKEN: "secret-token" };
+      await assert.rejects(send(env), /in the clear/);
+      await assert.rejects(send({ ...env, ALERTFOLD_URL: "http://127.example.com" }), /in the clear/);
+      assert.equal(calls.length, 0);
+      await send({ ...env, ALERTFOLD_ALLOW_HTTP: "true" });
+      await send({ ...env, ALERTFOLD_USE_HMAC: "true" });
+      await send({ ...env, ALERTFOLD_URL: "http://localhost:8080" });
+      assert.equal(calls.length, 3);
+    });
+  }
+});
+
 test("the servers work through a link, and say when a body is too large", async () => {
   const folder = mkdtempSync(join(tmpdir(), "alertfold-tls-"));
   const link = join(folder, "current");
@@ -344,6 +370,11 @@ test("aws acm handles real EventBridge schemas including ACM Certificate Availab
       issuer: "AMAZON_ISSUED",
     },
   ]);
+
+  const named = (type, detail) => normalizeAcmEvent({ "detail-type": type, detail })[0]?.domain;
+  const names = { CommonName: " ", FirstSubjectAlternativeName: "long.example.com" };
+  assert.equal(named("ACM Certificate Available", names), "long.example.com");
+  assert.throws(() => named("ACM Certificate Available", { CommonName: "" }), /without a domain/);
 
   // Another certificate with the same name does not close the alert of this one.
   const zoneOf = (type, id) =>
@@ -450,6 +481,17 @@ test("azure key vault supports real camelCase schema, vault extraction, CERT_DOM
   assert.equal(batch.normalized[1].status, "expired");
   assert.match(batch.normalized[1].detail, /CERT_DOMAIN_MAP/);
   assert.equal(batch.normalized[2].status, "ok");
+  const expiring = (data) =>
+    normalizeEventGridBatch(
+      [{ eventType: "Microsoft.KeyVault.CertificateNearExpiry", data: { objectName: "a", ...data } }],
+      NOW,
+    ).normalized[0];
+  assert.deepEqual(expiring({ EXP: String(expSeconds) }), expiring({ exp: expSeconds }));
+  assert.equal(expiring({ EXP: String(expSeconds) }).days_left, 5);
+  for (const exp of ["", "soon", "-1", "9".repeat(20), null, Number.NaN]) {
+    assert.equal(expiring({ exp }).expires_at, undefined, String(exp));
+    assert.equal(expiring({ exp }).days_left, undefined, String(exp));
+  }
   const odd = { eventType: "Microsoft.KeyVault.CertificateExpired", data: { objectName: "constructor" } };
   assert.equal(normalizeEventGridBatch([odd]).normalized[0].domain, "constructor");
 
@@ -617,11 +659,15 @@ test("ct log adapter handles wildcards, filters issuers, and serves HTTP", async
     assert.deepEqual(res, { status: 202, body: { forwarded: 1 } });
     assert.match(calls[0].init.headers["X-Hub-Signature-256"], /^sha256=[0-9a-f]{64}$/);
 
+    const unknown = await handleCtWebhook({ domain: "sub.example.com", issuer: "Unknown CA" }, env);
+    assert.equal(unknown.status, 422);
+    assert.equal(calls.length, 1);
+
     await withServer(createCtServer(env), async (base) => {
       const ok = await fetch(base, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ domain: "new.example.com", issuer: "Unknown CA" }),
+        body: JSON.stringify({ domain: "new.example.com", issuer: "Unknown CA", fingerprint: "1" }),
       });
       assert.equal(ok.status, 202);
     });

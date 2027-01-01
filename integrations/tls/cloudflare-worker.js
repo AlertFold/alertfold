@@ -6,6 +6,7 @@
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
 //   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
+//   ALERTFOLD_ALLOW_HTTP - optional "true" to send the token without encryption
 //   WEBHOOK_SECRET      - REQUIRED shared secret verified via cf-webhook-auth
 
 function parseDaysLeft(expiresAt, nowMs = Date.now()) {
@@ -145,6 +146,16 @@ async function hmacSha256Hex(secret, body) {
 }
 
 async function postToAlertfold(env, event) {
+  // The token is sent as it is, so it has to be encrypted unless it stays in this machine.
+  const { protocol, hostname } = new URL(env.ALERTFOLD_URL);
+  const isHere = /^(localhost|\[::1\]|127(\.\d+){3})$/.test(hostname);
+  const signs = env.ALERTFOLD_USE_HMAC === "true";
+  if (protocol !== "https:" && !isHere && !signs && env.ALERTFOLD_ALLOW_HTTP !== "true") {
+    throw new Error(
+      "ALERTFOLD_URL would send the token in the clear: use https://, ALERTFOLD_USE_HMAC, " +
+        "or ALERTFOLD_ALLOW_HTTP in a private network",
+    );
+  }
   const body = JSON.stringify(event);
   const headers = { "Content-Type": "application/json" };
   if (env.ALERTFOLD_USE_HMAC === "true") {

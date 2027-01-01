@@ -20,12 +20,10 @@ export function normalizeAcmEvent(event) {
   const detailType = String(event?.["detail-type"] ?? "");
   const account = event?.account ? String(event.account) : undefined;
   const region = event?.region ? String(event.region) : undefined;
-  const domain = String(
-    detail.CommonName ?? detail.FirstSubjectAlternativeName ?? detail.DomainName ?? "",
-  )
-    .trim()
-    .toLowerCase();
-  if (!domain) return [];
+  // The common name can be empty, as it has no room for the long ones.
+  const domain = [detail.CommonName, detail.FirstSubjectAlternativeName, detail.DomainName]
+    .map((name) => String(name ?? "").trim().toLowerCase())
+    .find(Boolean);
 
   let status;
   switch (detailType) {
@@ -45,6 +43,10 @@ export function normalizeAcmEvent(event) {
       break;
     default:
       return [];
+  }
+  // So that the Lambda fails, and it is seen and tried again, instead of being lost.
+  if (!domain) {
+    throw new Error(`${detailType} without a domain: ${event?.resources?.[0] ?? "no ARN"}`);
   }
 
   const normalized = {

@@ -121,6 +121,9 @@ export async function handleCtWebhook(payload, env = process.env) {
   if (certificateDomains(payload, payload?.issuance ?? payload ?? {}).length === 0) {
     return { status: 422, body: { error: "missing domain" } };
   }
+  if (normalized.some((event) => !event.fingerprint && !event.expires_at)) {
+    return { status: 422, body: { error: "missing what tells the certificate from others" } };
+  }
   for (const item of normalized) {
     await postToAlertfold(env, item);
   }

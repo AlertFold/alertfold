@@ -6,6 +6,8 @@
 //   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //                         (/api/v1/sources/NAME/events)
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
+//   ALERTFOLD_ALLOW_HTTP - optional "true" to send the token without encryption, as in a
+//                         private network
 //   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
 //   PORT                - optional listen port when run standalone (default 8080)
 
@@ -29,6 +31,16 @@ function hasSecretHeader(headers, secret) {
 }
 
 export async function postToAlertfold(env, payload) {
+  // The token is sent as it is, so it has to be encrypted unless it stays in this machine.
+  const { protocol, hostname } = new URL(env.ALERTFOLD_URL);
+  const isHere = /^(localhost|\[::1\]|127(\.\d+){3})$/.test(hostname);
+  const signs = env.ALERTFOLD_USE_HMAC === "true";
+  if (protocol !== "https:" && !isHere && !signs && env.ALERTFOLD_ALLOW_HTTP !== "true") {
+    throw new Error(
+      "ALERTFOLD_URL would send the token in the clear: use https://, ALERTFOLD_USE_HMAC, " +
+        "or ALERTFOLD_ALLOW_HTTP in a private network",
+    );
+  }
   const body = JSON.stringify(payload);
   const headers = { "Content-Type": "application/json" };
   if (env.ALERTFOLD_USE_HMAC === "true") {

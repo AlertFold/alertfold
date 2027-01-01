@@ -13,9 +13,12 @@
 
 import { createAdapterServer, postToAlertfold, serveIfMain } from "./shared.mjs";
 
-function unixSecondsToIso(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-  return new Date(value * 1000).toISOString();
+/** Milliseconds. Azure documents a number, and its example has a text with one. */
+function expiryOf(data) {
+  const value = data.exp ?? data.EXP;
+  const isNumber = typeof value === "number" || /^\d+$/.test(String(value ?? "").trim());
+  const ms = isNumber ? Number(value) * 1000 : Number.NaN;
+  return Number.isNaN(new Date(ms).getTime()) ? undefined : ms;
 }
 
 function mapStatus(eventType = "") {
@@ -90,10 +93,10 @@ export function normalizeEventGridBatch(events, nowMs = Date.now(), domainMap = 
     );
     const domain = String(mapped ?? certName).trim().toLowerCase();
 
-    const exp = typeof data.exp === "number" ? data.exp : data.EXP;
-    const expiresAt = typeof exp === "number" ? unixSecondsToIso(exp) : data.expires_at ?? undefined;
+    const expiresMs = expiryOf(data);
+    const expiresAt = expiresMs === undefined ? data.expires_at : new Date(expiresMs).toISOString();
     const daysLeft =
-      typeof exp === "number" ? Math.floor((exp * 1000 - nowMs) / 86_400_000) : undefined;
+      expiresMs === undefined ? undefined : Math.floor((expiresMs - nowMs) / 86_400_000);
 
     const event = {
       scope: "managed_kms",
