@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use crate::{
     actions, api, app::App, modules, playground, settings::SourceKind, sources,
@@ -141,18 +141,26 @@ async fn ingest(
     }) else {
         return unknown("unknown signature");
     };
-    // Only to who has a token, so nobody else can fill the log.
-    if target_name.is_none() && app.settings.per_source_only {
-        let error = format!("send to /api/v1/sources/{}/events", source.name);
-        warn!(source = source.name, error, "refused");
-        return (StatusCode::FORBIDDEN, error).into_response();
-    }
     // Each job is one, wherever it runs.
     let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);
     if copy.is_some_and(|copy| copy.chars().count() > MAX_COPY) {
         let error = format!("copy is longer than {MAX_COPY} characters");
         warn!(source = source.name, error, "refused");
         return (StatusCode::UNPROCESSABLE_ENTITY, error).into_response();
+    }
+    // Only for who has a token, so nobody else can fill the log.
+    if target_name.is_none() {
+        if app.settings.per_source_only {
+            let mut error = format!("send to /api/v1/sources/{}/events", source.name);
+            // Without it, the first copy that recovers would end the alert of all.
+            if let Some(copy) = copy {
+                error.push_str("?copy=");
+                error.extend(form_urlencoded::byte_serialize(copy.as_bytes()));
+            }
+            warn!(source = source.name, error, "refused");
+            return (StatusCode::FORBIDDEN, error).into_response();
+        }
+        debug!(source = source.name, copy, "sent to /api/v1/events");
     }
     let events = match sources::parse(source, text("x-github-event"), &body) {
         Ok(events) => events,

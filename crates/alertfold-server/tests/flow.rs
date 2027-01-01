@@ -960,6 +960,12 @@ async fn each_source_may_have_to_use_its_own_path() {
         error.to_string(),
         "Alertfold answered 403: send to /api/v1/sources/script/events"
     );
+    // Nor is the name of the copy lost.
+    let copy = running.client().copy("app 1&2");
+    assert_eq!(
+        copy.send(&failure()).await.unwrap_err().to_string(),
+        "Alertfold answered 403: send to /api/v1/sources/script/events?copy=app+1%262"
+    );
     // Who has no token learns nothing.
     let stranger = Client::new(&running.url(""), "x").send(&failure()).await;
     assert_eq!(
@@ -970,21 +976,21 @@ async fn each_source_may_have_to_use_its_own_path() {
     let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
     // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server-0123456789-0123
     let signature = "sha256=1663453fe35c762b192047b10ca1d6c7b801127b36945052c11ee1c4af44c72d";
-    for (path, status) in [
-        ("/api/v1/events", 403),
-        ("/api/v1/sources/code/events", 202),
-    ] {
+    let signed = async |path: &str| {
         let request = reqwest::Client::new()
             .post(running.url(path))
             .header("X-GitHub-Event", "secret_scanning_alert")
             .header("X-Hub-Signature-256", signature)
             .body(body);
-        assert_eq!(request.send().await.unwrap().status(), status, "{path}");
-    }
+        request.send().await.unwrap().status()
+    };
+    assert_eq!(signed("/api/v1/events").await, 403);
+    // Nothing that was refused is kept.
+    assert_eq!(running.read("incidents?open=true").await, json!([]));
 
+    assert_eq!(signed("/api/v1/sources/code/events").await, 202);
     let client = running.client().source("script").unwrap();
     client.send(&failure()).await.unwrap();
-    // Only what went to the paths of their own.
     calls(&running.webhook, 2).await;
 }
 
