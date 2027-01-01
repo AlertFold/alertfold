@@ -1,5 +1,5 @@
 {
-  "title": "Node pve-2 was fenced",
+  "title": "Successfully fenced node 'pve-2'",
   "message": "Cluster lost quorum contact with pve-2",
   "severity": "error",
   "timestamp": 1767312600,

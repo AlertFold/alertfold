@@ -1126,7 +1126,7 @@ address. It has to be `https://`, except for the same machine. In a private netw
 
 ## Proxmox VE (`kind = "proxmox"`)
 
-In Proxmox VE 8.3 or later, go to **Datacenter → Notifications → Notification Targets →
+It needs a version of Alertfold newer than 0.0.4. In Proxmox VE 8.3 or later, go to **Datacenter → Notifications → Notification Targets →
 Add → Webhook**:
 
 - **URL:** `https://alerts.example.com/api/v1/sources/proxmox/events`
@@ -1167,9 +1167,10 @@ token = { env = "ALERTFOLD_PROXMOX_TOKEN" }
 | Proxmox VE event (`fields.type`) | Nature | Severity | Behavior |
 |---|---|---|---|
 | `vzdump` (with `job-id`) | `task` | `critical` / `warning` | Opens on failure, resolves on next `info` success |
-| `vzdump` (manual, no `job-id`) | `task` | `critical` / `warning` | Notice (never cross-resolves unrelated manual runs) |
-| `replication` | `degradation` | `critical` / `warning` | Notice |
-| `fencing` | `outage` | `critical` | Notice |
+| `vzdump` (manual or **Run now**, no `job-id`) | `task` | `critical` / `warning` | Notice (never cross-resolves unrelated manual runs) |
+| `replication` | `degradation` | `critical` | Notice. Proxmox reports the first three failures, and then fewer |
+| `fencing` | `outage` | `critical` | Notice when fencing starts, and another when it succeeds |
+| `multipath` | `degradation`, or `task` if `info` | mapped from severity | Notice |
 | `package-updates` | `update` | `info` | Daily notice per host (UTC) |
 | `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
 | `system-mail` (clean ZFS scrub, `0 errors`) | `task` | `info` | Notice |
@@ -1208,8 +1209,9 @@ sites = ["pve.example.com"]
 
 From a `vzdump` hookscript attached via `script /usr/local/bin/vzdump-alertfold-hook.sh` in
 `/etc/pve/jobs.cfg`, ping the `jobs` source so a silent or disabled backup still alerts
-when `max_silence` expires. Keep the token in a root-only file (`chmod 600`), because
-`vzdump` doesn't inherit shell environment variables:
+when `max_silence` expires. `vzdump` doesn't inherit shell environment variables, so keep the
+token in a file. Only root can read those in `/etc/pve/priv/`, and every node of the cluster
+has them:
 
 ```sh
 #!/bin/sh
@@ -1234,6 +1236,10 @@ Note that `vzdump` calls `job-end` even when an individual guest fails (`backup-
 The `jobs` watchdog checks that the schedule ran; `kind = "proxmox"` reports guest and job
 failures.
 
+In a cluster, a job for all nodes runs the script on each of them, so install it on every
+node. Any of them would close the alert of the others: add a `[[sources.jobs]]` for each node,
+such as `vzdump-pve-1`, and report `job=vzdump-$(hostname)`.
+
 Add host monitoring with [Beszel](#beszel-kind--beszel) or
 [Alertmanager](#alertmanager-kind--alertmanager) (`node_exporter` /
 `prometheus-pve-exporter`) so `wait_for_server = true` can suppress downstream alerts while
@@ -1249,12 +1255,15 @@ for SSH and web UI brute-force alerts.
   `fencing` and `package-updates`) to use that single nature.
 - Proxmox doesn't send resolved events for `fencing`, `replication`, `package-updates`, or
   `system-mail`, so those are sent as notices.
+- A failed scheduled backup stays open until the schedule succeeds. Proxmox doesn't say which
+  job **Run now** belongs to, so its success doesn't close the alert.
 - `success_notices = true` sends an `info` notice for every successful run; route `info`
   quietly so routine backups don't wake you.
 
 ## Proxmox Backup Server (`kind = "pbs"`)
 
-In Proxmox Backup Server 3.3 or later, go to **Configuration → Notifications →
+It needs a version of Alertfold newer than 0.0.4. In Proxmox Backup Server 3.3 or later, go
+to **Configuration → Notifications →
 Notification Targets → Add → Webhook** and use the same template as Proxmox VE, pointing to
 `/api/v1/sources/pbs/events`:
 
@@ -1276,10 +1285,9 @@ Notification Targets → Add → Webhook** and use the same template as Proxmox 
   }
   ```
 
-Add a **Notification Matcher** targeting the webhook so events are sent. On existing
-datastores and tape jobs where `notification-mode` is unset (PBS 3.x defaults to
-`legacy-sendmail`), set `notification-mode` to `notification-system` so their events are
-routed through the matcher.
+Add a **Notification Matcher** targeting the webhook so events are sent. Check that
+`notification-mode` is `notification-system` in every datastore and tape job: with
+`legacy-sendmail`, which older versions use if it is unset, they only send email.
 
 ```toml
 [[sources]]
@@ -1292,9 +1300,11 @@ token = { env = "ALERTFOLD_PBS_TOKEN" }
 
 | PBS event (`fields.type`) | Nature | Severity | Behavior |
 |---|---|---|---|
-| `backup`, `prune`, `gc`, `sync`, `verification`, `tape-backup` | `task` | `critical` / `warning` | Opens on failure when `job-id` or `datastore` is present; resolves on next `info` success |
-| `backup`, `prune`, `gc`, `sync`, `verification`, `tape-backup` (manual) | `task` | `critical` / `warning` | Notice when neither `job-id` nor `datastore` is present |
-| `tape-load` | `task` | `warning` / `critical` | Notice |
+| `prune`, `sync`, `verify`, `tape-backup` (with `job-id`) | `task` | `critical` | Opens on failure, resolves on next `info` success |
+| `gc` | `task` | `critical` | The same, for each datastore |
+| `tape-backup` (manual, no `job-id`) | `task` | `critical` | Notice |
+| `tape-load` | `task` | `warning` | Notice |
+| `acme` (a certificate wasn't renewed) | `degradation` | `warning` / `critical` | Daily notice per host (UTC) |
 | `package-updates` | `update` | `info` | Daily notice per host (UTC) |
 | `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
 | `system-mail` (clean ZFS scrub, `0 errors`) | `task` | `info` | Notice |
@@ -1302,14 +1312,14 @@ token = { env = "ALERTFOLD_PBS_TOKEN" }
 | GUI **Test** (empty `fields`) | `task` | `info` | Notice |
 | Unrecognized `fields.type` | `task` | mapped from severity | Notice |
 
-For recurring PBS jobs, Alertfold prefers `job-id` over `datastore` when both are present
-so multiple verification or sync jobs sharing a datastore stay separate.
+Each job has its own alert, so several verification or sync jobs that share a datastore stay
+separate. The documentation of PBS calls `verify` `verification`: Alertfold accepts both.
 
 ### Complete Proxmox Backup Server onboarding stack
 
 Pair `kind = "pbs"` with the same companion sources used for Proxmox VE:
 
-- **Scheduled jobs (`kind = "jobs"`):** catch a backup or sync schedule that stops running.
+- **Scheduled jobs (`kind = "jobs"`):** catch a sync or verification schedule that stops running.
 - **Host monitoring (`beszel` or `alertmanager`):** CPU, memory, datastore disk usage, and
   node-down detection.
 - **External reachability (`gatus` or `uptimekuma`):** check PBS outside the watched host
@@ -1320,10 +1330,12 @@ Pair `kind = "pbs"` with the same companion sources used for Proxmox VE:
 
 ### Limitations
 
+- PBS doesn't send a notification for the backups that it receives. Proxmox VE reports them, as
+  `vzdump`. To know that other clients still send theirs, use `kind = "jobs"`.
 - Don't set `stale_after_hours` on `pbs`: PBS doesn't resend active alerts.
 - Don't set `nature` on `pbs` unless you want every event on that source (including
   `package-updates`) to use that single nature.
-- Frequent incremental backup or sync schedules with `success_notices = true` generate one
+- Frequent sync or prune schedules with `success_notices = true` generate one
   `info` notice per run. Route `info` quietly if you enable it.
 
 # Webhook destination

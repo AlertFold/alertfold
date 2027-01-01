@@ -134,6 +134,18 @@ port = 443                     # the default
 warn_days = 14                 # the default
 ```
 
+### Proxmox (`kind = "proxmox"` and `kind = "pbs"`)
+
+They need a version newer than 0.0.4. Proxmox VE and Proxmox Backup Server send them with a webhook target and a notification matcher. The body of the target is a template, with `timestamp` unquoted and the rest through `json`, which adds the quotes:
+
+```text
+{"title": {{ json title }}, "message": {{ json message }}, "severity": {{ json severity }}, "timestamp": {{ timestamp }}, "fields": {{ json fields }}}
+```
+
+- Scheduled backups, and the prune, sync, verify, garbage collection and tape jobs of PBS, open an alert when they fail and resolve it when they next succeed. The rest are notices.
+- `success_notices = true` in the source also sends an `info` notice for each success. It is off by default.
+- Proxmox says nothing of a backup that never ran: add a source of kind `jobs` for that.
+
 ## Reading and acting on alerts
 
 These endpoints serve the web interface and may change in any release. If `[web]` has a password, they use HTTP Basic authentication with its `username` (`admin` by default), not a source token.

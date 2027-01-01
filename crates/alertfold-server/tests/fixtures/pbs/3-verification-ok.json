@@ -1,10 +1,10 @@
 {
-  "title": "Verify datastore 'main' successful",
+  "title": "Verify Datastore 'main' successful",
   "message": "All snapshots verified",
   "severity": "info",
   "timestamp": 1767312000,
   "fields": {
-    "type": "verification",
+    "type": "verify",
     "hostname": "pbs-1",
     "job-id": "verify-main",
     "datastore": "main"

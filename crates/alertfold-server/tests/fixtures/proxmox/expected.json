@@ -95,7 +95,7 @@
       "source": "proxmox",
       "status": "notice",
       "summary": "Cluster lost quorum contact with pve-2",
-      "title": "Node pve-2 was fenced"
+      "title": "Successfully fenced node 'pve-2'"
     }
   ],
   "5-package-updates.json": [

@@ -33,7 +33,7 @@
         "hostname": "pbs-1",
         "job_id": "verify-main",
         "product": "pbs",
-        "type": "verification"
+        "type": "verify"
       },
       "links": [],
       "nature": "task",
@@ -43,7 +43,7 @@
       "source": "pbs",
       "status": "open",
       "summary": "Corrupt chunk detected in ct/101/2026-01-01T00:00:00Z",
-      "title": "Verify datastore 'main' failed"
+      "title": "Verify Datastore 'main' failed"
     }
   ],
   "3-verification-ok.json": [
@@ -61,7 +61,7 @@
         "hostname": "pbs-1",
         "job_id": "verify-main",
         "product": "pbs",
-        "type": "verification"
+        "type": "verify"
       },
       "links": [],
       "nature": "task",
@@ -71,7 +71,7 @@
       "source": "pbs",
       "status": "resolved",
       "summary": "Corrupt chunk detected in ct/101/2026-01-01T00:00:00Z",
-      "title": "Verify datastore 'main' failed"
+      "title": "Verify Datastore 'main' failed"
     }
   ],
   "4-gc-failed.json": [
@@ -98,7 +98,7 @@
       "source": "pbs",
       "status": "open",
       "summary": "I/O error while reading chunk index",
-      "title": "Garbage collection failed on datastore 'main'"
+      "title": "Garbage Collect Datastore 'main' failed"
     }
   ],
   "5-tape-load.json": [
@@ -124,7 +124,7 @@
       "source": "pbs",
       "status": "notice",
       "summary": "Waiting for media in drive0",
-      "title": "Please insert tape T0001"
+      "title": "Load Media 'T0001' request for drive 'drive0'"
     }
   ]
 }

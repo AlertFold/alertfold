@@ -87,82 +87,83 @@ fn parse(
     let day = at.strftime("%Y-%m-%d").to_string();
     let minute = at.strftime("%Y-%m-%dT%H:%M").to_string();
 
+    let hostname = field_str(&payload.fields, "hostname");
+    let event_type = field_str(&payload.fields, "type").map(|name| {
+        // The documentation of PBS says `verification`, and its code `verify`.
+        match name.to_ascii_lowercase().as_str() {
+            "verification" if product == Product::Pbs => "verify".to_owned(),
+            name => name.to_owned(),
+        }
+    });
     let title = payload.title.trim();
     let message = payload.message.trim();
-    let is_info = payload.severity.trim().eq_ignore_ascii_case("info");
-    let is_notice = payload.severity.trim().eq_ignore_ascii_case("notice");
-    let severity = map_severity(&payload.severity);
-    let hostname = field_str(&payload.fields, "hostname");
-    let host_key = hostname.map_or_else(|| "unknown".to_owned(), str::to_ascii_lowercase);
-    let event_type = field_str(&payload.fields, "type").map(str::to_ascii_lowercase);
-    let job_id = field_str(&payload.fields, "job-id");
-    let datastore = field_str(&payload.fields, "datastore");
-    let hash = short_hash(title, message);
-
     let ctx = Context {
         product,
         title,
         message,
         hostname,
+        host_key: hostname.map_or_else(|| "unknown".to_owned(), str::to_ascii_lowercase),
         event_type: event_type.as_deref(),
-        job_id,
-        datastore,
+        job_id: field_str(&payload.fields, "job-id"),
+        datastore: field_str(&payload.fields, "datastore"),
+        media_pool: field_str(&payload.fields, "media-pool"),
+        timestamp: payload.timestamp,
+        once: format!("{minute}-{}", short_hash(title, message)),
+        severity: Level::read(&payload.severity),
+        nature: default,
     };
+    let Context { host_key, once, .. } = &ctx;
 
     // Proxmox's GUI "Test" button sends empty `fields`. Emit a harmless notice
-    // instead of returning HTTP 422.
-    if payload.fields.is_empty() {
+    // instead of returning HTTP 422. A failure without them comes from a template
+    // that leaves them out, and is not a test.
+    if payload.fields.is_empty() && ctx.severity == Level::Info {
         let key = format!("{}/test/{}", product.kind(), payload.timestamp);
         let fallback = format!("Test notification from {}", product.display());
-        let details = ctx.details(
+        return Ok(vec![ctx.notice(
             key,
-            default.unwrap_or(Nature::Task),
+            Nature::Task,
             Severity::Info,
-            if title.is_empty() { &fallback } else { title },
-        );
-        return Ok(vec![Event::Notice(details)]);
+            &fallback,
+        )]);
     }
 
-    let kind_name = event_type.as_deref().unwrap_or("unknown");
+    let kind_name = ctx.event_type.unwrap_or("unknown");
     if is_recurring_job(product, kind_name) {
-        let identifier = match product {
-            Product::Pve => job_id,
-            Product::Pbs => job_id.or(datastore),
-        };
-        return Ok(recurring_job(
-            &ctx,
-            kind_name,
-            identifier,
-            &host_key,
-            payload.timestamp,
-            &minute,
-            &hash,
-            severity,
-            is_info,
-            is_notice,
-            default,
-            success_notices,
-        ));
+        return Ok(recurring_job(&ctx, kind_name, success_notices));
     }
 
-    let (nature, mapped_severity, key) = match (product, kind_name) {
+    let severity = ctx.severity.known();
+    let (nature, severity, key) = match (product, kind_name) {
         (Product::Pve, "fencing") => (
             Nature::Outage,
             Severity::Critical,
-            format!("{host_key}/fencing/{minute}-{hash}"),
+            format!("{host_key}/fencing/{once}"),
         ),
         (Product::Pve, "replication") => (
             Nature::Degradation,
             severity.unwrap_or(Severity::Warning),
-            format!("{host_key}/replication/{minute}-{hash}"),
+            format!("{host_key}/replication/{once}"),
+        ),
+        // A path to the storage was lost, or is back.
+        (Product::Pve, "multipath") => (
+            match ctx.severity {
+                Level::Info | Level::Notice => Nature::Task,
+                _ => Nature::Degradation,
+            },
+            severity.unwrap_or(Severity::Warning),
+            format!("{host_key}/multipath/{once}"),
         ),
         (Product::Pbs, "tape-load") => (
             Nature::Task,
-            match severity {
-                Some(Severity::Critical) => Severity::Critical,
-                _ => Severity::Warning,
-            },
-            format!("{host_key}/tape-load/{minute}-{hash}"),
+            severity.unwrap_or(Severity::Info).max(Severity::Warning),
+            format!("{host_key}/tape-load/{once}"),
+        ),
+        // It is only sent when a renewal fails, and PBS says that it is `info`.
+        (Product::Pbs, "acme") => (
+            Nature::Degradation,
+            severity.unwrap_or(Severity::Info).max(Severity::Warning),
+            format!("{host_key}/acme/{day}"),
         ),
         (_, "package-updates") => (
             Nature::Update,
@@ -170,28 +171,48 @@ fn parse(
             format!("{host_key}/package-updates/{day}"),
         ),
         (_, "system-mail") => {
-            let (nature, mail_severity) = classify_system_mail(title, message, severity);
-            (
-                nature,
-                mail_severity,
-                format!("{host_key}/system-mail/{minute}-{hash}"),
-            )
+            let (nature, severity) = classify_system_mail(title, message, severity);
+            (nature, severity, format!("{host_key}/system-mail/{once}"))
         }
         _ => (
             Nature::Task,
             severity.unwrap_or(Severity::Info),
-            format!("{host_key}/{kind_name}/{minute}-{hash}"),
+            format!("{host_key}/{kind_name}/{once}"),
         ),
     };
-
     let fallback = format!("{} notification: {kind_name}", product.display());
-    let details = ctx.details(
-        key,
-        default.unwrap_or(nature),
-        mapped_severity,
-        if title.is_empty() { &fallback } else { title },
-    );
-    Ok(vec![Event::Notice(details)])
+    Ok(vec![ctx.notice(key, nature, severity, &fallback)])
+}
+
+/// How bad Proxmox says that it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Unknown,
+}
+
+impl Level {
+    fn read(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "info" => Self::Info,
+            "notice" => Self::Notice,
+            "warning" => Self::Warning,
+            "error" => Self::Error,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn known(self) -> Option<Severity> {
+        match self {
+            Self::Info | Self::Notice => Some(Severity::Info),
+            Self::Warning => Some(Severity::Warning),
+            Self::Error => Some(Severity::Critical),
+            Self::Unknown => None,
+        }
+    }
 }
 
 struct Context<'a> {
@@ -199,14 +220,32 @@ struct Context<'a> {
     title: &'a str,
     message: &'a str,
     hostname: Option<&'a str>,
+    host_key: String,
     event_type: Option<&'a str>,
     job_id: Option<&'a str>,
     datastore: Option<&'a str>,
+    media_pool: Option<&'a str>,
+    timestamp: i64,
+    /// The same for one that is sent again, and another for any other.
+    once: String,
+    severity: Level,
+    /// The nature that the configuration gives to all of them.
+    nature: Option<Nature>,
 }
 
 impl Context<'_> {
-    fn details(&self, key: String, nature: Nature, severity: Severity, title: &str) -> Details {
-        let mut details = Details::new(key, nature, severity, title)
+    fn notice(&self, key: String, nature: Nature, severity: Severity, fallback: &str) -> Event {
+        Event::Notice(self.details(key, nature, severity, fallback))
+    }
+
+    /// `fallback` is the title, if it has none.
+    fn details(&self, key: String, nature: Nature, severity: Severity, fallback: &str) -> Details {
+        let title = if self.title.is_empty() {
+            fallback
+        } else {
+            self.title
+        };
+        let mut details = Details::new(key, self.nature.unwrap_or(nature), severity, title)
             .summary(self.message)
             .label("product", self.product.label());
         if let Some(event_type) = self.event_type {
@@ -224,87 +263,51 @@ impl Context<'_> {
         if let Some(datastore) = self.datastore {
             details = details.label("datastore", datastore);
         }
+        if let Some(media_pool) = self.media_pool {
+            details = details.label("media_pool", media_pool);
+        }
         details.clamp()
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn recurring_job(
-    ctx: &Context<'_>,
-    kind_name: &str,
-    identifier: Option<&str>,
-    host_key: &str,
-    timestamp: i64,
-    minute: &str,
-    hash: &str,
-    severity: Option<Severity>,
-    is_info: bool,
-    is_notice: bool,
-    default: Option<Nature>,
-    success_notices: bool,
-) -> Vec<Event> {
+fn recurring_job(ctx: &Context<'_>, kind_name: &str, success_notices: bool) -> Vec<Event> {
+    let Context { host_key, once, .. } = ctx;
     let fallback = format!("{} {kind_name} job", ctx.product.display());
-    let title = if ctx.title.is_empty() {
-        &fallback
-    } else {
-        ctx.title
+    let notice = |key, severity| ctx.notice(key, Nature::Task, severity, &fallback);
+    let failed = ctx.severity.known().unwrap_or(Severity::Warning);
+
+    // Garbage collection is of a datastore, and has no job. For the others, a run without
+    // `job-id` was started by hand.
+    let id = match kind_name {
+        "gc" => ctx.job_id.or(ctx.datastore),
+        _ => ctx.job_id,
     };
-    let nature = default.unwrap_or(Nature::Task);
-    let is_ok = is_info;
+    let Some(id) = id else {
+        // A notice, so unrelated manual runs never cross-resolve each other.
+        if ctx.severity == Level::Info && !success_notices {
+            return Vec::new();
+        }
+        return vec![notice(format!("{host_key}/{kind_name}/{once}"), failed)];
+    };
 
-    if let Some(id) = identifier {
-        let key = format!("{host_key}/{kind_name}/{id}");
-        if is_ok {
-            let mut events = vec![Event::resolved(key.clone())];
+    let key = format!("{host_key}/{kind_name}/{id}");
+    match ctx.severity {
+        Level::Info => {
+            let ok = format!("{key}/ok/{}", ctx.timestamp);
+            let mut events = vec![Event::resolved(key)];
             if success_notices {
-                let ok_key = format!("{key}/ok/{timestamp}");
-                events.push(Event::Notice(ctx.details(
-                    ok_key,
-                    nature,
-                    Severity::Info,
-                    title,
-                )));
+                events.push(notice(ok, Severity::Info));
             }
-            return events;
+            events
         }
-        if is_notice {
-            let notice_key = format!("{key}/notice/{minute}-{hash}");
-            return vec![Event::Notice(ctx.details(
-                notice_key,
-                nature,
-                Severity::Info,
-                title,
-            ))];
-        }
-        return vec![Event::Firing(ctx.details(
+        Level::Notice => vec![notice(format!("{key}/notice/{once}"), Severity::Info)],
+        _ => vec![Event::Firing(ctx.details(
             key,
-            nature,
-            severity.unwrap_or(Severity::Warning),
-            title,
-        ))];
+            Nature::Task,
+            failed,
+            &fallback,
+        ))],
     }
-
-    // Manual runs often omit `job-id`. Emit a notice so unrelated manual runs
-    // never cross-resolve each other.
-    let key = format!("{host_key}/{kind_name}/{minute}-{hash}");
-    if is_ok {
-        return if success_notices {
-            vec![Event::Notice(ctx.details(
-                key,
-                nature,
-                Severity::Info,
-                title,
-            ))]
-        } else {
-            Vec::new()
-        };
-    }
-    vec![Event::Notice(ctx.details(
-        key,
-        nature,
-        severity.unwrap_or(Severity::Warning),
-        title,
-    ))]
 }
 
 fn is_recurring_job(product: Product, kind_name: &str) -> bool {
@@ -312,17 +315,8 @@ fn is_recurring_job(product: Product, kind_name: &str) -> bool {
         Product::Pve => kind_name == "vzdump",
         Product::Pbs => matches!(
             kind_name,
-            "backup" | "prune" | "gc" | "sync" | "verification" | "tape-backup"
+            "prune" | "gc" | "sync" | "verify" | "tape-backup"
         ),
-    }
-}
-
-fn map_severity(value: &str) -> Option<Severity> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "error" => Some(Severity::Critical),
-        "warning" => Some(Severity::Warning),
-        "info" | "notice" => Some(Severity::Info),
-        _ => None,
     }
 }
 
@@ -357,6 +351,11 @@ fn classify_system_mail(
     let title_lower = title.to_ascii_lowercase();
     let body_lower = message.to_ascii_lowercase();
     let combined = format!("{title_lower}\n{body_lower}");
+
+    // What `smartd -M test` and `mdadm --test` send.
+    if combined.contains("smart error (emailtest)") || combined.contains("testmessage event") {
+        return (Nature::Task, Severity::Info);
+    }
 
     let is_storage = ["smartd", "smart", "zfs", "zpool", "zed", "mdadm"]
         .iter()
@@ -663,14 +662,14 @@ mod tests {
     }
 
     #[test]
-    fn pbs_prefers_job_id_over_datastore_and_falls_back_to_datastore() {
+    fn pbs_goes_by_job_and_garbage_collection_by_datastore() {
         let verify_fail = json!({
             "title": "Verify datastore 'main' failed",
             "message": "corrupt chunk",
             "severity": "error",
             "timestamp": 1_767_225_600,
             "fields": {
-                "type": "verification",
+                "type": "verify",
                 "hostname": "pbs-1",
                 "job-id": "verify-main",
                 "datastore": "main"
@@ -679,7 +678,7 @@ mod tests {
         let Event::Firing(v) = pbs(verify_fail, false).remove(0) else {
             panic!("expected firing");
         };
-        assert_eq!(v.key, "pbs-1/verification/verify-main");
+        assert_eq!(v.key, "pbs-1/verify/verify-main");
         assert_eq!(v.labels["product"], "pbs");
         assert_eq!(v.labels["datastore"], "main");
 
@@ -729,6 +728,100 @@ mod tests {
             panic!("expected notice");
         };
         assert_eq!((t.nature, t.severity), (Nature::Task, Severity::Warning));
+    }
+
+    fn event(kind: &str, severity: &str, fields: Value) -> Value {
+        let mut event = json!({
+            "title": format!("About {kind}"),
+            "message": "Details",
+            "severity": severity,
+            "timestamp": 1_767_225_600,
+            "fields": { "type": kind, "hostname": "h-1" }
+        });
+        let all = event["fields"].as_object_mut().unwrap();
+        all.extend(fields.as_object().unwrap().clone());
+        event
+    }
+
+    fn notice(events: Vec<Event>) -> Details {
+        match <[Event; 1]>::try_from(events) {
+            Ok([Event::Notice(details)]) => details,
+            other => panic!("expected one notice, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_verification_has_two_names_and_one_key() {
+        let job = json!({ "job-id": "v-1", "datastore": "main" });
+        for (failed, fine) in [("verify", "verification"), ("verification", "verify")] {
+            let Event::Firing(details) = pbs(event(failed, "error", job.clone()), false).remove(0)
+            else {
+                panic!("expected firing");
+            };
+            assert_eq!(
+                pbs(event(fine, "info", job.clone()), false),
+                vec![Event::resolved(details.key)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_manual_tape_backup_says_nothing_of_the_others_of_its_datastore() {
+        let manual = json!({ "datastore": "main", "media-pool": "weekly" });
+        let failed = notice(pbs(event("tape-backup", "error", manual.clone()), false));
+        assert_eq!(failed.severity, Severity::Critical);
+        assert_eq!(failed.labels["media_pool"], "weekly");
+        assert!(pbs(event("tape-backup", "info", manual), false).is_empty());
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_renewed_is_not_routine() {
+        let acme = notice(pbs(event("acme", "info", json!({})), false));
+        assert_eq!(
+            (acme.nature, acme.severity),
+            (Nature::Degradation, Severity::Warning)
+        );
+    }
+
+    #[test]
+    fn a_storage_path_is_lost_and_comes_back() {
+        for (severity, expected) in [
+            ("error", (Nature::Degradation, Severity::Critical)),
+            ("warning", (Nature::Degradation, Severity::Warning)),
+            ("info", (Nature::Task, Severity::Info)),
+        ] {
+            let path = notice(pve(event("multipath", severity, json!({})), false));
+            assert_eq!((path.nature, path.severity), expected);
+        }
+    }
+
+    #[test]
+    fn a_failure_without_fields_is_not_a_test() {
+        let bare = json!({
+            "title": "vzdump backup status (pve-1): backup failed",
+            "message": "VM 100 failed",
+            "severity": "error",
+            "timestamp": 1_767_225_600
+        });
+        let details = notice(pve(bare, false));
+        assert_eq!(details.severity, Severity::Critical);
+        assert!(!details.key.contains("/test/"));
+    }
+
+    #[test]
+    fn a_test_of_the_disk_tools_is_not_a_broken_disk() {
+        for title in [
+            "SMART error (EmailTest) detected on host: pve-1",
+            "TestMessage event on /dev/md0:pve-1",
+        ] {
+            let mut mail = event("system-mail", "unknown", json!({}));
+            mail["title"] = title.into();
+            let details = notice(pve(mail, false));
+            assert_eq!(
+                (details.nature, details.severity),
+                (Nature::Task, Severity::Info)
+            );
+        }
     }
 
     #[test]

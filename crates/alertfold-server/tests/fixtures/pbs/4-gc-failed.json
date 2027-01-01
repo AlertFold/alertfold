@@ -1,5 +1,5 @@
 {
-  "title": "Garbage collection failed on datastore 'main'",
+  "title": "Garbage Collect Datastore 'main' failed",
   "message": "I/O error while reading chunk index",
   "severity": "error",
   "timestamp": 1767312600,
