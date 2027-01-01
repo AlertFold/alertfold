@@ -88,6 +88,7 @@ mod tests {
             servers: Vec::new(),
             pages: crate::settings::Pages::default(),
             demo: false,
+            per_source_only: false,
         }
     }
 

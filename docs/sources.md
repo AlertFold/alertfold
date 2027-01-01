@@ -9,7 +9,7 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 |---|---|
 | 202 | The alert was stored and will be delivered |
 | 401 | The token or signature doesn't match any source |
-| 403 | The source isn't allowed to send alerts of this nature |
+| 403 | The source isn't allowed to send alerts of this nature, or has to use its own path |
 | 413 | The request is larger than 16 MB |
 | 422 | The request couldn't be parsed. The response body explains why |
 
@@ -18,9 +18,17 @@ You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the sour
 signature of that source, accepts the same `?copy=NAME` query parameter, and returns `401`
 if `{name}` doesn't exist or doesn't match the credentials.
 
-`/api/v1/events` still accepts every source. To accept only per-source paths, block it in
-your reverse proxy, but first change the URL in every tool that uses it, or its alerts
-will stop arriving. Rust programs need `.source("name")` in the `alertfold-sdk` client.
+`/api/v1/events` still accepts every source. To accept only per-source paths, set
+`per_source_only = true` at the top of the configuration, before any table. Both the
+setting and the paths need a version newer than 0.0.4.
+
+Change the URL in every tool first, and keep its `?copy=NAME` if it has one. Rust programs
+need `.source("name")` in the `alertfold-sdk` client. To see which sources still use
+`/api/v1/events`, run Alertfold for a while with the environment variable
+`RUST_LOG=info,alertfold=debug`: each request there writes `sent to /api/v1/events` with
+the name of the source to the log. With the setting on, Alertfold refuses those requests
+with `403` and the path to use, and writes a warning. **Those alerts are lost** unless the
+tool sends them again, and GitHub, for example, doesn't.
 
 ## Custom events (`kind = "events"`)
 

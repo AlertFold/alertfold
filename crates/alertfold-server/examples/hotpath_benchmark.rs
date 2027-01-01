@@ -130,6 +130,7 @@ fn settings(sources: Vec<Source>) -> Settings {
         }],
         pages: Pages::default(),
         demo: false,
+        per_source_only: false,
     }
 }
 
