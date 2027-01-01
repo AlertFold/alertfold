@@ -335,12 +335,11 @@ def post(url, token, event):
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.path not in ("", "/")
         or parsed.query
         or parsed.fragment
     ):
-        sys.exit(f"Invalid Alertfold URL: {url}")
-    base_path = parsed.path.rstrip("/")
-    target_path = f"{base_path}/api/v1/events"
+        sys.exit(f"Invalid Alertfold URL, which is like https://alerts.example.com: {url}")
     conn_cls = (
         http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
@@ -348,7 +347,7 @@ def post(url, token, event):
     try:
         conn.request(
             "POST",
-            target_path,
+            "/api/v1/events",
             body=json.dumps(event).encode(),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
