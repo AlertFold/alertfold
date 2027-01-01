@@ -1176,22 +1176,11 @@ impl Store for Sqlite {
     }
 
     async fn prune(&self, before: Timestamp) -> Result<usize> {
-        self.run(move |t| {
-            let before = before.as_millisecond();
-            let deleted = t
-                .prepare_cached(
-                    "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1
-                     AND (resolved_at IS NULL OR resolved_at < ?1)",
-                )?
-                .execute(params![before])?;
-            t.prepare_cached(
-                "DELETE FROM shared_messages WHERE joined_at < ?1 AND NOT EXISTS (
-                     SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
-            )?
-            .execute(params![before])?;
-            Ok(deleted)
-        })
-        .await
+        self.run(move |t| delete_ended(t, before, false)).await
+    }
+
+    async fn give_up(&self, before: Timestamp) -> Result<usize> {
+        self.run(move |t| delete_ended(t, before, true)).await
     }
 
     async fn keep_checks(&self, source: &str, sites: Vec<Reading>, now: Timestamp) -> Result<()> {
@@ -3180,6 +3169,25 @@ fn told(
     Ok(())
 }
 
+fn delete_ended(t: &Transaction<'_>, before: Timestamp, waiting: bool) -> Result<usize> {
+    let before = before.as_millisecond();
+    let deleted = t
+        .prepare_cached(
+            "DELETE FROM incidents WHERE status <> 'open' AND last_seen < ?1
+                 AND (resolved_at IS NULL OR resolved_at < ?1)
+                 AND (?2 OR NOT EXISTS (
+                     SELECT 1 FROM known_deliveries d WHERE d.incident_id = incidents.id
+                         AND (d.revision < incidents.revision OR d.late_at IS NOT NULL)))",
+        )?
+        .execute(params![before, waiting])?;
+    t.prepare_cached(
+        "DELETE FROM shared_messages WHERE joined_at < ?1 AND NOT EXISTS (
+             SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
+    )?
+    .execute(params![before])?;
+    Ok(deleted)
+}
+
 fn tally(row: &Row<'_>) -> rusqlite::Result<Tally> {
     Ok(Tally {
         status: required(row, "status", status)?,
@@ -3968,11 +3976,11 @@ mod tests {
                 .await
                 .unwrap()
         };
-        store.prune(at(10)).await.unwrap();
+        store.give_up(at(10)).await.unwrap();
         let left: i64 = count().await;
         assert_eq!(left, 1);
         send(&store, Event::resolved("a"), 1).await;
-        store.prune(at(10)).await.unwrap();
+        store.give_up(at(10)).await.unwrap();
         let left: i64 = count().await;
         assert_eq!(left, 0);
     }
@@ -3984,7 +3992,7 @@ mod tests {
         share(&store, "", 0).await;
         let group = crate::store::suite::next_group(&store, 0).await.unwrap();
         send(&store, Event::resolved("db-1"), 1).await;
-        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        assert_eq!(store.give_up(at(10)).await.unwrap(), 1);
         store
             .group_delivered("ops", group, vec!["m1".into()], at(10))
             .await
@@ -4010,7 +4018,7 @@ mod tests {
         )
         .await;
         share(&store, "", 2).await;
-        assert_eq!(store.prune(at(10)).await.unwrap(), 1);
+        assert_eq!(store.give_up(at(10)).await.unwrap(), 1);
         store
             .group_delivered("ops", group, vec!["m1".into()], at(10))
             .await

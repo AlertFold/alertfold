@@ -430,8 +430,12 @@ pub trait Store: Send + Sync {
 
     async fn last_event(&self, source: &str) -> Result<Option<Timestamp>>;
 
-    /// Deletes what ended before `before`. An open incident is never deleted.
+    /// Deletes what ended before `before`, unless some destination still has to hear of
+    /// it. An open incident is never deleted.
     async fn prune(&self, before: Timestamp) -> Result<usize>;
+
+    /// The same, also what some destination never heard of. Returns how many.
+    async fn give_up(&self, before: Timestamp) -> Result<usize>;
 
     /// Keeps what a source says of some websites, which it said at `now`. A check that is
     /// already there is the same one. Of a website that is not new for the source, those

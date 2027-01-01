@@ -52,6 +52,8 @@ use crate::{
 
 type Hash = [u8; 32];
 
+/// How much longer than the others what could not be delivered is kept.
+const UNDELIVERED: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// How long a copy that reported something can be silent once it is over for another one.
 /// More than a day, for those that repeat what is going on once a day.
 const LEFT_AFTER: SignedDuration = SignedDuration::from_hours(48);
@@ -693,6 +695,12 @@ async fn prune(store: Arc<dyn Store>, days: u32, mut stop: watch::Receiver<bool>
             Ok(0) => {}
             Ok(count) => info!(count, "deleted old incidents"),
             Err(error) => warn!(%error, "cannot delete old incidents"),
+        }
+        let before_that = before.checked_sub(UNDELIVERED).unwrap_or(Timestamp::MIN);
+        match store.give_up(before_that).await {
+            Ok(0) => {}
+            Ok(count) => warn!(count, "deleted old incidents that could not be delivered"),
+            Err(error) => warn!(%error, "cannot delete old incidents that were not delivered"),
         }
         if let Err(error) = store.prune_checks(before, Timestamp::now()).await {
             warn!(%error, "cannot delete old checks");

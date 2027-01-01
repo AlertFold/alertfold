@@ -58,6 +58,9 @@ macro_rules! store_suite {
             a_shared_message_goes_on_only_with_what_is_left,
             a_notice_that_changes_is_only_for_who_may_hear_of_it,
             only_what_ended_is_pruned,
+            what_somebody_has_to_hear_of_is_not_pruned,
+            a_group_that_waits_is_not_pruned,
+            what_is_left_for_later_is_not_pruned,
             what_went_quiet_is_kept_from_when_it_was_closed,
             filters_combine,
             only_an_open_incident_of_the_destination_can_be_acted_on,
@@ -1063,9 +1066,130 @@ pub async fn only_what_ended_is_pruned<S: Store>(new: impl AsyncFn() -> S) {
     .await;
     send(&store, Event::Notice(details("old", Severity::Info)), 0).await;
     send(&store, Event::Notice(details("new", Severity::Info)), 100).await;
+    while told(&store, 100).await.is_some() {}
     assert_eq!(store.prune(at(50)).await.unwrap(), 1);
     let titles: Vec<_> = all(&store).await.into_iter().map(|i| i.title).collect();
     assert_eq!(titles, ["open is down", "new is down"]);
+}
+
+pub async fn what_somebody_has_to_hear_of_is_not_pruned<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let to_both = async |event, second| {
+        let routed = Routed {
+            copy: None,
+            hosts: Default::default(),
+            event,
+            destinations: vec!["ops".into(), "down".into()],
+        };
+        let sent = store.ingest("test", vec![routed], at(second)).await;
+        sent.unwrap();
+    };
+    let next = async |second| {
+        let next = store.next_pending("down", Arc::default(), at(second)).await;
+        match next.unwrap()? {
+            Next::One(one) => Some(*one),
+            Next::Group(group) => panic!("{group:?}"),
+        }
+    };
+    to_both(Event::Firing(details("end", Severity::Critical)), 0).await;
+    let first = next(0).await.unwrap();
+    store
+        .delivered("down", &first, vec!["m1".into()])
+        .await
+        .unwrap();
+    // From here on, it does not take anything.
+    to_both(Event::resolved("end"), 1).await;
+    to_both(Event::Firing(details("whole", Severity::Warning)), 1).await;
+    to_both(Event::resolved("whole"), 2).await;
+    to_both(Event::Notice(details("notice", Severity::Info)), 2).await;
+    while let Some(one) = next(2).await {
+        let of = vec![(one.incident.id, one.incident.severity)];
+        let failed = store.failed("down", of, "no".into(), at(200));
+        failed.await.unwrap();
+    }
+    while told(&store, 2).await.is_some() {}
+    send(&store, Event::Notice(details("heard", Severity::Info)), 3).await;
+    told(&store, 3).await.unwrap();
+
+    assert_eq!(store.prune(at(100)).await.unwrap(), 1);
+    assert_eq!(all(&store).await.len(), 3);
+    let mut heard = Vec::new();
+    while let Some(one) = next(200).await {
+        store.delivered("down", &one, vec![]).await.unwrap();
+        heard.push((one.incident.title, one.incident.status, one.told.is_some()));
+        // Only what was told goes.
+        assert_eq!(store.prune(at(100)).await.unwrap(), 1);
+    }
+    heard.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        heard,
+        [
+            ("end is down".to_owned(), Status::Resolved, true),
+            ("notice is down".to_owned(), Status::Notice, false),
+            ("whole is down".to_owned(), Status::Resolved, false),
+        ]
+    );
+    assert!(all(&store).await.is_empty());
+
+    // It does not wait for ever, but what is open stays.
+    to_both(Event::Notice(details("lost", Severity::Info)), 300).await;
+    to_both(Event::Notice(details("newer", Severity::Info)), 400).await;
+    to_both(Event::Firing(details("open", Severity::Info)), 300).await;
+    assert_eq!(store.prune(at(350)).await.unwrap(), 0);
+    assert_eq!(store.give_up(at(350)).await.unwrap(), 1);
+    let titles: Vec<_> = all(&store).await.into_iter().map(|i| i.title).collect();
+    assert_eq!(titles, ["open is down", "newer is down"]);
+}
+
+pub async fn a_group_that_waits_is_not_pruned<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    for key in ["db-1", "db-2"] {
+        send(&store, Event::Firing(details(key, Severity::Warning)), 0).await;
+    }
+    share(&store, "", 0).await;
+    let group = next_group(&store, 0).await.unwrap();
+    let id = group.id;
+    store
+        .group_delivered("ops", group, vec!["m1".into()], at(0))
+        .await
+        .unwrap();
+    for key in ["db-1", "db-2"] {
+        send(&store, Event::resolved(key), 1).await;
+    }
+    assert_eq!(store.prune(at(10)).await.unwrap(), 0);
+    let group = next_group(&store, 10).await.unwrap();
+    assert_eq!((group.id, group.members.len()), (id, 2));
+    assert_eq!(group.refs, ["m1"]);
+    store
+        .group_delivered("ops", group, vec!["m1".into()], at(10))
+        .await
+        .unwrap();
+    assert_eq!(store.prune(at(10)).await.unwrap(), 2);
+}
+
+pub async fn what_is_left_for_later_is_not_pruned<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    send(&store, Event::Firing(details("db-1", Severity::Warning)), 0).await;
+    told(&store, 0).await.unwrap();
+    send(&store, Event::resolved("db-1"), 1).await;
+    // It is unstable, so its end is only told if it lasts.
+    let mut end = pending(&store, 1).await.unwrap();
+    end.tell_at = Some(at(100));
+    store
+        .delivered("ops", &end, vec!["m1".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(store.prune(at(50)).await.unwrap(), 0);
+    assert!(pending(&store, 99).await.is_none());
+    let mut end = pending(&store, 100).await.unwrap();
+    assert!(end.due);
+    end.tell_at = None;
+    store
+        .delivered("ops", &end, vec!["m1".into()])
+        .await
+        .unwrap();
+    assert_eq!(store.prune(at(50)).await.unwrap(), 1);
 }
 
 pub async fn what_went_quiet_is_kept_from_when_it_was_closed<S: Store>(new: impl AsyncFn() -> S) {
@@ -1382,7 +1506,7 @@ pub async fn what_is_silenced_and_ends_on_its_way_is_told_only_if_it_arrived<S: 
     let store = new().await;
     send(&store, Event::Notice(details("n", Severity::Info)), 0).await;
     let notice = pending(&store, 0).await.unwrap();
-    assert_eq!(store.prune(at(1)).await.unwrap(), 1);
+    assert_eq!(store.give_up(at(1)).await.unwrap(), 1);
     store
         .delivered("ops", &notice, vec!["m1".into()])
         .await
@@ -1726,7 +1850,7 @@ pub async fn the_history_says_what_happened<S: Store>(new: impl AsyncFn() -> S) 
     assert!(changes[4].author.is_some());
 
     // It goes with its incident.
-    store.prune(at(5_000)).await.unwrap();
+    store.give_up(at(5_000)).await.unwrap();
     assert!(store.changes(id).await.unwrap().is_empty());
 }
 
