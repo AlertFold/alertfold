@@ -61,7 +61,11 @@ curl https://alerts.example.com/api/v1/events \
 ```
 
 For Rust programs, use the [`alertfold-sdk`](../crates/alertfold-sdk) crate. It sends to
-`/api/v1/events`, or to the path of one source with `Client::new(…).source("name")`.
+`/api/v1/events`, or to the path of one source with `Client::new(…).source("name")`. Versions
+newer than 0.0.5 try again for about half a minute if Alertfold can't be reached.
+
+Any other program can also send the same event again if it isn't sure that it arrived.
+Repeating it doesn't notify anyone twice.
 
 ### Event format
 

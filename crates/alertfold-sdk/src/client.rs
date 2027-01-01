@@ -1,6 +1,13 @@
 use std::{fmt, time::Duration};
 
+use reqwest::StatusCode;
+
 use crate::{Event, Invalid};
+
+/// With the waits, half a minute: Alertfold is down for a few seconds while it is updated.
+const RETRIES: u32 = 5;
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// Sends events to one Alertfold server, as one source.
 #[derive(Clone)]
@@ -10,16 +17,30 @@ pub struct Client {
     source: Option<String>,
     copy: Option<String>,
     token: String,
+    retries: u32,
+    first_wait: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("could not reach Alertfold")]
     Transport(#[from] reqwest::Error),
-    /// Sending the same events again would get the same answer, unless the
-    /// status is 5xx.
+    /// Also if the answer is not the one of Alertfold, such as that of a login page in front
+    /// of it.
     #[error("Alertfold answered {status}: {message}")]
     Rejected { status: u16, message: String },
+}
+
+impl ClientError {
+    /// If the same events may be accepted in a moment.
+    fn may_pass(&self) -> bool {
+        match self {
+            // Not if the address or the token cannot even be sent.
+            Self::Transport(error) => !error.is_builder(),
+            // A proxy may answer 404 while there is no Alertfold behind it.
+            Self::Rejected { status, .. } => matches!(status, 404 | 408 | 429 | 500..),
+        }
+    }
 }
 
 impl Client {
@@ -31,6 +52,8 @@ impl Client {
             source: None,
             copy: None,
             token: token.into(),
+            retries: RETRIES,
+            first_wait: FIRST_WAIT,
         }
     }
 
@@ -57,6 +80,14 @@ impl Client {
         self
     }
 
+    /// How many times to send the same again if Alertfold cannot be reached, or cannot take it
+    /// now: 5 if this is not called, and 0 for never. It waits 1 second before the first one,
+    /// and twice as long before each of the next, up to a minute.
+    pub fn retries(mut self, retries: u32) -> Self {
+        self.retries = retries;
+        self
+    }
+
     fn url(&self) -> String {
         let mut url = match &self.source {
             Some(source) => format!("{}/api/v1/sources/{source}/events", self.base),
@@ -69,12 +100,30 @@ impl Client {
         url
     }
 
+    /// See [`send_all`](Self::send_all).
     pub async fn send(&self, event: &Event) -> Result<(), ClientError> {
         self.send_all(std::slice::from_ref(event)).await
     }
 
     /// All of them are accepted, or none.
+    ///
+    /// With its [`retries`](Self::retries) it can take half a minute to fail, and two minutes if
+    /// nothing answers. Alertfold may get the same events twice, which does not tell anybody
+    /// twice. Wait for it before sending the end of the same problem: if the start arrives
+    /// later, the alert stays open.
     pub async fn send_all(&self, events: &[Event]) -> Result<(), ClientError> {
+        let mut wait = self.first_wait;
+        for _ in 0..self.retries {
+            match self.send_once(events).await {
+                Err(error) if error.may_pass() => tokio::time::sleep(wait).await,
+                done => return done,
+            }
+            wait = (wait * 2).min(MAX_WAIT);
+        }
+        self.send_once(events).await
+    }
+
+    async fn send_once(&self, events: &[Event]) -> Result<(), ClientError> {
         let response = self
             .http
             .post(self.url())
@@ -84,10 +133,15 @@ impl Client {
             .send()
             .await?;
         let status = response.status();
-        if status.is_success() {
+        if status == StatusCode::ACCEPTED {
             return Ok(());
         }
-        let message = response.text().await.unwrap_or_default();
+        // After a redirect to a login page, its 200 would pass for an alert that was stored.
+        let message = if status.is_success() {
+            "this is not its usual answer, is there a login page in front of it?".to_owned()
+        } else {
+            response.text().await.unwrap_or_default()
+        };
         Err(ClientError::Rejected {
             status: status.as_u16(),
             message,
@@ -182,6 +236,111 @@ mod tests {
             let client = Client::new("https://alerts.example.com", "t");
             assert!(client.source(name).is_err(), "{name:?}");
         }
+    }
+
+    /// Answers `status` the first `times`, and then as Alertfold does.
+    async fn recovers_after(status: u16, times: u64) -> (MockServer, Client) {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status))
+            .up_to_n_times(times)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(body_json(
+                serde_json::json!([{"status": "resolved", "key": "db"}]),
+            ))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&server)
+            .await;
+        let mut client = Client::new(&server.uri(), "t");
+        client.first_wait = Duration::from_millis(1);
+        (server, client)
+    }
+
+    async fn requests(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn sends_again_what_may_pass() {
+        for status in [404, 408, 429, 500, 502, 503] {
+            let (server, client) = recovers_after(status, 5).await;
+            client.send(&Event::resolved("db")).await.unwrap();
+            assert_eq!(requests(&server).await, 6, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_up_with_the_last_answer() {
+        for (retries, sent) in [(0, 1), (2, 3)] {
+            let (server, client) = recovers_after(503, 10).await;
+            let client = client.retries(retries);
+            let error = client.send(&Event::resolved("db")).await.unwrap_err();
+            assert!(matches!(error, ClientError::Rejected { status: 503, .. }));
+            assert_eq!(requests(&server).await, sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_send_again_what_is_refused() {
+        for status in [400, 401, 403, 413, 422] {
+            let (server, client) = recovers_after(status, 1).await;
+            client.send(&Event::resolved("db")).await.unwrap_err();
+            assert_eq!(requests(&server).await, 1, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sends_again_if_nobody_listened() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        let mut client = Client::new(&format!("http://{address}"), "t");
+        client.first_wait = Duration::from_millis(100);
+        let event = Event::resolved("db");
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let listener = std::net::TcpListener::bind(address).unwrap();
+            let server = MockServer::builder().listener(listener).start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(202))
+                .mount(&server)
+                .await;
+            server
+        };
+        let (sent, _server) = tokio::join!(client.send(&event), late);
+        sent.unwrap();
+    }
+
+    #[tokio::test]
+    async fn does_not_send_again_what_cannot_be_sent() {
+        let client = Client::new("no address", "t");
+        let event = Event::resolved("db");
+        let sent = client.send(&event);
+        // Less than the first wait.
+        let sent = tokio::time::timeout(Duration::from_millis(900), sent).await;
+        assert!(matches!(sent, Ok(Err(ClientError::Transport(_)))));
+    }
+
+    #[tokio::test]
+    async fn a_login_page_is_not_a_yes() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/login"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = Client::new(&server.uri(), "t")
+            .send(&Event::resolved("db"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("login page"), "{error}");
     }
 
     #[tokio::test]
