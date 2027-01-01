@@ -2,26 +2,41 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{CryptoProvider, aws_lc_rs},
+    client::{
+        ResolvesClientCert,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    crypto::aws_lc_rs,
     pki_types::{CertificateDer, ServerName, UnixTime},
+    sign::CertifiedKey,
 };
 use rustls_platform_verifier::Verifier;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
+use tokio::{net::TcpStream, sync::Semaphore, task::JoinSet};
 use tokio_rustls::TlsConnector;
 
 use crate::settings::TlsCheck;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many are probed at the same time.
+const AT_ONCE: usize = 8;
+/// What is waited before each new try of one that cannot be reached.
+const RETRY_PAUSES: [Duration; 2] = if cfg!(test) {
+    [Duration::from_millis(50); 2]
+} else {
+    [Duration::from_secs(2), Duration::from_secs(10)]
+};
 const SECONDS_PER_DAY: i64 = 86_400;
 const SCOPE: &str = "self_hosted";
 
@@ -382,103 +397,120 @@ fn take_digits(input: &str, count: usize) -> Result<(i32, &str), DerError> {
     Ok((value, rest))
 }
 
-/// Records the leaf certificate DER during a rejected diagnostic handshake.
-/// Always returns `Err` so no unverified connection can complete.
-#[derive(Debug)]
-struct RecordingVerifier {
-    leaf: Mutex<Option<Vec<u8>>>,
+/// What a server showed, and whether the verifier took it.
+#[derive(Debug, Clone)]
+struct Shown {
+    leaf: Vec<u8>,
+    accepted: bool,
 }
 
-impl RecordingVerifier {
-    fn new() -> Self {
+/// Decides as `inner` does, and keeps what the server showed: once a handshake fails there
+/// is nowhere else to read it from, and another connection could get another certificate.
+#[derive(Debug)]
+struct WatchingVerifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    shown: Mutex<Option<Shown>>,
+}
+
+impl WatchingVerifier {
+    fn new(inner: Arc<dyn ServerCertVerifier>) -> Self {
         Self {
-            leaf: Mutex::new(None),
+            inner,
+            shown: Mutex::new(None),
         }
     }
 
-    fn take_leaf(&self) -> Option<Vec<u8>> {
-        self.leaf.lock().ok().and_then(|mut guard| guard.take())
+    fn take(&self) -> Option<Shown> {
+        self.shown.lock().ok().and_then(|mut guard| guard.take())
     }
 }
 
-impl ServerCertVerifier for RecordingVerifier {
+impl ServerCertVerifier for WatchingVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if let Ok(mut guard) = self.leaf.lock() {
-            *guard = Some(end_entity.as_ref().to_vec());
+        let verdict = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        );
+        if let Ok(mut guard) = self.shown.lock() {
+            *guard = Some(Shown {
+                leaf: end_entity.as_ref().to_vec(),
+                accepted: verdict.is_ok(),
+            });
         }
-        Err(rustls::Error::General("inspection complete".to_owned()))
+        verdict
     }
 
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("inspection only".to_owned()))
+        self.inner.verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("inspection only".to_owned()))
+        self.inner.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.inner.supported_verify_schemes()
     }
 }
 
-fn build_strict_config() -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(aws_lc_rs::default_provider());
-    let verifier = Arc::new(
-        Verifier::new(Arc::clone(&provider))
-            .map_err(|e| format!("cannot initialize platform TLS verifier: {e}"))?,
-    );
-    let config = ClientConfig::builder_with_provider(provider)
+/// Has no certificate to give, and remembers if the server wanted one.
+#[derive(Debug, Default)]
+struct NoClientCertificate {
+    wanted: AtomicBool,
+}
+
+impl ResolvesClientCert for NoClientCertificate {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _sigschemes: &[SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        self.wanted.store(true, Ordering::Relaxed);
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        false
+    }
+}
+
+fn platform_verifier() -> Result<Arc<dyn ServerCertVerifier>, String> {
+    let verifier = Verifier::new(Arc::new(aws_lc_rs::default_provider()))
+        .map_err(|e| format!("cannot initialize platform TLS verifier: {e}"))?;
+    Ok(Arc::new(verifier))
+}
+
+fn client_config(
+    verifier: Arc<WatchingVerifier>,
+    client: Arc<NoClientCertificate>,
+) -> Result<Arc<ClientConfig>, String> {
+    let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("cannot configure TLS versions: {e}"))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
+        .with_client_cert_resolver(client);
     Ok(Arc::new(config))
-}
-
-fn build_recording_config(verifier: Arc<RecordingVerifier>) -> Result<Arc<ClientConfig>, String> {
-    let provider: Arc<CryptoProvider> = Arc::new(aws_lc_rs::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("cannot configure TLS versions: {e}"))?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
-}
-
-async fn inspect_leaf_der(domain: &str, port: u16, timeout: Duration) -> Option<Vec<u8>> {
-    let recorder = Arc::new(RecordingVerifier::new());
-    let config = build_recording_config(Arc::clone(&recorder)).ok()?;
-    let server_name = ServerName::try_from(domain.to_owned()).ok()?;
-    let connector = TlsConnector::from(config);
-    let _ = tokio::time::timeout(timeout, async {
-        let stream = TcpStream::connect((domain, port)).await?;
-        let _ = connector.connect(server_name, stream).await;
-        Ok::<(), std::io::Error>(())
-    })
-    .await;
-    recorder.take_leaf()
 }
 
 fn is_expired_error(error: &std::io::Error) -> bool {
@@ -552,155 +584,115 @@ fn result_of_handshake(
 }
 
 /// Probes a single configured domain and port with a strict timeout.
-pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
-    let domain = check.domain.trim().to_ascii_lowercase();
+async fn probe(
+    check: &TlsCheck,
+    timeout: Duration,
+    trust: Arc<dyn ServerCertVerifier>,
+) -> CheckResult {
+    let domain = check.host();
     let provider = check.provider.trim().to_ascii_lowercase();
     let port = check.port;
     let now = Timestamp::now();
+    let failed = |status: CheckStatus, detail: String| CheckResult {
+        scope: SCOPE,
+        provider: provider.clone(),
+        domain: domain.clone(),
+        port,
+        status,
+        expires_at: None,
+        days_left: None,
+        issuer: None,
+        fingerprint: None,
+        detail: Some(detail),
+    };
 
     let server_name = match ServerName::try_from(domain.clone()) {
         Ok(name) => name,
         Err(error) => {
-            return CheckResult {
-                scope: SCOPE,
-                provider,
-                domain,
-                port,
-                status: CheckStatus::Invalid,
-                expires_at: None,
-                days_left: None,
-                issuer: None,
-                fingerprint: None,
-                detail: Some(format!("invalid server name: {error}")),
-            };
+            return failed(
+                CheckStatus::Invalid,
+                format!("invalid server name: {error}"),
+            );
         }
     };
-
-    let config = match build_strict_config() {
+    let verifier = Arc::new(WatchingVerifier::new(trust));
+    let client = Arc::new(NoClientCertificate::default());
+    let config = match client_config(Arc::clone(&verifier), Arc::clone(&client)) {
         Ok(config) => config,
-        Err(error) => {
-            return CheckResult {
-                scope: SCOPE,
-                provider,
-                domain,
-                port,
-                status: CheckStatus::Invalid,
-                expires_at: None,
-                days_left: None,
-                issuer: None,
-                fingerprint: None,
-                detail: Some(error),
-            };
-        }
+        Err(error) => return failed(CheckStatus::Invalid, error),
     };
 
-    let connector = TlsConnector::from(config);
     let tcp = match tokio::time::timeout(timeout, TcpStream::connect((domain.as_str(), port))).await
     {
         Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            return CheckResult {
-                scope: SCOPE,
-                provider,
-                domain,
-                port,
-                status: CheckStatus::Unreachable,
-                expires_at: None,
-                days_left: None,
-                issuer: None,
-                fingerprint: None,
-                detail: Some(error.to_string()),
-            };
-        }
+        Ok(Err(error)) => return failed(CheckStatus::Unreachable, error.to_string()),
         Err(_) => {
-            return CheckResult {
-                scope: SCOPE,
-                provider,
-                domain,
-                port,
-                status: CheckStatus::Unreachable,
-                expires_at: None,
-                days_left: None,
-                issuer: None,
-                fingerprint: None,
-                detail: Some(format!("timed out after {}s", timeout.as_secs())),
-            };
+            return failed(
+                CheckStatus::Unreachable,
+                format!("timed out after {}s", timeout.as_secs()),
+            );
         }
     };
+    let connect = TlsConnector::from(config).connect(server_name, tcp);
+    let Ok(connected) = tokio::time::timeout(timeout, connect).await else {
+        return failed(
+            CheckStatus::Unreachable,
+            format!("TLS handshake timed out after {}s", timeout.as_secs()),
+        );
+    };
 
-    let connect = tokio::time::timeout(timeout, connector.connect(server_name, tcp)).await;
-
-    match connect {
-        Ok(Ok(stream)) => {
-            let leaf = stream
-                .get_ref()
-                .1
-                .peer_certificates()
-                .and_then(|certs| certs.first())
-                .map(|cert| cert.as_ref().to_vec());
-            result_of_handshake(
-                domain,
-                provider,
-                port,
-                check.warn_days,
-                now,
-                HandshakeOutcome {
-                    chain_ok: true,
-                    chain_expired: false,
-                    leaf_der: leaf.as_deref(),
-                    detail: None,
-                },
-            )
-        }
-        Ok(Err(error)) => {
-            let expired = is_expired_error(&error);
-            let about_certificate = is_certificate_error(&error);
-            let detail = error.to_string();
-            let leaf = inspect_leaf_der(&domain, port, timeout).await;
-            let mut result = result_of_handshake(
-                domain,
-                provider,
-                port,
-                check.warn_days,
-                now,
-                HandshakeOutcome {
-                    chain_ok: false,
-                    chain_expired: expired,
-                    leaf_der: leaf.as_deref(),
-                    detail: Some(detail),
-                },
-            );
-            if result.status == CheckStatus::Invalid && !about_certificate {
-                result.status = CheckStatus::Unreachable;
-            }
-            result
-        }
-        Err(_) => CheckResult {
-            scope: SCOPE,
-            provider,
-            domain,
-            port,
-            status: CheckStatus::Unreachable,
-            expires_at: None,
-            days_left: None,
-            issuer: None,
-            fingerprint: None,
-            detail: Some(format!(
-                "TLS handshake timed out after {}s",
-                timeout.as_secs()
-            )),
+    let shown = verifier.take();
+    let error = connected.err();
+    let about_certificate = error.as_ref().is_some_and(is_certificate_error);
+    // It only refused us for having no certificate of our own, and its own one is good.
+    let refused_us = !about_certificate
+        && client.wanted.load(Ordering::Relaxed)
+        && shown.as_ref().is_some_and(|shown| shown.accepted);
+    let error = error.filter(|_| !refused_us);
+    let mut result = result_of_handshake(
+        domain,
+        provider,
+        port,
+        check.warn_days,
+        now,
+        HandshakeOutcome {
+            chain_ok: error.is_none(),
+            chain_expired: error.as_ref().is_some_and(is_expired_error),
+            leaf_der: shown.as_ref().map(|shown| shown.leaf.as_slice()),
+            detail: error.as_ref().map(ToString::to_string),
         },
+    );
+    if result.status == CheckStatus::Invalid && !about_certificate {
+        result.status = CheckStatus::Unreachable;
     }
+    result
 }
 
-/// Posts a normalized TLS check result to `POST {base_url}/api/v1/events`.
+/// One that cannot be reached is tried again, as a short failure of the network is not an
+/// outage and the next round may be hours away.
+async fn probe_patiently(check: &TlsCheck, trust: &Arc<dyn ServerCertVerifier>) -> CheckResult {
+    let mut result = probe(check, DEFAULT_TIMEOUT, Arc::clone(trust)).await;
+    for pause in RETRY_PAUSES {
+        if result.status != CheckStatus::Unreachable {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        result = probe(check, DEFAULT_TIMEOUT, Arc::clone(trust)).await;
+    }
+    result
+}
+
+/// Posts a normalized TLS check result to the path of its source, which also works where
+/// the proxy blocks `/api/v1/events`.
 pub async fn send_report(
     client: &reqwest::Client,
     base_url: &str,
+    source: &str,
     token: &str,
     result: &CheckResult,
 ) -> Result<(), String> {
-    let url = format!("{}/api/v1/events", base_url.trim_end_matches('/'));
+    let base = base_url.trim_end_matches('/');
+    let url = format!("{base}/api/v1/sources/{source}/events");
     let response = client
         .post(&url)
         .bearer_auth(token)
@@ -716,13 +708,16 @@ pub async fn send_report(
     Ok(())
 }
 
-/// Runs all configured TLS checks once, prints each line, and optionally ingests
-/// into Alertfold. Returns `true` when any domain reported `expired` or `invalid`.
+/// Runs all configured TLS checks once, a few at a time, prints each line, and optionally
+/// ingests into Alertfold. Returns `true` when any domain reported `expired`, `invalid` or
+/// `unreachable`.
 pub async fn run_once(targets: &[CheckTarget], url: Option<&str>) -> Result<bool, String> {
     let client = if url.is_some() {
         Some(
             reqwest::Client::builder()
                 .timeout(DEFAULT_TIMEOUT)
+                // What answers after a redirect, such as a login, is not Alertfold.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| format!("cannot build HTTP client: {e}"))?,
         )
@@ -731,38 +726,44 @@ pub async fn run_once(targets: &[CheckTarget], url: Option<&str>) -> Result<bool
     };
 
     // A problem of this machine, and not of any of the domains.
-    build_strict_config()?;
+    let trust = platform_verifier()?;
+
+    let permits = Arc::new(Semaphore::new(AT_ONCE));
+    // Those that are left stop if this does.
+    let mut probes = JoinSet::new();
+    for (index, target) in targets.iter().enumerate() {
+        for check in &target.checks {
+            let (check, trust, permits) = (check.clone(), Arc::clone(&trust), Arc::clone(&permits));
+            probes.spawn(async move {
+                let _permit = permits.acquire_owned().await;
+                (index, probe_patiently(&check, &trust).await)
+            });
+        }
+    }
 
     let mut has_failure = false;
     let mut report_errors = Vec::new();
-    for target in targets {
-        for check in &target.checks {
-            let result = probe(check, DEFAULT_TIMEOUT).await;
-            println!("{}", format_result(&result));
-            if result.status.is_failure() {
-                has_failure = true;
-            }
-            if let (Some(base_url), Some(http)) = (url, &client) {
-                match target.token.as_deref() {
-                    Some(token) => {
-                        if let Err(error) = send_report(http, base_url, token, &result).await {
-                            eprintln!(
-                                "failed to report {}:{} ({error})",
-                                result.domain, result.port
-                            );
-                            report_errors.push(error);
-                        }
-                    }
-                    None => {
-                        let error = format!(
-                            "source {:?} has no loaded token to ingest TLS check results",
-                            target.source_name
-                        );
-                        eprintln!("{error}");
-                        report_errors.push(error);
-                    }
-                }
-            }
+    while let Some(done) = probes.join_next().await {
+        let (index, result) = done.map_err(|e| format!("a check stopped: {e}"))?;
+        let target = &targets[index];
+        println!("{}", format_result(&result));
+        has_failure |= result.status.is_failure();
+        let (Some(base_url), Some(http)) = (url, &client) else {
+            continue;
+        };
+        let sent = match target.token.as_deref() {
+            Some(token) => send_report(http, base_url, &target.source_name, token, &result).await,
+            None => Err(format!(
+                "source {:?} has no loaded token to ingest TLS check results",
+                target.source_name
+            )),
+        };
+        if let Err(error) = sent {
+            eprintln!(
+                "failed to report {}:{} ({error})",
+                result.domain, result.port
+            );
+            report_errors.push(error);
         }
     }
     if !report_errors.is_empty() {
@@ -1112,19 +1113,203 @@ mod tests {
         assert_eq!(parse_issuer(&bad_str), None);
     }
 
-    #[test]
-    fn recording_verifier_always_rejects_and_captures_leaf() {
-        let verifier = RecordingVerifier::new();
-        assert_eq!(verifier.take_leaf(), None);
-        let cert = CertificateDer::from(vec![1u8, 2, 3]);
-        let name = ServerName::try_from("example.com".to_owned()).unwrap();
-        let res = verifier.verify_server_cert(&cert, &[], &name, &[], UnixTime::now());
-        assert!(res.is_err());
-        assert_eq!(verifier.take_leaf().as_deref(), Some(&[1u8, 2, 3][..]));
-        assert!(!verifier.supported_verify_schemes().is_empty());
+    /// Takes any certificate, or none.
+    #[derive(Debug)]
+    struct Always(Result<(), rustls::CertificateError>);
 
-        assert!(build_recording_config(Arc::new(RecordingVerifier::new())).is_ok());
-        assert!(build_strict_config().is_ok());
+    impl ServerCertVerifier for Always {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let verdict = self.0.clone();
+            verdict.map_err(rustls::Error::InvalidCertificate)?;
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+        }
+    }
+
+    /// A server that shows a certificate, and wants one of the client if `mutual`.
+    #[derive(Debug)]
+    struct Shows(Arc<CertifiedKey>);
+
+    impl rustls::server::ResolvesServerCert for Shows {
+        fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(Arc::clone(&self.0))
+        }
+    }
+
+    #[derive(Debug)]
+    struct WantsOne;
+
+    impl rustls::server::danger::ClientCertVerifier for WantsOne {
+        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+            &[]
+        }
+
+        fn verify_client_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: UnixTime,
+        ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+            Err(rustls::Error::General("no client is known".to_owned()))
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+        }
+    }
+
+    async fn tls_server(
+        version: &'static rustls::SupportedProtocolVersion,
+        mutual: bool,
+        certificate: Vec<u8>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        // An ECPrivateKey (RFC 5915) for P-256, whose number is any.
+        let curve = der_tlv(TAG_OID, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]);
+        let key = [
+            der_tlv(TAG_INTEGER, &[1]),
+            der_tlv(0x04, &[1; 32]),
+            der_tlv(TAG_CONTEXT_0, &curve),
+        ];
+        let key = rustls::pki_types::PrivateSec1KeyDer::from(der_tlv(TAG_SEQUENCE, &key.concat()));
+        let key = aws_lc_rs::sign::any_supported_type(&key.into()).unwrap();
+        let shown = CertifiedKey::new(vec![CertificateDer::from(certificate)], key);
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .unwrap();
+        let config = if mutual {
+            config.with_client_cert_verifier(Arc::new(WantsOne))
+        } else {
+            config.with_no_client_auth()
+        };
+        let config = config.with_cert_resolver(Arc::new(Shows(Arc::new(shown))));
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let _ = acceptor.accept(stream).await;
+            }
+        });
+        (port, server)
+    }
+
+    fn check_of(port: u16) -> TlsCheck {
+        TlsCheck {
+            domain: "127.0.0.1".to_owned(),
+            port,
+            warn_days: 14,
+            provider: "check-tls".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn judges_the_certificate_of_the_same_handshake() {
+        use rustls::version::{TLS12, TLS13};
+
+        let good = synthetic_cert(
+            Some(2),
+            &[(OID_ATTR_O, TAG_UTF8_STRING, "Acme")],
+            (TAG_UTC_TIME, "260101000000Z"),
+            (TAG_GENERALIZED_TIME, "20990101000000Z"),
+        );
+        let expired = synthetic_cert(
+            Some(2),
+            &[],
+            (TAG_UTC_TIME, "200101000000Z"),
+            (TAG_UTC_TIME, "210101000000Z"),
+        );
+        let refused = rustls::CertificateError::UnknownIssuer;
+        for version in [&TLS12, &TLS13] {
+            for (mutual, certificate, verdict, status) in [
+                (false, &good, Ok(()), CheckStatus::Ok),
+                // It ends the handshake as we have no certificate, and its own one is good.
+                (true, &good, Ok(()), CheckStatus::Ok),
+                (true, &expired, Ok(()), CheckStatus::Expired),
+                (false, &good, Err(refused.clone()), CheckStatus::Invalid),
+                (true, &good, Err(refused.clone()), CheckStatus::Invalid),
+            ] {
+                let (port, server) = tls_server(version, mutual, certificate.clone()).await;
+                let trust = Arc::new(Always(verdict));
+                let result = probe(&check_of(port), Duration::from_secs(5), trust).await;
+                server.abort();
+                assert_eq!(result.status, status, "{version:?} {mutual} {result:?}");
+                // Also if it was refused.
+                let shown = parse_certificate(certificate).unwrap();
+                assert_eq!(result.fingerprint, Some(shown.fingerprint));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_that_cannot_be_reached_is_tried_again() {
+        let good = synthetic_cert(
+            Some(2),
+            &[],
+            (TAG_UTC_TIME, "260101000000Z"),
+            (TAG_GENERALIZED_TIME, "20990101000000Z"),
+        );
+        let (behind, server) = tls_server(&rustls::version::TLS13, false, good).await;
+        // Hangs up on the first one, and passes on the second.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = tokio::spawn(async move {
+            drop(listener.accept().await.unwrap());
+            let (mut near, _) = listener.accept().await.unwrap();
+            let mut far = TcpStream::connect(("127.0.0.1", behind)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+        });
+        let trust: Arc<dyn ServerCertVerifier> = Arc::new(Always(Ok(())));
+        let result = probe_patiently(&check_of(port), &trust).await;
+        proxy.abort();
+        server.abort();
+        assert_eq!(result.status, CheckStatus::Ok, "{result:?}");
     }
 
     #[test]
@@ -1159,7 +1344,8 @@ mod tests {
             warn_days: 14,
             provider: "check-tls".to_owned(),
         };
-        let bad_result = probe(&bad, Duration::from_secs(1)).await;
+        let trust = platform_verifier().unwrap();
+        let bad_result = probe(&bad, Duration::from_secs(1), Arc::clone(&trust)).await;
         assert_eq!(bad_result.status, CheckStatus::Invalid);
         assert!(bad_result.detail.is_some());
 
@@ -1173,7 +1359,7 @@ mod tests {
             warn_days: 14,
             provider: "check-tls".to_owned(),
         };
-        let closed_result = probe(&closed, Duration::from_secs(2)).await;
+        let closed_result = probe(&closed, Duration::from_secs(2), Arc::clone(&trust)).await;
         assert_eq!(closed_result.status, CheckStatus::Unreachable);
         assert!(closed_result.detail.is_some());
 
@@ -1186,7 +1372,7 @@ mod tests {
             }
         });
         let hangs_up = TlsCheck { port, ..closed };
-        let cut_result = probe(&hangs_up, Duration::from_secs(2)).await;
+        let cut_result = probe(&hangs_up, Duration::from_secs(2), trust).await;
         server.abort();
         assert_eq!(cut_result.status, CheckStatus::Unreachable);
         assert!(cut_result.detail.is_some());
@@ -1201,7 +1387,7 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/api/v1/events"))
+            .and(path("/api/v1/sources/tls/events"))
             .and(header("authorization", "Bearer test-token-123"))
             .respond_with(ResponseTemplate::new(202))
             .mount(&server)
@@ -1220,7 +1406,7 @@ mod tests {
             fingerprint: None,
             detail: None,
         };
-        send_report(&client, &server.uri(), "test-token-123", &result)
+        send_report(&client, &server.uri(), "tls", "test-token-123", &result)
             .await
             .unwrap();
 
@@ -1229,7 +1415,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
             .mount(&err_server)
             .await;
-        let err = send_report(&client, &err_server.uri(), "tok", &result)
+        let err = send_report(&client, &err_server.uri(), "tls", "tok", &result)
             .await
             .unwrap_err();
         assert!(err.contains("500"));
@@ -1265,10 +1451,29 @@ mod tests {
             .unwrap_err();
         assert!(token_err.contains("no loaded token"));
 
+        // What answers after a redirect, such as a login, did not take the report.
+        let moved = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/login", moved.uri())),
+            )
+            .mount(&moved)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&moved)
+            .await;
+        let moved_err = run_once(std::slice::from_ref(&target), Some(&moved.uri()))
+            .await
+            .unwrap_err();
+        assert!(moved_err.contains("302"), "{moved_err}");
+
         // A failed report for the first target must not prevent reporting the second.
         let ok_server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/api/v1/events"))
+            .and(path("/api/v1/sources/good/events"))
             .and(header("authorization", "Bearer ok-token-123"))
             .respond_with(ResponseTemplate::new(202))
             .expect(1)

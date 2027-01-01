@@ -126,6 +126,14 @@ pub struct TlsCheck {
     pub provider: String,
 }
 
+impl TlsCheck {
+    /// The name as it is dialed and reported, without the dots at its end.
+    pub fn host(&self) -> String {
+        let name = self.domain.trim().trim_end_matches('.');
+        name.to_ascii_lowercase()
+    }
+}
+
 const fn default_tls_port() -> u16 {
     443
 }
@@ -946,8 +954,7 @@ impl<S> Settings<S> {
             }
             let mut seen_checks = BTreeSet::new();
             for check in &source.checks {
-                let domain = check.domain.trim().to_ascii_lowercase();
-                let domain = domain.trim_end_matches('.').to_owned();
+                let domain = check.host();
                 if domain.is_empty()
                     || domain.chars().any(char::is_whitespace)
                     || domain.contains("://")
@@ -978,9 +985,9 @@ impl<S> Settings<S> {
                     ));
                 }
                 let provider = check.provider.trim().to_ascii_lowercase();
-                if provider.is_empty() || provider.chars().any(char::is_whitespace) {
+                if provider.is_empty() || provider.chars().any(|c| c.is_whitespace() || c == ':') {
                     return Err(format!(
-                        "source {:?}: check provider {:?} must not be empty or contain whitespace",
+                        "source {:?}: check provider {:?} must not be empty or contain whitespace or colons",
                         source.name, check.provider
                     ));
                 }

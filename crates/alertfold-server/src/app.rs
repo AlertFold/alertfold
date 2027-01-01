@@ -92,6 +92,11 @@ pub enum StartError {
     Http(#[from] reqwest::Error),
 }
 
+/// GitHub cannot send a token, and TLS hooks may sign instead.
+fn may_sign(source: &Source) -> bool {
+    matches!(source.kind, SourceKind::Github | SourceKind::Tls)
+}
+
 impl App {
     /// Starts a worker per destination, which end after `stop` changes.
     pub async fn start(
@@ -249,11 +254,10 @@ impl App {
             .and_then(|index| self.settings.sources.get(index))
     }
 
-    /// The source that signed this: GitHub cannot send a token, and TLS hooks may sign instead.
+    /// The source that signed this.
     pub fn signer(&self, signature: &str, body: &[u8]) -> Option<&Source> {
         self.settings.sources.iter().find(|source| {
-            matches!(source.kind, SourceKind::Github | SourceKind::Tls)
-                && github::is_signed(source.token.expose(), signature, body)
+            may_sign(source) && github::is_signed(source.token.expose(), signature, body)
         })
     }
 
@@ -270,12 +274,12 @@ impl App {
         bool::from(known.ct_eq(&token)).then_some(source)
     }
 
-    /// The named GitHub source, if it signed this.
+    /// The named source, if it is of a kind that may sign, and signed this.
     pub fn signer_named(&self, name: &str, signature: &str, body: &[u8]) -> Option<&Source> {
         let sources = &self.settings.sources;
         let named = sources
             .iter()
-            .find(|source| source.name == name && source.kind == SourceKind::Github);
+            .find(|source| source.name == name && may_sign(source));
         // With the token of any other if there is none, which is refused all the same: how long
         // it takes would say which ones there are.
         let token = &named.or(sources.first())?.token;

@@ -53,7 +53,7 @@ topic = "alerts"
 
 - `alertfold [--config FILE]`: run the server. The default file is `alertfold.toml`.
 - `alertfold check [--config FILE]`: validate the configuration and its secrets.
-- `alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]`: probe `[[sources.checks]]` configured on `kind = "tls"` sources using the built-in TLS verifier. Without `--url`, exits non-zero when any certificate is expired, invalid or unreachable; with `--url`, posts normalized events to `POST URL/api/v1/events`.
+- `alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]`: probe `[[sources.checks]]` configured on `kind = "tls"` sources using the built-in TLS verifier. Without `--url`, exits non-zero when any certificate is expired, invalid or unreachable; with `--url`, posts normalized events to `POST URL/api/v1/sources/NAME/events`, with the `name` of each source.
 - `alertfold unlink NAME`: forget the Telegram chat of a destination, to connect another.
 - `alertfold demo [--listen ADDRESS]`: run with invented data. It needs no configuration and sends nothing, so it is the safe way to explore the web interface.
 
@@ -92,7 +92,7 @@ Accepts either `Authorization: Bearer TOKEN` or `X-Hub-Signature-256: sha256=<he
 
 - `scope`: `self_hosted`, `managed_edge`, `managed_kms` or `ct_log`.
 - `status`: `expiring` (`days_left > 2` → `task`/`warning`, `<= 2` → `degradation`/`critical`), `expired`/`renewal_failed`/`unreachable` → `outage`/`critical`, `invalid` → `security`/`critical`, `unexpected_issuance` → `security`/`warning` notice, `ok` → resolves the open alert.
-- Ongoing alerts share the key `tls:{scope}:{provider}:{account_or_zone}:{domain}:{port}` when `account_or_zone` is set (or `tls:{scope}:{provider}:{domain}:{port}` when omitted). Trailing dots are stripped, values are lowercased, and wildcards are preserved. `unexpected_issuance` appends `:{fingerprint}` (or `:{expires_at}`) so separate certificates aren't suppressed.
+- Ongoing alerts share the key `tls:{scope}:{provider}:{account_or_zone}:{domain}:{port}` when `account_or_zone` is set (or `tls:{scope}:{provider}:{domain}:{port}` when omitted). Trailing dots are stripped, values are lowercased, and wildcards are preserved. `unexpected_issuance` appends `:{fingerprint}` (or `:{expires_at}`) so separate certificates aren't suppressed. `renewal_failed` appends `:renewal`, and `ok` closes both alerts. `provider` can't have spaces or colons.
 - Ready-to-use zero-dependency push adapters for Cloudflare, AWS ACM, Azure Key Vault, GCP Certificate Manager and CT logs live in `integrations/tls/`.
 
 ## Reading and acting on alerts

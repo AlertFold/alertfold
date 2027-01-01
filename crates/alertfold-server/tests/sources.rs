@@ -7,7 +7,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use alertfold::{app::App, config::Config, http, store::Sqlite};
@@ -38,7 +41,11 @@ fn fixtures() -> PathBuf {
 
 /// The address of a server with only this source, and what stops it.
 async fn start(kind: &str) -> (String, watch::Sender<bool>) {
-    let token = std::env::temp_dir().join(format!("alertfold-{}-{kind}", std::process::id()));
+    // Several tests start the same kind at the same time.
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let number = STARTED.fetch_add(1, Ordering::Relaxed);
+    let id = std::process::id();
+    let token = std::env::temp_dir().join(format!("alertfold-{id}-{number}-{kind}"));
     fs::write(&token, TOKEN).unwrap();
     let more = if kind == "jobs" {
         "jobs = [{ name = \"backup-db-1\", max_silence = \"26h\", severity = \"critical\" }]"
@@ -245,6 +252,18 @@ async fn tls_accepts_both_bearer_and_hmac_signature() {
         .await
         .unwrap();
     assert_eq!(signed.status(), 202);
+
+    // Also in the path of this source, and not in that of another.
+    for (name, status) in [("tls", 202), ("other", 401)] {
+        let named = client
+            .post(format!("{url}/sources/{name}/events"))
+            .header("X-Hub-Signature-256", format!("sha256={signature}"))
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(named.status(), status, "{name}");
+    }
 
     // Invalid signature is rejected
     let rejected = client

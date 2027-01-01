@@ -30,7 +30,7 @@ Usage: alertfold [check | unlink NAME] [--config FILE]
   --once         check-tls runs once and exits (default without --interval)
   --interval HOURS
                  check-tls repeats every HOURS hours until stopped
-  --url URL      send check-tls results to POST URL/api/v1/events
+  --url URL      send check-tls results to POST URL/api/v1/sources/NAME/events
   --listen ADDRESS
                  where the demo is, 127.0.0.1:8080 by default
 ";
@@ -217,7 +217,7 @@ async fn run_check_tls(
         None => {
             let has_failure = tls_check::run_once(&targets, url.as_deref()).await?;
             if url.is_none() && has_failure {
-                return Err("one or more TLS certificates are expired or invalid".into());
+                return Err("one or more TLS endpoints are expired, invalid or unreachable".into());
             }
             Ok(())
         }
@@ -226,8 +226,13 @@ async fn run_check_tls(
             let shutdown = terminated();
             tokio::pin!(shutdown);
             loop {
-                if let Err(error) = tls_check::run_once(&targets, url.as_deref()).await {
-                    warn!("{error}");
+                tokio::select! {
+                    done = tls_check::run_once(&targets, url.as_deref()) => {
+                        if let Err(error) = done {
+                            warn!("{error}");
+                        }
+                    }
+                    () = &mut shutdown => return Ok(()),
                 }
                 tokio::select! {
                     () = tokio::time::sleep(every) => {}

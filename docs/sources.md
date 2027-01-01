@@ -764,13 +764,13 @@ Requests to `POST /api/v1/events` accept either authentication method with the s
 | Field | Required | Description |
 |---|---|---|
 | `scope` | Yes | `self_hosted`, `managed_edge`, `managed_kms`, or `ct_log` |
-| `provider` | Yes | Lowercased identifier without whitespace (for example `certbot`, `acme.sh`, `caddy`, `check-tls`, `certspotter`) |
+| `provider` | Yes | Lowercased identifier without whitespace or colons (for example `certbot`, `acme.sh`, `caddy`, `check-tls`, `certspotter`) |
 | `account_or_zone` | No | Account, project, or zone identifier |
 | `domain` | Yes | Domain name (lowercased, no whitespace) |
 | `port` | No | Port `1..=65535`, defaults to `443` |
 | `status` | Yes | `expiring`, `expired`, `renewal_failed`, `invalid`, `unreachable`, `unexpected_issuance`, or `ok` |
 | `expires_at` | No | Expiry timestamp in RFC 3339 format (UTC) |
-| `days_left` | No | Whole days remaining (negative once expired) |
+| `days_left` | No | Whole days remaining (negative once expired). For `expiring`, it is calculated from `expires_at` if missing |
 | `issuer` | No | Certificate issuer name |
 | `fingerprint` | No | Certificate fingerprint or serial (colons and spaces are stripped, lowercased) |
 | `detail` | No | Optional error reason (for example TCP/DNS timeout or handshake error) |
@@ -783,6 +783,9 @@ so alerts from different accounts, regions, or vaults never collide or resolve e
 Alertfold folds updates in place as expiry escalates from warning to critical to expired,
 and resolves when the same source later reports `status: "ok"`.
 
+`renewal_failed` appends `:renewal` to that key. It is an alert of its own, so that the
+notices of an approaching expiry don't replace it, and `status: "ok"` closes both.
+
 For `unexpected_issuance` (CT log watchers), Alertfold emits a one-off notice and appends
 `:{fingerprint}` (or `:{expires_at}` when no fingerprint is provided) so separate
 unexpected certificates aren't suppressed while retries of the same certificate stay
@@ -790,7 +793,7 @@ idempotent.
 
 | `status` | Condition | Nature | Severity | Kind |
 |---|---|---|---|---|
-| `expiring` | `days_left > 2` or omitted | `task` | `warning` | firing |
+| `expiring` | `days_left > 2` or unknown | `task` | `warning` | firing |
 | `expiring` | `days_left <= 2` | `degradation` | `critical` | firing |
 | `expired` | — | `outage` | `critical` | firing |
 | `renewal_failed` | — | `outage` | `critical` | firing |
@@ -993,7 +996,9 @@ curl -fsS -X POST https://alerts.example.com/api/v1/events \
 | GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Log Sink push of the `certificates_expiry` log, raw or Pub/Sub-wrapped |
 
 Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
-`ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`. The Cloudflare
+`ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`. Set
+`ALERTFOLD_SOURCE` to the `name` of the source to send to `/api/v1/sources/{name}/events`,
+which is needed if your proxy blocks `/api/v1/events`. The Cloudflare
 Worker requires `WEBHOOK_SECRET` (fails closed with `500` when unset). The Azure, GCP, and
 CT log adapters can be imported as handlers or run directly as standalone HTTP servers
 (`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`).
@@ -1007,6 +1012,14 @@ headers of your own: put the secret in the URL of its webhook, as the password
 (`https://certspotter:SECRET@ct.example.com/`). Pub/Sub can't send them either: leave the
 GCP adapter without a secret, and behind something that checks the identity token of the
 subscription.
+
+For Cloudflare custom hostnames, only `deployment.succeeded` closes an alert: until then the
+old certificate is still in use. Notifications that the Worker can't use are written to its
+logs, and those about a certificate without a domain are answered with `422`.
+
+ACM certificates are told apart by their ID, which `account_or_zone` has after the account
+and the region. A renewal keeps it and closes the alert. If you replace a certificate with
+another one instead, close the alert of the old one yourself.
 
 GCP logs certificates that are about to expire or have expired, but nothing when they are
 renewed. To close those alerts, send `status: "ok"` with the same `scope`, `provider`,
@@ -1075,9 +1088,14 @@ alertfold check-tls --config alertfold.toml --interval 6 --url http://127.0.0.1:
 Each probe verifies the full certificate chain with the platform trust store, extracts
 `notAfter`, `issuer`, and the SHA-256 leaf fingerprint, and maps the result to `ok`,
 `expiring` (when `days_left <= warn_days`), `expired`, `invalid`, or `unreachable` when the
-connection fails before the certificate can be judged. When `--url` is passed,
-each result is posted to `POST URL/api/v1/events` with that source's token, and the command
-exits `0` once all reports are accepted.
+connection fails before the certificate can be judged. An endpoint that can't be reached is
+tried three times before it is reported. If a server requires a client certificate, only its
+own certificate is judged.
+
+When `--url` is passed, each result is posted to `POST URL/api/v1/sources/{name}/events` with
+that source's token, and the command exits `0` once all reports are accepted. The `name` has to
+be the same in the configuration of the server. Redirects aren't followed, so use the final
+address.
 
 # Webhook destination
 

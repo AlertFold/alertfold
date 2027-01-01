@@ -574,6 +574,11 @@ mod tests {
             ),
             (
                 "tls",
+                "checks = [{ domain = \"example.com\", provider = \"probe:1\" }]",
+                "colons",
+            ),
+            (
+                "tls",
                 "checks = [{ domain = \"*.example.com\" }]",
                 "wildcard",
             ),

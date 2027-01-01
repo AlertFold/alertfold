@@ -105,16 +105,33 @@ fn clean_optional(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
+/// That a renewal failed is another alert, and the daily notices of the expiry do not hide it.
+fn renewal_key(base_key: &str) -> String {
+    format!("{base_key}:renewal")
+}
+
 pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
     let payload: Payload = serde_json::from_slice(body)?;
     let scope = payload.scope.as_str();
     let provider = normalized_identifier(&payload.provider, "provider")?;
+    // It would be taken for what separates the parts of the key.
+    if provider.contains(':') {
+        return Err(SourceError::Malformed(
+            "provider must not contain colons".to_owned(),
+        ));
+    }
     let domain = normalized_domain(&payload.domain)?;
     if payload.port == 0 {
         return Err(SourceError::Malformed("port must be 1..=65535".to_owned()));
     }
 
     let account_or_zone = clean_optional(payload.account_or_zone.as_deref());
+    // What it says, or what its date says.
+    let days_left = payload.days_left.or_else(|| {
+        let expires_at = payload.expires_at?;
+        (payload.status == TlsStatus::Expiring)
+            .then(|| crate::tls_check::days_left(expires_at, Timestamp::now()))
+    });
     let base_key = match account_or_zone {
         Some(zone) => {
             let normalized_zone = zone.to_ascii_lowercase();
@@ -126,12 +143,13 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         None => format!("tls:{scope}:{provider}:{domain}:{}", payload.port),
     };
     if payload.status == TlsStatus::Ok {
-        return Ok(vec![Event::resolved(base_key)]);
+        let renewal = Event::resolved(renewal_key(&base_key));
+        return Ok(vec![Event::resolved(base_key), renewal]);
     }
 
     let (nature, severity, title) = match payload.status {
         TlsStatus::Expiring => {
-            let urgent = payload.days_left.is_some_and(|days| days <= 2);
+            let urgent = days_left.is_some_and(|days| days <= 2);
             let nature = if urgent {
                 Nature::Degradation
             } else {
@@ -142,7 +160,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             } else {
                 Severity::Warning
             };
-            let when = match payload.days_left {
+            let when = match days_left {
                 Some(1) => "in 1 day".to_owned(),
                 Some(days) => format!("in {days} days"),
                 None => "soon".to_owned(),
@@ -198,7 +216,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             expires_at.strftime("%Y-%m-%d %H:%M UTC")
         ));
     }
-    if let Some(days_left) = payload.days_left {
+    if let Some(days_left) = days_left {
         summary.push(format!("Days left: {days_left}"));
     }
     if let Some(issuer) = issuer {
@@ -220,6 +238,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
             (None, Some(expires_at)) => format!("{base_key}:{expires_at}"),
             (None, None) => base_key,
         },
+        TlsStatus::RenewalFailed => renewal_key(&base_key),
         _ => base_key,
     };
 
@@ -245,7 +264,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     if let Some(expires_at) = payload.expires_at {
         details = details.label("expires_at", expires_at.to_string());
     }
-    if let Some(days_left) = payload.days_left {
+    if let Some(days_left) = days_left {
         details = details.label("days_left", days_left.to_string());
     }
     if let Some(fp) = fingerprint {
@@ -370,6 +389,46 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_renewal_is_not_hidden_by_the_expiry_and_ok_ends_both() {
+        let of = |status: &str| {
+            json!({
+                "scope": "managed_kms",
+                "provider": "aws-acm",
+                "domain": "api.example.com",
+                "status": status,
+                "days_left": 30
+            })
+        };
+        let failed = firing(of("renewal_failed"));
+        let expiring = firing(of("expiring"));
+        assert_ne!(failed.key, expiring.key);
+        assert_eq!(
+            parse(of("ok").to_string().as_bytes(), None).unwrap(),
+            [Event::resolved(expiring.key), Event::resolved(failed.key)]
+        );
+    }
+
+    #[test]
+    fn the_days_left_come_from_the_date_if_they_are_missing() {
+        let of = |hours: i64| {
+            let expires_at = Timestamp::now() + jiff::SignedDuration::from_hours(hours);
+            firing(json!({
+                "scope": "self_hosted",
+                "provider": "certbot",
+                "domain": "shop.example.com",
+                "status": "expiring",
+                "expires_at": expires_at.to_string()
+            }))
+        };
+        let soon = of(12);
+        assert_eq!(soon.severity, Severity::Critical);
+        assert_eq!(soon.labels["days_left"], "0");
+        let later = of(24 * 10 + 1);
+        assert_eq!(later.severity, Severity::Warning);
+        assert_eq!(later.labels["days_left"], "10");
+    }
+
+    #[test]
     fn unexpected_issuance_emits_security_notice_with_normalized_fingerprint() {
         let Event::Notice(details) = parse_one(json!({
             "scope": "ct_log",
@@ -412,6 +471,7 @@ mod tests {
             json!({"scope": "self_hosted", "provider": "", "domain": "a.example", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "certbot", "domain": " ", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "cert bot", "domain": "a.example", "status": "ok"}),
+            json!({"scope": "self_hosted", "provider": "probe:1", "domain": "a.example", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "certbot", "domain": "a.example", "port": 0, "status": "ok"}),
         ] {
             assert!(matches!(parse_one(bad), Err(SourceError::Malformed(_))));
