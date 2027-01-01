@@ -809,11 +809,18 @@ async fn github_signs_instead_of_sending_a_token() {
 async fn a_source_path_only_accepts_its_own_credentials() {
     let token = TempFile::new("source-events-code", "alertfold-server-0123456789-0123");
     let other = TempFile::new("source-events-other", "alertfold-other-0123456789-01234");
+    let restricted = TempFile::new(
+        "source-events-restricted",
+        "alertfold-restr-0123456789-01234",
+    );
     let sources = format!(
         "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}\n\
-         [[sources]]\nname = \"other-code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
+         [[sources]]\nname = \"other-code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}\n\
+         [[sources]]\nname = \"ops\"\nkind = \"events\"\ntoken = {{ file = '{}' }}\n\
+         allowed_natures = [\"outage\"]",
         token.0.display(),
         other.0.display(),
+        restricted.0.display(),
     );
     let running = start_with("source-events-route", 200, &sources).await;
     let client = reqwest::Client::new();
@@ -835,6 +842,10 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         202
     );
     assert_eq!(
+        bearer("/api/v1/sources/script/events?copy=app-1", EVENTS_TOKEN).await,
+        202
+    );
+    assert_eq!(
         bearer("/api/v1/sources/gatus/events", EVENTS_TOKEN).await,
         401
     );
@@ -843,6 +854,42 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         401
     );
     assert_eq!(bearer("/api/v1/events", EVENTS_TOKEN).await, 202);
+    // allowed_natures is enforced on the named endpoint.
+    assert_eq!(
+        bearer(
+            "/api/v1/sources/ops/events",
+            "alertfold-restr-0123456789-01234"
+        )
+        .await,
+        403
+    );
+    // Unsigned payload limit (1 MiB) and authenticated payload limit (16 MiB) apply.
+    let too_large_signed = vec![b'a'; 1024 * 1024 + 1];
+    assert_eq!(
+        client
+            .post(running.url("/api/v1/sources/code/events"))
+            .header("X-Hub-Signature-256", "sha256=00")
+            .body(too_large_signed)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        413
+    );
+    let too_large_bearer = vec![b'a'; 16 * 1024 * 1024 + 1];
+    assert_eq!(
+        client
+            .post(running.url("/api/v1/sources/script/events"))
+            .bearer_auth(EVENTS_TOKEN)
+            .body(too_large_bearer)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        413
+    );
 
     let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
     // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server-0123456789-0123
@@ -873,6 +920,15 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         401
     );
     assert_eq!(signed("/api/v1/events", signature).await, 202);
+
+    // Accepted events are attributed to the matching source.
+    let told = calls(&running.webhook, 2).await;
+    let sources_seen: std::collections::BTreeSet<&str> = told
+        .iter()
+        .filter_map(|(_, item)| item["source"].as_str())
+        .collect();
+    assert!(sources_seen.contains("script"));
+    assert!(sources_seen.contains("code"));
 }
 
 #[tokio::test]

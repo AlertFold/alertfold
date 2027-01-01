@@ -14,9 +14,12 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 | 422 | The request couldn't be parsed. The response body explains why |
 
 You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the source's
-`name` in the TOML configuration (never its token). That path only checks the token or
-signature of that source, and returns `401` if `{name}` doesn't exist or doesn't match
-the credentials.
+`name` in the TOML configuration (never its token; URL-encode spaces or reserved
+characters). That path only checks the token or signature of that source, accepts the same
+`?copy=NAME` query parameter, and returns `401` if `{name}` doesn't exist or doesn't match
+the credentials. The generic `/api/v1/events` endpoint remains available, so operators
+who want strict per-source routing must block or restrict `/api/v1/events` in their
+reverse proxy.
 
 ## Custom events (`kind = "events"`)
 

@@ -16,9 +16,11 @@ messages. Choose at least one of these methods to protect it:
 
 If you use forward authentication:
 
-- Exclude `/api/v1/events`, `/healthz`, `/healthz/deliveries` and `/telegram/`, because
-  tools can't sign in. The events API and the Telegram webhook have their own
-  authentication.
+- Exclude `/api/v1/events`, `/api/v1/sources/*/events` (if you use per-source paths),
+  `/healthz`, `/healthz/deliveries` and `/telegram/`, because tools can't sign in. The
+  events APIs and the Telegram webhook have their own authentication. If you only want
+  per-source paths to accept traffic, keep `/api/v1/events` blocked or restricted at the
+  proxy.
 - Protect every other path, including `/playground` and what is under it.
 - Make sure Alertfold can only be reached through the proxy. Otherwise, other containers
   on the same network could bypass the login. If you can't guarantee this, set a
