@@ -3,7 +3,8 @@
 
 listen = "127.0.0.1:8080"
 database = "alertfold.db"
-# Days to keep resolved alerts and notices.
+# Days to keep resolved alerts and notices. Those that a destination has not received yet
+# are kept for up to 30 days more.
 retention_days = 90
 
 [web]
