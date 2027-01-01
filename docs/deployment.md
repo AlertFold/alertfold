@@ -19,8 +19,8 @@ If you use forward authentication:
 - Exclude `/api/v1/events`, everything under `/api/v1/sources/` (if you use per-source paths),
   `/healthz`, `/healthz/deliveries` and `/telegram/`, because tools can't sign in. The
   events APIs and the Telegram webhook have their own authentication. To accept
-  only per-source paths, block `/api/v1/events` instead of excluding it, after
-  [moving every tool and SDK client](sources.md) to its own path.
+  only per-source paths, set [`per_source_only = true`](sources.md): it also applies to
+  what doesn't go through the proxy.
 - Protect every other path, including `/playground` and what is under it.
 - Make sure Alertfold can only be reached through the proxy. Otherwise, other containers
   on the same network could bypass the login. If you can't guarantee this, set a

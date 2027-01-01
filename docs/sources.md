@@ -9,7 +9,7 @@ parsed. GitHub is the exception: it signs requests with the token instead of sen
 |---|---|
 | 202 | The alert was stored and will be delivered |
 | 401 | The token or signature doesn't match any source |
-| 403 | The source isn't allowed to send alerts of this nature |
+| 403 | The source isn't allowed to send alerts of this nature, or has to use its own path |
 | 413 | The request is larger than 16 MB |
 | 422 | The request couldn't be parsed. The response body explains why |
 
@@ -18,9 +18,11 @@ You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the sour
 signature of that source, accepts the same `?copy=NAME` query parameter, and returns `401`
 if `{name}` doesn't exist or doesn't match the credentials.
 
-`/api/v1/events` still accepts every source. To accept only per-source paths, block it in
-your reverse proxy, but first change the URL in every tool that uses it, or its alerts
-will stop arriving. Rust programs need `.source("name")` in the `alertfold-sdk` client.
+`/api/v1/events` still accepts every source. To accept only per-source paths, set
+`per_source_only = true` at the top of the configuration, before any table. First change
+the URL in every tool, or its alerts will stop arriving: Alertfold answers `403` with the
+path to use, and writes a warning with the name of the source to its log. Rust programs
+need `.source("name")` in the `alertfold-sdk` client.
 
 ## Custom events (`kind = "events"`)
 

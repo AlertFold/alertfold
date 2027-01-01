@@ -141,6 +141,12 @@ async fn ingest(
     }) else {
         return unknown("unknown signature");
     };
+    // Only to who has a token, so nobody else can fill the log.
+    if target_name.is_none() && app.settings.per_source_only {
+        let error = format!("send to /api/v1/sources/{}/events", source.name);
+        warn!(source = source.name, error, "refused");
+        return (StatusCode::FORBIDDEN, error).into_response();
+    }
     // Each job is one, wherever it runs.
     let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);
     if copy.is_some_and(|copy| copy.chars().count() > MAX_COPY) {

@@ -62,7 +62,7 @@ Docker image: `ghcr.io/alertfold/alertfold`, for `amd64` and `arm64`.
 
 `POST /api/v1/events` with `Authorization: Bearer TOKEN`, for a source of kind `events`. The body is one event or an array. If one event in an array is invalid, all of them are rejected.
 
-`POST /api/v1/sources/NAME/events` does the same for one source, and only accepts the token of the source with that `name`. Use it if the proxy blocks `/api/v1/events`. It needs a version newer than 0.0.4.
+`POST /api/v1/sources/NAME/events` does the same for one source, and only accepts the token of the source with that `name`. It needs a version newer than 0.0.4. With `per_source_only = true` at the top of the configuration, it is the only address: `/api/v1/events` answers 403 with the path to use.
 
 ```json
 {"status": "firing", "key": "backup/db-1", "nature": "task", "severity": "critical", "title": "Backup failed", "summary": "pg_dump exited with status 1", "service": "db-1", "labels": {"team": "data"}, "links": [{"title": "Log", "url": "https://example.com/log"}]}
@@ -78,7 +78,7 @@ Docker image: `ghcr.io/alertfold/alertfold`, for `amd64` and `arm64`.
 - Add `"about": [{"kind": "server", "value": "db-1"}]` to relate it to the alerts of other tools. The kinds are `server`, `site`, `image`, `repository`, `address` (an attacker) and `advisory`.
 - Use a stable key. A timestamp or a random ID in the key of a `firing` event opens a new alert each time, and `resolved` can't find it.
 - Limits: key 512 characters, title 300, summary 8000, 64 labels, 10 links, 100 `about`. Links must be `http` or `https`.
-- Responses: 202 stored, 401 unknown token, 403 nature not allowed for this source, 413 too large, 422 invalid with the reason in the body.
+- Responses: 202 stored, 401 unknown token, 403 nature not allowed for this source or `per_source_only` is on, 413 too large, 422 invalid with the reason in the body.
 - For cron jobs and backups, prefer `kind = "jobs"`: it also alerts when a job doesn't report in time.
 
 ## Reading and acting on alerts

@@ -58,6 +58,11 @@ async fn start(test: &str, webhook_status: u16) -> Running {
 
 /// With more settings for the Telegram destination.
 async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
+    start_from(test, webhook_status, "", more).await
+}
+
+/// Also with settings that are of no table, which go at the top.
+async fn start_from(test: &str, webhook_status: u16, top: &str, more: &str) -> Running {
     let telegram = MockServer::start().await;
     Mock::given(path_regex("createForumTopic$"))
         .respond_with(
@@ -101,6 +106,7 @@ async fn start_with(test: &str, webhook_status: u16, more: &str) -> Running {
     let file = |index: usize| files[index].0.display().to_string();
     let config = Config::parse(&format!(
         r#"
+        {top}
         [web]
         url = "https://alerts.example.com/"
         password = {{ file = '{web}' }}
@@ -939,6 +945,47 @@ async fn a_source_path_only_accepts_its_own_credentials() {
         .collect();
     assert!(sources_seen.contains("script"));
     assert!(sources_seen.contains("code"));
+}
+
+#[tokio::test]
+async fn each_source_may_have_to_use_its_own_path() {
+    let token = TempFile::new("per-source-code", "alertfold-server-0123456789-0123");
+    let github = format!(
+        "[[sources]]\nname = \"code\"\nkind = \"github\"\ntoken = {{ file = '{}' }}",
+        token.0.display()
+    );
+    let running = start_from("per-source", 200, "per_source_only = true", &github).await;
+    let error = running.client().send(&failure()).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Alertfold answered 403: send to /api/v1/sources/script/events"
+    );
+    // Who has no token learns nothing.
+    let stranger = Client::new(&running.url(""), "x").send(&failure()).await;
+    assert_eq!(
+        stranger.unwrap_err().to_string(),
+        "Alertfold answered 401: unknown token"
+    );
+
+    let body = r#"{"action":"created","alert":{"number":1},"repository":{"full_name":"acme/shop","default_branch":"main"}}"#;
+    // printf %s "$body" | openssl dgst -sha256 -hmac alertfold-server-0123456789-0123
+    let signature = "sha256=1663453fe35c762b192047b10ca1d6c7b801127b36945052c11ee1c4af44c72d";
+    for (path, status) in [
+        ("/api/v1/events", 403),
+        ("/api/v1/sources/code/events", 202),
+    ] {
+        let request = reqwest::Client::new()
+            .post(running.url(path))
+            .header("X-GitHub-Event", "secret_scanning_alert")
+            .header("X-Hub-Signature-256", signature)
+            .body(body);
+        assert_eq!(request.send().await.unwrap().status(), status, "{path}");
+    }
+
+    let client = running.client().source("script").unwrap();
+    client.send(&failure()).await.unwrap();
+    // Only what went to the paths of their own.
+    calls(&running.webhook, 2).await;
 }
 
 #[tokio::test]

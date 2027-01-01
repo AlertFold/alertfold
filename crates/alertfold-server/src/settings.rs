@@ -26,6 +26,8 @@ pub struct Settings<S = Secret> {
     pub page: Option<String>,
     /// Closed incidents older than this are deleted.
     pub retention_days: u32,
+    /// Each source has to send to its own path, and not to the one of all.
+    pub per_source_only: bool,
     pub sources: Vec<Source<S>>,
     pub destinations: Vec<Destination<S>>,
     /// Without any, every incident goes to every destination.
@@ -1088,6 +1090,7 @@ impl<S> Settings<S> {
             servers: self.servers,
             pages: self.pages,
             demo: self.demo,
+            per_source_only: self.per_source_only,
         })
     }
 }
