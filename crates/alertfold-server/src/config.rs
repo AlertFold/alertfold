@@ -545,6 +545,10 @@ mod tests {
         assert_eq!(valid.settings.sources[0].checks[0].warn_days, 14);
         assert_eq!(valid.settings.sources[0].checks[0].provider, "check-tls");
 
+        // The probe dials the same name that was validated.
+        let dots = tls("tls", "checks = [{ domain = \" Example.com.. \" }]").unwrap();
+        assert_eq!(dots.settings.sources[0].checks[0].host(), "example.com");
+
         for (kind, bad, expected) in [
             (
                 "diun",

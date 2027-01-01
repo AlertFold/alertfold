@@ -88,6 +88,11 @@ fn normalized_domain(value: &str) -> Result<String, SourceError> {
     if domain.is_empty() {
         return Err(SourceError::Malformed("domain is empty".to_owned()));
     }
+    if domain.contains(':') && domain.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(SourceError::Malformed(
+            "domain must not contain colons, except in an IPv6 address".to_owned(),
+        ));
+    }
     Ok(domain.to_owned())
 }
 
@@ -132,19 +137,30 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         (payload.status == TlsStatus::Expiring)
             .then(|| crate::tls_check::days_left(expires_at, Timestamp::now()))
     });
+    // The colons of an IPv6 address are not those between the parts of the key.
+    let host = if domain.contains(':') {
+        format!("[{domain}]")
+    } else {
+        domain.clone()
+    };
     let base_key = match account_or_zone {
         Some(zone) => {
             let normalized_zone = zone.to_ascii_lowercase();
             format!(
-                "tls:{scope}:{provider}:{normalized_zone}:{domain}:{}",
+                "tls:{scope}:{provider}:{normalized_zone}:{host}:{}",
                 payload.port
             )
         }
-        None => format!("tls:{scope}:{provider}:{domain}:{}", payload.port),
+        None => format!("tls:{scope}:{provider}:{host}:{}", payload.port),
     };
     if payload.status == TlsStatus::Ok {
         let renewal = Event::resolved(renewal_key(&base_key));
-        return Ok(vec![Event::resolved(base_key), renewal]);
+        let mut ended = vec![Event::resolved(base_key)];
+        // One that is too long was refused when it started, and would take the other with it.
+        if renewal.validate().is_ok() {
+            ended.push(renewal);
+        }
+        return Ok(ended);
     }
 
     let (nature, severity, title) = match payload.status {
@@ -236,7 +252,12 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         TlsStatus::UnexpectedIssuance => match (&fingerprint, payload.expires_at) {
             (Some(fp), _) => format!("{base_key}:{fp}"),
             (None, Some(expires_at)) => format!("{base_key}:{expires_at}"),
-            (None, None) => base_key,
+            // Without either, another certificate would be taken for this one.
+            (None, None) => {
+                return Err(SourceError::Malformed(
+                    "unexpected_issuance needs a fingerprint or expires_at".to_owned(),
+                ));
+            }
         },
         TlsStatus::RenewalFailed => renewal_key(&base_key),
         _ => base_key,
@@ -389,6 +410,45 @@ mod tests {
     }
 
     #[test]
+    fn the_parts_of_a_key_cannot_be_taken_for_others() {
+        let key = |zone: Option<&str>, domain: &str| {
+            firing(json!({
+                "scope": "self_hosted",
+                "provider": "check-tls",
+                "account_or_zone": zone,
+                "domain": domain,
+                "status": "expired"
+            }))
+            .key
+        };
+        assert_eq!(key(None, "::1"), "tls:self_hosted:check-tls:[::1]:443");
+        assert_ne!(key(Some("fd00:"), "a"), key(None, "fd00::a"));
+    }
+
+    #[test]
+    fn ok_ends_the_expiry_even_if_the_key_of_the_renewal_is_too_long() {
+        let of = |status: &str, zone: usize| {
+            json!({
+                "scope": "managed_kms",
+                "provider": "aws-acm",
+                "account_or_zone": "z".repeat(zone),
+                "domain": "api.example.com",
+                "status": status
+            })
+        };
+        let rest = firing(of("expired", 1)).key.len() - 1;
+        for (length, ends) in [(504, 2), (505, 1), (512, 1)] {
+            let zone = length - rest;
+            let expired = firing(of("expired", zone));
+            assert_eq!(expired.key.len(), length);
+            let ended = parse(of("ok", zone).to_string().as_bytes(), None).unwrap();
+            assert_eq!(ended.len(), ends, "{length}");
+            assert_eq!(ended[0], Event::resolved(expired.key));
+            assert!(ended.iter().all(|event| event.validate().is_ok()));
+        }
+    }
+
+    #[test]
     fn a_failed_renewal_is_not_hidden_by_the_expiry_and_ok_ends_both() {
         let of = |status: &str| {
             json!({
@@ -471,6 +531,8 @@ mod tests {
             json!({"scope": "self_hosted", "provider": "", "domain": "a.example", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "certbot", "domain": " ", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "cert bot", "domain": "a.example", "status": "ok"}),
+            json!({"scope": "self_hosted", "provider": "certbot", "domain": "node-1:a.example", "status": "ok"}),
+            json!({"scope": "ct_log", "provider": "certspotter", "domain": "a.example", "status": "unexpected_issuance"}),
             json!({"scope": "self_hosted", "provider": "probe:1", "domain": "a.example", "status": "ok"}),
             json!({"scope": "self_hosted", "provider": "certbot", "domain": "a.example", "port": 0, "status": "ok"}),
         ] {

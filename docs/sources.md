@@ -766,13 +766,13 @@ Requests to `POST /api/v1/events` accept either authentication method with the s
 | `scope` | Yes | `self_hosted`, `managed_edge`, `managed_kms`, or `ct_log` |
 | `provider` | Yes | Lowercased identifier without whitespace or colons (for example `certbot`, `acme.sh`, `caddy`, `check-tls`, `certspotter`) |
 | `account_or_zone` | No | Account, project, or zone identifier |
-| `domain` | Yes | Domain name (lowercased, no whitespace) |
+| `domain` | Yes | Domain name or IP address (lowercased, no whitespace, no port). An IPv6 address is between brackets in the alert key |
 | `port` | No | Port `1..=65535`, defaults to `443` |
 | `status` | Yes | `expiring`, `expired`, `renewal_failed`, `invalid`, `unreachable`, `unexpected_issuance`, or `ok` |
 | `expires_at` | No | Expiry timestamp in RFC 3339 format (UTC) |
 | `days_left` | No | Whole days remaining (negative once expired). For `expiring`, it is calculated from `expires_at` if missing |
 | `issuer` | No | Certificate issuer name |
-| `fingerprint` | No | Certificate fingerprint or serial (colons and spaces are stripped, lowercased) |
+| `fingerprint` | No | Certificate fingerprint or serial (colons and spaces are stripped, lowercased). `unexpected_issuance` needs this or `expires_at` |
 | `detail` | No | Optional error reason (for example TCP/DNS timeout or handshake error) |
 
 ### Alert key and status mapping
@@ -823,7 +823,7 @@ alerts on every successful renewal:
 
 ```sh
 #!/bin/sh
-set -eu
+set -euf
 
 TOKEN="$(cat /etc/alertfold/tls.token)"
 URL="https://alerts.example.com/api/v1/events"
@@ -831,7 +831,10 @@ EXPIRES_RAW="$(openssl x509 -enddate -noout -in "$RENEWED_LINEAGE/fullchain.pem"
 EXPIRES_AT="$(date -u -d "$EXPIRES_RAW" +%Y-%m-%dT%H:%M:%SZ)"
 ISSUER="$(openssl x509 -issuer -noout -in "$RENEWED_LINEAGE/fullchain.pem" | sed 's/^issuer= *//')"
 
-for DOMAIN in $RENEWED_DOMAINS; do
+# The failures are reported with the name of the certificate, and not with its domains.
+CERT_NAME="$(basename "$RENEWED_LINEAGE")"
+
+for DOMAIN in "$CERT_NAME" $RENEWED_DOMAINS; do
   BODY="$(jq -n \
     --arg domain "$DOMAIN" \
     --arg expires "$EXPIRES_AT" \
@@ -845,7 +848,8 @@ done
 ```
 
 For renewal failures, run this for each certificate, with its name in `certbot certificates`.
-It reports `ok` under that same name once the renewal works, which closes the alert:
+It says nothing if it works, as `certbot renew` also succeeds when it is too early to renew. The
+deploy hook above closes the alert once there is a new certificate:
 
 ```sh
 #!/bin/sh
@@ -855,13 +859,11 @@ URL="https://alerts.example.com/api/v1/events"
 CERT_NAME="${1:?cert-name required}"
 
 if certbot renew --cert-name "$CERT_NAME" --quiet; then
-  STATUS="ok"
-else
-  STATUS="renewal_failed"
+  exit 0
 fi
 
-BODY="$(jq -n --arg domain "$CERT_NAME" --arg status "$STATUS" \
-  '{scope:"self_hosted",provider:"certbot",domain:$domain,port:443,status:$status}')"
+BODY="$(jq -n --arg domain "$CERT_NAME" \
+  '{scope:"self_hosted",provider:"certbot",domain:$domain,port:443,status:"renewal_failed"}')"
 curl -fsS --max-time 10 \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
@@ -998,7 +1000,9 @@ curl -fsS -X POST https://alerts.example.com/api/v1/events \
 Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
 `ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`. Set
 `ALERTFOLD_SOURCE` to the `name` of the source to send to `/api/v1/sources/{name}/events`,
-which is needed if your proxy blocks `/api/v1/events`. The Cloudflare
+which is needed if your proxy blocks `/api/v1/events`. The token is only sent over `https://`,
+or to the same machine. In a private network, set `ALERTFOLD_ALLOW_HTTP="true"` to send it
+without encryption. The Cloudflare
 Worker requires `WEBHOOK_SECRET` (fails closed with `500` when unset). The Azure, GCP, and
 CT log adapters can be imported as handlers or run directly as standalone HTTP servers
 (`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`).
@@ -1095,7 +1099,8 @@ own certificate is judged.
 When `--url` is passed, each result is posted to `POST URL/api/v1/sources/{name}/events` with
 that source's token, and the command exits `0` once all reports are accepted. The `name` has to
 be the same in the configuration of the server. Redirects aren't followed, so use the final
-address.
+address. It has to be `https://`, except for the same machine. In a private network, add
+`--allow-http` to send the token without encryption.
 
 # Webhook destination
 

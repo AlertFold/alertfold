@@ -682,6 +682,28 @@ async fn probe_patiently(check: &TlsCheck, trust: &Arc<dyn ServerCertVerifier>) 
     result
 }
 
+/// The tokens are sent to it, so it has to be encrypted unless it stays in this machine.
+pub fn check_url(url: &str, allow_http: bool) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("--url {url:?}: {e}"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    let is_here = host == "localhost"
+        || address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_here || allow_http => Ok(()),
+        "http" => Err(format!(
+            "--url {url:?} would send the tokens in the clear: use https://, or `--allow-http` \
+             in a private network"
+        )),
+        _ => Err(format!(
+            "--url {url:?} has to start with https:// or http://"
+        )),
+    }
+}
+
 /// Posts a normalized TLS check result to the path of its source, which also works where
 /// the proxy blocks `/api/v1/events`.
 pub async fn send_report(
@@ -1310,6 +1332,25 @@ mod tests {
         proxy.abort();
         server.abort();
         assert_eq!(result.status, CheckStatus::Ok, "{result:?}");
+    }
+
+    #[test]
+    fn tokens_are_not_sent_in_the_clear() {
+        for url in [
+            "https://alerts.example.com",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "http://localhost:8080",
+        ] {
+            assert_eq!(check_url(url, false), Ok(()), "{url}");
+        }
+        for url in ["http://alertfold:8080", "http://127.example.com"] {
+            let error = check_url(url, false).unwrap_err();
+            assert!(error.contains("--allow-http"), "{error}");
+            assert_eq!(check_url(url, true), Ok(()), "{url}");
+        }
+        assert!(check_url("ftp://alerts.example.com", true).is_err());
+        assert!(check_url("alerts.example.com", true).is_err());
     }
 
     #[test]

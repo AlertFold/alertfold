@@ -19,6 +19,7 @@ use tracing_subscriber::EnvFilter;
 const USAGE: &str = "\
 Usage: alertfold [check | unlink NAME] [--config FILE]
        alertfold check-tls [--config FILE] [--once] [--interval HOURS] [--url URL]
+                           [--allow-http]
        alertfold demo [--listen ADDRESS]
 
   check          read the configuration and its secrets, and start nothing
@@ -31,6 +32,8 @@ Usage: alertfold [check | unlink NAME] [--config FILE]
   --interval HOURS
                  check-tls repeats every HOURS hours until stopped
   --url URL      send check-tls results to POST URL/api/v1/sources/NAME/events
+  --allow-http   let --url be http:// outside of this machine, as in a private
+                 network: the tokens are sent without encryption
   --listen ADDRESS
                  where the demo is, 127.0.0.1:8080 by default
 ";
@@ -50,6 +53,7 @@ struct Arguments {
     once: bool,
     interval_hours: Option<u64>,
     url: Option<String>,
+    allow_http: bool,
 }
 
 fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
@@ -60,6 +64,7 @@ fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
         once: false,
         interval_hours: None,
         url: None,
+        allow_http: false,
     };
     while let Some(argument) = given.next() {
         match argument.as_str() {
@@ -76,6 +81,7 @@ fn arguments(mut given: impl Iterator<Item = String>) -> Option<Arguments> {
                 arguments.interval_hours = Some(hours);
             }
             "--url" => arguments.url = Some(given.next()?),
+            "--allow-http" => arguments.allow_http = true,
             "--listen" => arguments.listen = given.next()?.parse().ok()?,
             "--config" => arguments.config = given.next()?.into(),
             _ => return None,
@@ -125,6 +131,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
     }
 
     if let Command::CheckTls = arguments.command {
+        if let Some(url) = &arguments.url {
+            tls_check::check_url(url, arguments.allow_http)?;
+        }
         return run_check_tls(config, arguments.url, arguments.interval_hours).await;
     }
 
@@ -306,6 +315,9 @@ mod tests {
         let periodic = parse_args(&["check-tls", "--interval", "6"]).expect("valid interval");
         assert_eq!(periodic.interval_hours, Some(6));
         assert!(!periodic.once);
+        assert!(!periodic.allow_http);
+        let private = parse_args(&["check-tls", "--allow-http"]).expect("valid flag");
+        assert!(private.allow_http);
 
         assert!(parse_args(&["check-tls", "--interval", "0"]).is_none());
         assert!(parse_args(&["check-tls", "--once", "--interval", "6"]).is_none());
