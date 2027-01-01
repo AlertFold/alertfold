@@ -5,6 +5,9 @@ listen = "127.0.0.1:8080"
 database = "alertfold.db"
 # Days to keep resolved alerts and notices.
 retention_days = 90
+# Refuse /api/v1/events, so that each source has to use its own path. Needs a
+# version newer than 0.0.4. See docs/sources.md.
+# per_source_only = true
 
 [web]
 # Public URL of Alertfold, used to link messages to their alerts.

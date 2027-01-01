@@ -42,6 +42,8 @@ struct File {
     database: PathBuf,
     #[serde(default = "default_retention")]
     retention_days: u32,
+    #[serde(default)]
+    per_source_only: bool,
     web: Web,
     #[serde(default)]
     sources: Vec<Source<SecretRef>>,
@@ -123,6 +125,7 @@ impl Config<SecretRef> {
         let settings = Settings {
             page: web.url,
             retention_days: file.retention_days,
+            per_source_only: file.per_source_only,
             sources: file.sources,
             destinations: file.destinations,
             routes: file.routes,

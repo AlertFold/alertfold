@@ -36,7 +36,7 @@ impl Client {
 
     /// Sends to the path of this source, `/api/v1/sources/{name}/events`, which only accepts
     /// its own token. `name` is the one in the configuration of the server. It is needed
-    /// where the proxy blocks `/api/v1/events`. Servers up to 0.0.4 do not have that path.
+    /// if the server has `per_source_only = true`. Servers up to 0.0.4 do not have that path.
     pub fn source(mut self, name: &str) -> Result<Self, Invalid> {
         // As the server wants them. Any other, such as `..`, could lead to another path.
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
