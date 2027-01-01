@@ -912,6 +912,49 @@ curl -fsS --max-time 10 \
   --data "$BODY" "$URL" >/dev/null
 ```
 
+### Managed edge & KMS providers
+
+Alertfold keeps its server binary free of provider SDKs. External edge and KMS services push
+certificate events through tiny zero-dependency adapters in `integrations/tls/` that emit the
+same normalized JSON.
+
+Configure a dedicated source in `alertfold.toml` so alerts from managed providers never
+share credentials with self-hosted hooks:
+
+```toml
+[[sources]]
+name = "tls-managed"
+kind = "tls"
+token = { env = "ALERTFOLD_TLS_MANAGED_TOKEN" }
+```
+
+Test the endpoint with `curl`:
+
+```sh
+curl -fsS -X POST https://alerts.example.com/api/v1/events \
+  -H "Authorization: Bearer $ALERTFOLD_TLS_MANAGED_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "scope": "managed_kms",
+    "provider": "aws-acm",
+    "account_or_zone": "123456789012/eu-west-1",
+    "domain": "api.example.com",
+    "port": 443,
+    "status": "expiring",
+    "days_left": 14
+  }'
+```
+
+| Provider | Scope | Adapter | Trigger |
+|---|---|---|---|
+| Cloudflare | `managed_edge` | [`cloudflare-worker.js`](../integrations/tls/cloudflare-worker.js) | SSL/TLS and custom hostname notification webhooks |
+| AWS ACM | `managed_kms` | [`aws-acm-lambda.mjs`](../integrations/tls/aws-acm-lambda.mjs) + [`aws-acm-eventbridge.json`](../integrations/tls/aws-acm-eventbridge.json) | EventBridge rule for expiring and renewal/validation events |
+| Azure Key Vault | `managed_kms` | [`azure-keyvault-adapter.mjs`](../integrations/tls/azure-keyvault-adapter.mjs) | Event Grid `CertificateNearExpiry`, `CertificateExpired`, `CertificateNewVersionCreated` |
+| GCP Certificate Manager | `managed_kms` | [`gcp-certmanager-adapter.mjs`](../integrations/tls/gcp-certmanager-adapter.mjs) | Eventarc / Log Sink push via Pub/Sub |
+
+Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
+`ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`.
+
 ### Active probing with `alertfold check-tls`
 
 When `[[sources.checks]]` is configured on a `kind = "tls"` source, Alertfold can probe

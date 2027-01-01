@@ -312,7 +312,10 @@ mod tests {
         }));
         assert_eq!(invalid.nature, Nature::Security);
         assert_eq!(invalid.severity, Severity::Critical);
-        assert_eq!(invalid.key, "tls:managed_edge:cloudflare:*.example.com:8443");
+        assert_eq!(
+            invalid.key,
+            "tls:managed_edge:cloudflare:*.example.com:8443"
+        );
     }
 
     #[test]
@@ -346,7 +349,10 @@ mod tests {
         };
         assert_eq!(details.nature, Nature::Security);
         assert_eq!(details.severity, Severity::Warning);
-        assert_eq!(details.key, "tls:ct_log:certspotter:example.com:443:aabbccdd");
+        assert_eq!(
+            details.key,
+            "tls:ct_log:certspotter:example.com:443:aabbccdd"
+        );
         assert_eq!(details.labels["fingerprint"], "aabbccdd");
 
         let Event::Notice(by_expiry) = parse_one(json!({
