@@ -946,7 +946,7 @@ TOKEN="$(cat /etc/alertfold/tls.token)"
 URL="https://alerts.example.com/api/v1/events"
 DOMAIN="shop.example.com"
 
-EXPIRES_RAW="$( (echo | openssl s_client -servername "$DOMAIN" -connect "$DOMAIN:443" 2>/dev/null \
+EXPIRES_RAW="$( (echo | timeout 10 openssl s_client -servername "$DOMAIN" -connect "$DOMAIN:443" 2>/dev/null \
   | openssl x509 -enddate -noout | cut -d= -f2) || true)"
 
 if [ -z "$EXPIRES_RAW" ]; then
