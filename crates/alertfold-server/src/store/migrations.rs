@@ -241,6 +241,8 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT, WITHOUT ROWID;
      -- Looked at every few minutes.
      CREATE INDEX copies_over ON copies (at) WHERE NOT failing;",
+    // 17: the last ones of a source.
+    "CREATE INDEX incidents_source ON incidents (source, id);",
 ];
 
 /// Creates what a new database needs, or updates the one there is. Before that, one
