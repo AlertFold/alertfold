@@ -55,7 +55,6 @@ dashboard-last-period = { $days ->
 }
 dashboard-truncated = Demasiadas para dibujar: faltan las más antiguas.
 dashboard-see-more = Ver { $count } más
-dashboard-see-rest = Ver el resto
 dashboard-headline-quiet = Todo en calma
 dashboard-headline-none-need = { $count ->
     [one] { $count } alerta abierta, ninguna te necesita
@@ -64,10 +63,6 @@ dashboard-headline-none-need = { $count ->
 dashboard-headline-need = { $count ->
     [one] { $count } alerta necesita atención
    *[other] { $count } alertas necesitan atención
-}
-dashboard-headline-need-over = { $count ->
-    [one] Al menos { $count } alerta necesita atención
-   *[other] Al menos { $count } alertas necesitan atención
 }
 dashboard-headline-with-critical = { $headline }, { $critical } crítica{ $critical ->
     [one] { "" }
@@ -118,7 +113,6 @@ alerts-filter-not-silenced = Sin silenciar
 alerts-filter-muted = Silenciadas
 alerts-filter-remove = Quitar filtro: { $label }
 alerts-filter-remove-title = Quitar este filtro
-alerts-latest-of = Últimas { $shown } de { $total }
 alerts-filter-server = Servidor
 alerts-filter-software = Software
 alerts-filter-app = Web/app
@@ -130,7 +124,10 @@ bulk-too-many = Demasiadas alertas. Acota los filtros y vuelve a seleccionar.
 bulk-count = Seleccionadas · { $count }
 bulk-clear = Quitar selección
 bulk-done = Alertas actualizadas · { $count } de { $total }
-alerts-show-more = Ver más
+pages-label = Páginas
+pages-shown = { $from }–{ $to } de { $total }
+pages-previous = Anteriores
+pages-next = Siguientes
 alerts-own-page-prefix = Las alertas de { $source } están en
 alerts-own-page-link = su propia página
 
@@ -424,9 +421,6 @@ attacks-latest-attacks = Últimos ataques
 attacks-all-attacks = Todos los ataques
 attacks-see-what-to-do = Ver qué hacer
 attacks-unhealthy-more = { $title }, y { $count } más.
-attacks-listed-latest = Últimos { $shown } de { $total }. Filtra para ver otros.
-attacks-listed-active = Las { $shown } más activas de { $total }. Filtra para ver otras.
-attacks-listed-all = { $total } en total
 attacks-which-ones = Cuáles
 attacks-blocked-tab = Bloqueadas ahora ({ $count })
 attacks-attacked-in = { $days ->

@@ -58,6 +58,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/websites", get(modules::websites::page))
         .route("/api/v1/websites/{site}", get(modules::websites::site))
         .route("/api/v1/attacks", get(modules::attacks::page))
+        .route("/api/v1/attacks/hours", get(modules::attacks::hours))
+        .route("/api/v1/attacks/list", get(modules::attacks::list))
+        .route(
+            "/api/v1/attacks/addresses",
+            get(modules::attacks::addresses),
+        )
         .route(
             "/api/v1/crowdsec/health",
             get(modules::crowdsec::health::page),

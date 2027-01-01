@@ -4,11 +4,11 @@ import { actMany, alertTalliesQuery, bulkError, selectAll, softwareQuery } from 
 import type { Filter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
 import { availableActions, togglePage } from '@/lib/selection'
-import type { Act, Incident } from '@/lib/types'
+import type { Act, AlertRow } from '@/lib/types'
 import { SilenceMenu } from './actions'
 import { Button } from './ui/button'
 
-export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
+export function useBulk(incidents: AlertRow[], filter: Filter, cut: boolean) {
   const { t } = useI18n()
   const client = useQueryClient()
   const [picked, setPicked] = useState(new Set<number>())
@@ -48,7 +48,7 @@ export function useBulk(incidents: Incident[], filter: Filter, cut: boolean) {
     checked,
     partial: visible.length > 0 && !checked,
     has: (id: number) => picked.has(id),
-    toggle(incident: Incident) {
+    toggle(incident: AlertRow) {
       reset()
       const next = new Set(picked)
       if (!next.delete(incident.id)) next.add(incident.id)

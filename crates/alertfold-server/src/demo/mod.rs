@@ -345,6 +345,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_lists_come_in_pages() {
+        let round = Round::start(PAGE).await.unwrap();
+        let ask = async |path: &str| {
+            let request = Request::get(path).body(axum::body::Body::empty()).unwrap();
+            let router = crate::http::router(Arc::clone(&round.app));
+            let response = router.oneshot(request).await.unwrap();
+            assert!(response.status().is_success(), "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+            serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap()
+        };
+        let ids = |rows: &serde_json::Value| {
+            let rows = rows.as_array().unwrap().iter();
+            rows.map(|row| row["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let alerts = "/api/v1/incidents?open=false&status=resolved&rows=true";
+        let all = ask(&format!("{alerts}&limit=100")).await;
+        let second = ask(&format!("{alerts}&limit=50&skip=50")).await;
+        assert_eq!(ids(&all)[50..], ids(&second));
+        assert!(second[0]["title"].is_string() && second[0].get("labels").is_none());
+
+        let attacks = "/api/v1/attacks/list?days=30";
+        let all = ask(&format!("{attacks}&limit=100")).await;
+        let second = ask(&format!("{attacks}&limit=50&skip=50")).await;
+        assert_eq!(ids(&all["rows"])[50..], ids(&second["rows"]));
+
+        let addresses = ask("/api/v1/attacks/addresses?days=30&limit=3").await;
+        assert_eq!(addresses["rows"].as_array().unwrap().len(), 3);
+        let small = ask("/api/v1/attacks?days=30&limit=2").await;
+        assert_eq!(ids(&small["attacks"]).len(), 2);
+        let hours = ask("/api/v1/attacks/hours?days=30").await;
+        assert_eq!(hours["counts"], small["counts"]);
+        assert_eq!(hours["hours"], small["hours"]);
+    }
+
+    #[tokio::test]
     async fn what_visitors_do_is_forgotten() {
         let (_stop, stopped) = watch::channel(false);
         let length = SignedDuration::from_secs(4);

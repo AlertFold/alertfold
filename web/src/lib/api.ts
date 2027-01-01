@@ -1,9 +1,14 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import type { Filter } from './filter'
 import type { AttackFilter } from './attacks'
+import { readSort, rowsOf, type View } from './pages'
 import type {
   Act,
+  AlertRow,
   AlertTally,
+  AttackerList,
+  AttackHours,
+  AttackList,
   AttacksPage,
   EngineHealth,
   History,
@@ -81,11 +86,24 @@ export const overviewQuery = queryOptions({
   refetchInterval: REFRESH,
 })
 
-export const incidentsQuery = (open: boolean, filter: Filter, limit: number) =>
+/** A page of a list. The worst come first if they are open, or else the latest. */
+export const incidentsQuery = (open: boolean, filter: Filter, view: View = {}) => {
+  const { by, descending } = readSort(view.sort) ?? {}
+  return rowsQuery(open, filter, { ...rowsOf(view.page), sort: by, descending })
+}
+
+/** The few that matter the most now: first those that nobody is on. */
+export const urgentQuery = (limit: number) => rowsQuery(true, {}, { limit, sort: 'handled' })
+
+const rowsQuery = (
+  open: boolean,
+  filter: Filter,
+  some: { limit: number; skip?: number; sort?: string; descending?: boolean },
+) =>
   queryOptions({
-    queryKey: ['incidents', open, filter, limit],
+    queryKey: ['incidents', open, filter, some],
     queryFn: ({ signal }) =>
-      read<Incident[]>('incidents', { ...filter, open, limit, general: !filter.source }, signal),
+      read<AlertRow[]>('incidents', { ...filter, ...some, open, rows: true, general: !filter.source }, signal),
     refetchInterval: REFRESH,
     placeholderData: keepPreviousData,
   })
@@ -140,14 +158,34 @@ export const softwareQuery = queryOptions({
   refetchInterval: REFRESH * 4,
 })
 
-/** `blocked` is only those that are blocked now, whatever the days. */
-export const attacksQuery = (days: number, filter: AttackFilter, blocked?: boolean) =>
+/** What is asked about the attacks. `blocked` is only those blocked now, whatever the days. */
+export interface AttackSearch {
+  days: number
+  filter: AttackFilter
+  blocked?: boolean
+  page?: number
+}
+
+const attacksOf = <T>(path: string, { days, filter, blocked }: AttackSearch, some: { limit?: number; skip?: number }) =>
   queryOptions({
-    queryKey: ['attacks', days, filter, blocked],
-    queryFn: ({ signal }) => read<AttacksPage>('attacks', { ...filter, days, blocked }, signal),
+    queryKey: [path, days, filter, blocked, some],
+    queryFn: ({ signal }) => read<T>(path, { ...filter, days, blocked, ...some }, signal),
     refetchInterval: REFRESH * 4,
     placeholderData: keepPreviousData,
   })
+
+/** All the numbers, and only the first rows of each list. */
+export const attacksQuery = (search: AttackSearch, limit: number) =>
+  attacksOf<AttacksPage>('attacks', search, { limit })
+
+export const attackHoursQuery = (days: number) =>
+  attacksOf<AttackHours>('attacks/hours', { days, filter: {} }, {})
+
+export const attackListQuery = (search: AttackSearch) =>
+  attacksOf<AttackList>('attacks/list', search, rowsOf(search.page))
+
+export const attackersQuery = (search: AttackSearch) =>
+  attacksOf<AttackerList>('attacks/addresses', search, rowsOf(search.page))
 
 export const websitesQuery = (days: number) =>
   queryOptions({

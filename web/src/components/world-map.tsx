@@ -80,7 +80,7 @@ export function WorldMap({ shares, lights, selected }: { shares: Share[]; lights
       onClick: () =>
         navigate({
           to: '.',
-          search: (before) => ({ ...before, country: selected === code ? undefined : code }),
+          search: (before) => ({ ...before, page: undefined, country: selected === code ? undefined : code }),
         }),
       onPointerMove: (event: PointerEvent<SVGElement>) => {
         const box = event.currentTarget.ownerSVGElement?.parentElement?.getBoundingClientRect()

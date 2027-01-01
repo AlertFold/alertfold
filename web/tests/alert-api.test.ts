@@ -20,7 +20,7 @@ describe('bulk alert requests', () => {
     fetchSpy.mockRestore()
   })
 
-  test('selecting all keeps the list filters but drops the visible row limit', async () => {
+  test('selecting all keeps the list filters but drops the page', async () => {
     const filter = {
       status: 'open', server: 'app-1', software: 'acme/shop', app: 'Shop & API',
       acknowledged: false, silenced: false, source: undefined,
@@ -28,14 +28,14 @@ describe('bulk alert requests', () => {
     const client = new QueryClient()
     const rows = [5, 501]
     fetchSpy.mockResolvedValueOnce(Response.json([])).mockResolvedValueOnce(Response.json(rows))
-    await client.fetchQuery(incidentsQuery(true, filter, 500))
+    await client.fetchQuery(incidentsQuery(true, filter, { page: 3, sort: '-when' }))
     expect(await selectAll(filter)).toEqual(rows)
     const params = fetchSpy.mock.calls.map(([url]) => Object.fromEntries(requestUrl(url).searchParams))
     const common = {
       open: 'true', status: 'open', general: 'true', server: 'app-1', software: 'acme/shop',
       app: 'Shop & API', acknowledged: 'false', silenced: 'false',
     }
-    expect(params).toEqual([{ ...common, limit: '500' }, { ...common, selection: 'true' }])
+    expect(params).toEqual([{ ...common, rows: 'true', limit: '50', skip: '100', sort: 'when', descending: 'true' }, { ...common, selection: 'true' }])
     client.clear()
   })
 

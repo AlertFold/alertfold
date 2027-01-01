@@ -17,13 +17,15 @@ use crate::{
     actions::MAX_BULK_IDS,
     app::App,
     channels::telegram::onboarding::{self, Links},
-    incident::{Change, Incident, Related, Span, Status},
+    incident::{Change, Incident, Related, Silence, Span, Status},
     jobs, modules,
     settings::{Place, SourceKind},
-    store::{CopyState, Filter, StoreError, Tally},
+    store::{CopyState, Filter, Page, Sort, SortBy, StoreError, Tally},
 };
 
 const MAX_INCIDENTS: u32 = 500;
+/// In characters. A list has one line for it, or two.
+const MAX_ROW_SUMMARY: usize = 300;
 const MAX_SPANS: u32 = 5_000;
 const MAX_DAYS: u32 = 366;
 
@@ -64,6 +66,59 @@ struct DestinationState {
     links: Option<Links>,
 }
 
+/// An alert in a list, without what only its own page shows.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct AlertRow {
+    #[cfg_attr(test, ts(type = "number"))]
+    id: i64,
+    source: String,
+    status: Status,
+    nature: Nature,
+    severity: Severity,
+    title: String,
+    /// Only how it begins.
+    summary: String,
+    service: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    count: i64,
+    #[cfg_attr(test, ts(type = "string"))]
+    first_seen: Timestamp,
+    #[cfg_attr(test, ts(type = "string"))]
+    last_seen: Timestamp,
+    #[cfg_attr(test, ts(type = "string | null"))]
+    resolved_at: Option<Timestamp>,
+    returned_as: Option<Severity>,
+    acknowledged_by: Option<String>,
+    silenced: Option<Silence>,
+}
+
+impl From<Incident> for AlertRow {
+    fn from(incident: Incident) -> Self {
+        let mut summary = incident.summary;
+        if let Some((end, _)) = summary.char_indices().nth(MAX_ROW_SUMMARY) {
+            summary.truncate(end);
+        }
+        Self {
+            id: incident.id,
+            source: incident.source,
+            status: incident.status,
+            nature: incident.nature,
+            severity: incident.severity,
+            title: incident.title,
+            summary,
+            service: incident.service,
+            count: incident.count,
+            first_seen: incident.first_seen,
+            last_seen: incident.last_seen,
+            resolved_at: incident.resolved_at,
+            returned_as: incident.returned_as,
+            acknowledged_by: incident.acknowledged_by,
+            silenced: incident.silenced,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct IncidentPage {
@@ -91,6 +146,14 @@ pub struct History {
 pub struct IncidentsQuery {
     open: bool,
     limit: Option<u32>,
+    #[serde(default)]
+    skip: u32,
+    sort: Option<SortBy>,
+    #[serde(default)]
+    descending: bool,
+    /// Only what a list shows of each one.
+    #[serde(default)]
+    rows: bool,
     #[serde(default)]
     selection: bool,
     server: Option<String>,
@@ -156,12 +219,18 @@ pub async fn incidents(
         return selection_response(app.store.selection(filter, MAX_BULK_IDS + 1).await);
     }
     let limit = query.limit.unwrap_or(MAX_INCIDENTS).min(MAX_INCIDENTS);
-    answer(
-        app.store
-            .incidents(query.open, filter, limit)
-            .await
-            .map(Some),
-    )
+    let descending = query.descending;
+    let page = Page {
+        sort: query.sort.map(|by| Sort { by, descending }),
+        skip: query.skip,
+        limit,
+    };
+    let found = app.store.page(query.open, filter, page).await;
+    if query.rows {
+        let rows = |found: Vec<_>| found.into_iter().map(AlertRow::from).collect::<Vec<_>>();
+        return answer(found.map(|found| Some(rows(found))));
+    }
+    answer(found.map(Some))
 }
 
 fn selection_response(ids: Result<Vec<i64>, StoreError>) -> Response {
@@ -302,7 +371,7 @@ mod tests {
 
     use super::*;
     use crate::actions::Act;
-    use crate::incident::{ChangeKind, Relative, Relatives, Silence};
+    use crate::incident::{ChangeKind, Relative, Relatives};
     use crate::playground;
 
     #[test]
@@ -318,6 +387,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_row_has_only_how_the_message_begins() {
+        let of = |summary: String| {
+            let example = Incident::example(Nature::Task, Severity::Info);
+            AlertRow::from(Incident { summary, ..example }).summary
+        };
+        assert_eq!(of("ñ".repeat(900)), "ñ".repeat(MAX_ROW_SUMMARY));
+        assert_eq!(of("short".into()), "short");
+    }
+
     /// The pages are checked against these types, so they cannot be old.
     #[test]
     fn the_types_of_the_pages_are_up_to_date() {
@@ -331,6 +410,7 @@ mod tests {
             Subject::decl(&config),
             Silence::decl(&config),
             Incident::decl(&config),
+            AlertRow::decl(&config),
             ChangeKind::decl(&config),
             Change::decl(&config),
             Relative::decl(&config),

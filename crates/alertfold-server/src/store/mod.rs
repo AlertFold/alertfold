@@ -175,6 +175,65 @@ pub struct Filter {
     pub except: Vec<String>,
 }
 
+/// Which ones of a long list.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Page {
+    pub sort: Option<Sort>,
+    pub skip: u32,
+    pub limit: u32,
+}
+
+impl Page {
+    /// As many as these, as they come.
+    pub fn first(limit: u32) -> Self {
+        Self {
+            limit,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortBy {
+    Severity,
+    Nature,
+    Source,
+    Count,
+    /// When it began if it is open, or when it ended.
+    When,
+    /// Those that nobody is on come first.
+    Handled,
+}
+
+impl Sort {
+    /// What goes in the `ORDER BY` of any store. `exact` is how it compares texts by their
+    /// bytes, if it has to be told.
+    pub fn sql(self, exact: &str) -> String {
+        let by = match self.by {
+            SortBy::Severity => {
+                "CASE severity WHEN 'critical' THEN 2 WHEN 'warning' THEN 1 ELSE 0 END".to_owned()
+            }
+            SortBy::Nature => format!("nature{exact}"),
+            SortBy::Source => format!("source{exact}"),
+            SortBy::Count => "count".to_owned(),
+            SortBy::When => "CASE WHEN status = 'open' THEN first_seen
+                                  ELSE coalesce(resolved_at, last_seen) END"
+                .to_owned(),
+            SortBy::Handled => {
+                "(acknowledged_by IS NOT NULL OR silenced_by IS NOT NULL)".to_owned()
+            }
+        };
+        format!("{by} {}", if self.descending { "DESC" } else { "ASC" })
+    }
+}
+
 /// What somebody does about an incident.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -382,8 +441,14 @@ pub trait Store: Send + Sync {
     /// Forgets the failures of a destination that has been fixed.
     async fn retry_now(&self, destination: &str) -> Result<()>;
 
-    /// The open ones, the most severe first, or the others, the latest first.
-    async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>>;
+    /// Some of the open ones, the most severe first, or of the others, the latest first,
+    /// if they are not asked for in another order.
+    async fn page(&self, open: bool, filter: Filter, page: Page) -> Result<Vec<Incident>>;
+
+    /// The first ones.
+    async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
+        self.page(open, filter, Page::first(limit)).await
+    }
 
     async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>>;
 

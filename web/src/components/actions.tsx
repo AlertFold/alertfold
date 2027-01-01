@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { act, alertTalliesQuery, ApiError, incidentQuery, softwareQuery } from '@/lib/api'
 import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody } from '@/lib/text'
-import type { Act, Incident } from '@/lib/types'
+import type { Act, AlertRow } from '@/lib/types'
 
 const HOUR = 3_600
 const SILENCES = [
@@ -15,7 +15,7 @@ const SILENCES = [
 ] as const
 
 /** What can be done about an open alert, as with the buttons of Telegram. */
-export function Actions({ incident, small }: { incident: Incident; small?: boolean }) {
+export function Actions({ incident, small }: { incident: AlertRow; small?: boolean }) {
   const { t } = useI18n()
   const client = useQueryClient()
   const { queryKey } = incidentQuery(String(incident.id))
@@ -32,7 +32,7 @@ export function Actions({ incident, small }: { incident: Incident; small?: boole
     onSuccess: (page) => {
       client.setQueryData(queryKey, page)
       // In the lists too, so that it is seen to change at once.
-      client.setQueriesData<Incident[]>({ queryKey: ['incidents'] }, (list) =>
+      client.setQueriesData<AlertRow[]>({ queryKey: ['incidents'] }, (list) =>
         list?.map((one) => (one.id === page.incident.id ? page.incident : one)),
       )
       return Promise.all([

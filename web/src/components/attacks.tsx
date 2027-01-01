@@ -7,17 +7,17 @@ import { Country } from '@/components/country'
 import { Mark } from '@/components/severity'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { attacksQuery, healthQuery } from '@/lib/api'
+import { attackHoursQuery, healthQuery } from '@/lib/api'
 import { type AttackFilter, countryName, OUTCOMES, outcomeAbout, outcomeLabel, seriesFor, TOOLS, totalOf } from '@/lib/attacks'
 import { failing } from '@/lib/health'
 import { formatNumber, listFormat, type Locale, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { blockedNow } from '@/lib/text'
 import { ago, exact, left, short, slotOf, slots } from '@/lib/time'
-import type { Attacker, AttackRow, Counts, AttacksPage, Outcome, Share, Tool } from '@/lib/types'
+import type { AttackedFrom, Attacker, AttackHours, AttackRow, Counts, Outcome, Share, Tool } from '@/lib/types'
 
 /** The attacks of each part of the days, for a chart. */
-export function overTime(data: AttacksPage, days: number, locale: Locale, t: Translate) {
+export function overTime(data: Pick<AttackHours, 'to' | 'hours'>, days: number, locale: Locale, t: Translate) {
   const found = slots(days, Date.parse(data.to), locale, t)
   const counts = found.map((): Counts => ({ blocked: 0, simulated: 0, allowed: 0 }))
   const keys: Outcome[] = ['blocked', 'simulated', 'allowed']
@@ -73,7 +73,7 @@ export function Ranking(props: {
               <li key={share.name}>
                 <Link
                   to="."
-                  search={(before) => ({ ...before, [name]: active ? undefined : share.name })}
+                  search={(before) => ({ ...before, page: undefined, [name]: active ? undefined : share.name })}
                   aria-current={active || undefined}
                   activeProps={{ 'aria-current': active || undefined }}
                   title={active ? t('attacks-stop-filtering') : t('attacks-only-filter', { name: title })}
@@ -114,7 +114,7 @@ export function OutcomeLegend({ counts, selected }: { counts: Counts; selected?:
           <li key={key}>
             <Link
               to="."
-              search={(before) => ({ ...before, outcome: active ? undefined : key })}
+              search={(before) => ({ ...before, page: undefined, outcome: active ? undefined : key })}
               aria-current={active || undefined}
               activeProps={{ 'aria-current': active || undefined }}
               title={outcomeAbout(key, t)}
@@ -262,13 +262,12 @@ export function Attackers({ rows, blocked }: { rows: Attacker[]; blocked?: boole
 }
 
 /** Who it is, above its attacks. It may be a range too. */
-export function AddressSummary({ address, data }: { address: string; data: AttacksPage }) {
+export function AddressSummary({ address, data }: { address: string; data: AttackedFrom }) {
   const { locale, t } = useI18n()
-  const [one] = data.attackers
-  if (!one) return null
+  const one = data.attacker
   const range = address.includes('/')
   // A range may be of several.
-  const from = data.networks.length > 1 ? data.networks.map(({ name }) => name) : [one.network]
+  const from = data.networks.length > 1 ? data.networks : [one.network]
   const facts: [string, ReactNode][] = [
     ...(range
       ? [[t('attacks-addresses-attacked'), formatNumber(locale, data.addresses)] satisfies [string, ReactNode]]
@@ -298,7 +297,7 @@ export function AddressSummary({ address, data }: { address: string; data: Attac
             ].filter((part) => part).join(', ')
           : t(one.block_unknown ? 'attacks-block-unknown' : 'attacks-not-blocked'),
     ],
-    [t('attacks-last-attack'), short(data.attacks[0].at, locale)],
+    [t('attacks-last-attack'), short(data.last, locale)],
   ]
   return (
     <section className="mb-8">
@@ -387,7 +386,7 @@ export function Attacks({ rows }: { rows: AttackRow[] }) {
 export function AttacksBand({ days }: { days: number }) {
   const { locale, t } = useI18n()
   const series = seriesFor(t)
-  const { data } = useQuery(attacksQuery(days, {}))
+  const { data } = useQuery(attackHoursQuery(days))
   const { data: engines } = useQuery(healthQuery)
   const wrong = failing(engines, t, locale)
   if (!data) return <Skeleton className="h-32" />

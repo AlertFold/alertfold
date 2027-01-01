@@ -4,6 +4,7 @@ import { Shell } from '@/components/shell'
 import { type AttackFilter, readAttackFilter } from '@/lib/attacks'
 import { type Filter, readFilter } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
+import { readPage, readView, type View } from '@/lib/pages'
 import { parseSearch, stringifySearch } from '@/lib/search'
 import { isOnly, type Only } from '@/lib/websites'
 import { AlertPage } from './routes/alert'
@@ -57,16 +58,16 @@ const trends = createRoute({
 const alerts = createRoute({
   getParentRoute: () => root,
   path: '/alerts',
-  validateSearch: (search: Search): Filter => readFilter(search),
+  validateSearch: (search: Search): Filter & View => ({ ...readFilter(search), ...readView(search) }),
   component: Alerts,
 })
 const alert = createRoute({
   getParentRoute: () => root,
   path: '/alerts/$id',
   // Of the list that it was opened from.
-  validateSearch: (search: Search): Filter => {
+  validateSearch: (search: Search): Filter & View => {
     const { status: _, ...filter } = readFilter(search)
-    return filter
+    return { ...filter, ...readView(search) }
   },
   component: AlertPage,
 })
@@ -90,9 +91,10 @@ const website = createRoute({
 const attacks = createRoute({
   getParentRoute: () => root,
   path: '/attacks',
-  validateSearch: (search: Search): AttackFilter & { days?: number; blocked?: true } => ({
+  validateSearch: (search: Search): AttackFilter & { days?: number; blocked?: true; page?: number } => ({
     ...days(search.days, ATTACKS_RANGES),
     ...readAttackFilter(search),
+    ...readPage(search),
     ...(search.blocked ? { blocked: true } : {}),
   }),
 })

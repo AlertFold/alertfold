@@ -5,11 +5,11 @@ import { severityLabel } from '@/lib/filter'
 import { useI18n } from '@/lib/i18n-react'
 import { needsSomebody, oneLine, shortDigests, silencedText, state } from '@/lib/text'
 import { exact } from '@/lib/time'
-import type { Incident } from '@/lib/types'
+import type { AlertRow } from '@/lib/types'
 import { Actions } from './actions'
 
 /** The paper of an alert: colored if it needs somebody, and folded if somebody is on it. */
-function Paper(props: { incident: Incident; className?: string; children: ReactNode }) {
+function Paper(props: { incident: AlertRow; className?: string; children: ReactNode }) {
   const { incident } = props
   const side = needsSomebody(incident) ? 'front' : incident.status === 'open' ? 'folded' : 'back'
   return (
@@ -19,7 +19,7 @@ function Paper(props: { incident: Incident; className?: string; children: ReactN
   )
 }
 
-function About({ incident }: { incident: Incident }) {
+function About({ incident }: { incident: AlertRow }) {
   const { locale, t } = useI18n()
   return (
     <>
@@ -36,7 +36,7 @@ function About({ incident }: { incident: Incident }) {
 }
 
 /** An open alert, with what can be done about it. The big ones are read from across the room. */
-export function Strip({ incident, big }: { incident: Incident; big?: boolean }) {
+export function Strip({ incident, big }: { incident: AlertRow; big?: boolean }) {
   const { locale, t } = useI18n()
   return (
     <Paper
@@ -82,7 +82,7 @@ export function Strip({ incident, big }: { incident: Incident; big?: boolean }) 
 }
 
 /** The same, on top of its own page. */
-export function StripTitle({ incident }: { incident: Incident }) {
+export function StripTitle({ incident }: { incident: AlertRow }) {
   const { locale, t } = useI18n()
   return (
     <Paper incident={incident} className="px-5 py-6 sm:px-7 sm:pr-12">

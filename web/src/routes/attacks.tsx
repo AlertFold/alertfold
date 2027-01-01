@@ -9,10 +9,11 @@ import { AddressSummary, Attackers, Attacks, OutcomeLegend, overTime, Ranking } 
 import { Findings } from '@/components/attack-findings'
 import { WorldMap } from '@/components/world-map'
 import { failing } from '@/lib/health'
+import { Pages } from '@/components/pages'
 import { Range } from '@/components/range'
 import { TimeBars } from '@/components/time-bars'
 import { Skeleton } from '@/components/ui/skeleton'
-import { attacksQuery, healthQuery, overviewQuery } from '@/lib/api'
+import { attackersQuery, attackListQuery, attacksQuery, healthQuery, overviewQuery } from '@/lib/api'
 import { type AttackFilter, attackFilterLabel, outcomeLabel, seriesFor, TOOLS, totalOf } from '@/lib/attacks'
 import { formatNumber, type Translate } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
@@ -47,21 +48,28 @@ export function AttacksTabs({ page }: { page?: Page }) {
       : []),
   ] as const
   return pages.map(([to, title]) => (
-    <Link key={to} to={to} search={page ? (before) => ({ ...before, blocked: undefined }) : {}} {...tab(to === page)}>
+    <Link key={to} to={to} search={page ? (before) => ({ ...before, page: undefined, blocked: undefined }) : {}} {...tab(to === page)}>
       {title}
     </Link>
   ))
 }
 
-function AttacksArea(props: {
+/** What the address asks for. */
+function useAsked() {
+  const { days = 1, blocked, page, ...filter } = route.useSearch()
+  return { days, blocked, page, filter }
+}
+
+function AttacksArea<T>(props: {
   page: Page
-  children: (data: Data, days: number, filter: AttackFilter) => ReactNode
+  found: { data?: T; isError: boolean; isPlaceholderData: boolean }
+  children: (data: T) => ReactNode
 }) {
   const { t } = useI18n()
-  const { days = 1, blocked, ...filter } = route.useSearch()
+  const { days, blocked, filter } = useAsked()
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
-  const { data, isError, isPlaceholderData } = useQuery(attacksQuery(days, filter, blocked))
+  const { data, isError, isPlaceholderData } = props.found
   const missing = overview && !modulesOf(overview).some(({ id }) => id === 'attacks')
   const asked = Object.entries(filter) as [keyof AttackFilter, string][]
   return (
@@ -75,7 +83,7 @@ function AttacksArea(props: {
             options={ATTACKS_RANGES.map(({ days, key }) => ({ days, label: t(key) }))}
             value={days}
             onChange={(days) =>
-              navigate({ to: '.', search: (before) => ({ ...before, days: days === 1 ? undefined : days }) })
+              navigate({ to: '.', search: (before) => ({ ...before, page: undefined, days: days === 1 ? undefined : days }) })
             }
           />
         )
@@ -87,7 +95,7 @@ function AttacksArea(props: {
             <li key={name} className="min-w-0">
               <Link
                 to="."
-                search={(before) => ({ ...before, [name]: undefined })}
+                search={(before) => ({ ...before, page: undefined, [name]: undefined })}
                 title={t('attacks-remove-filter')}
                 className="flex items-center gap-1.5 rounded-sm bg-foreground py-1 pr-2 pl-2.5 text-background"
               >
@@ -121,7 +129,7 @@ function AttacksArea(props: {
         </Empty>
       ) : data ? (
         <div className={isPlaceholderData ? 'opacity-60' : undefined} aria-busy={isPlaceholderData}>
-          {props.children(data, days, filter)}
+          {props.children(data)}
         </div>
       ) : (
         !isError && <Skeleton className="h-96" />
@@ -137,9 +145,12 @@ export function AttacksOverview() {
   const { locale, t } = useI18n()
   const { data: overview } = useQuery(overviewQuery)
   const series = seriesFor(t)
+  const asked = useAsked()
+  const { days, filter } = asked
+  const found = useQuery(attacksQuery(asked, FEW))
   return (
-    <AttacksArea page="/attacks">
-      {(data, days, filter) => {
+    <AttacksArea page="/attacks" found={found}>
+      {(data) => {
         const total = totalOf(data.counts)
         const both = has(overview, 'crowdsec') && has(overview, 'fail2ban')
         const ranking = (title: string, name: 'rule' | 'target' | 'network' | 'tool', shares: Data['rules']) => (
@@ -158,7 +169,7 @@ export function AttacksOverview() {
               {data.blocked_now > 0 ? (
                 <Link
                   to="/attacks/addresses"
-                  search={(before) => ({ ...before, blocked: true })}
+                  search={(before) => ({ ...before, page: undefined, blocked: true })}
                   className="underline underline-offset-4"
                 >
                   {blockedNow(data.blocked_now, t)}
@@ -207,10 +218,10 @@ export function AttacksOverview() {
                   {ranking(t('attacks-networks'), 'network', data.networks)}
                 </div>
                 <Panel title={t('attacks-top-attackers')} more={<More to="/attacks/addresses">{t('attacks-all-addresses')}</More>}>
-                  <Attackers rows={data.attackers.slice(0, FEW)} />
+                  <Attackers rows={data.attackers} />
                 </Panel>
                 <Panel title={t('attacks-latest-attacks')} more={<More to="/attacks/list">{t('attacks-all-attacks')}</More>}>
-                  <Attacks rows={data.attacks.slice(0, FEW)} />
+                  <Attacks rows={data.attacks} />
                 </Panel>
               </div>
             )}
@@ -245,64 +256,52 @@ function NotWorking() {
 
 function More({ to, children }: { to: '/attacks/list' | '/attacks/addresses'; children: ReactNode }) {
   return (
-    <Link to={to} search={(before) => before} className="underline underline-offset-4">
+    <Link to={to} search={(before) => ({ ...before, page: undefined })} className="underline underline-offset-4">
       {children}
     </Link>
   )
 }
 
-function Listed(props: { shown: number; total: number; kind: 'latest' | 'active'; children: ReactNode }) {
-  const { locale, t } = useI18n()
-  const total = formatNumber(locale, props.total)
-  const shown = formatNumber(locale, props.shown)
-  return (
-    <>
-      <p className="mb-3 text-muted-foreground">
-        {props.shown < props.total
-          ? t(`attacks-listed-${props.kind}`, { shown, total })
-          : t('attacks-listed-all', { total })}
-      </p>
-      {props.children}
-    </>
-  )
-}
-
 export function AttacksList() {
   const { t } = useI18n()
+  const asked = useAsked()
+  const { days, filter, page } = asked
+  const found = useQuery(attackListQuery(asked))
   return (
-    <AttacksArea page="/attacks/list">
-      {(data, days, filter) =>
-        data.attacks.length === 0 ? (
-          <Empty>{nobody(days, filter, t)}</Empty>
-        ) : (
+    <AttacksArea page="/attacks/list" found={found}>
+      {(data) => {
+        const total = totalOf(data.counts)
+        if (total === 0) return <Empty>{nobody(days, filter, t)}</Empty>
+        return (
           <>
-            {filter.address && <AddressSummary address={filter.address} data={data} />}
+            {filter.address && data.from && <AddressSummary address={filter.address} data={data.from} />}
             <div className="-ml-2 mb-3">
               <OutcomeLegend counts={data.counts} selected={filter.outcome} />
             </div>
-            <Listed shown={data.attacks.length} total={totalOf(data.counts)} kind="latest">
-              <Attacks rows={data.attacks} />
-            </Listed>
+            <Attacks rows={data.rows} />
+            <Pages page={page} total={total} />
           </>
         )
-      }
+      }}
     </AttacksArea>
   )
 }
 
 export function AttacksAddresses() {
   const { locale, t } = useI18n()
-  const { blocked } = route.useSearch()
+  const asked = useAsked()
+  const { days, blocked, filter, page } = asked
+  const found = useQuery(attackersQuery(asked))
   return (
-    <AttacksArea page="/attacks/addresses">
-      {(data, days, filter) => (
+    <AttacksArea page="/attacks/addresses" found={found}>
+      {(data) => (
         <>
           <ul aria-label={t('attacks-which-ones')} className="narrow mb-4 -ml-2.5 flex">
             {([undefined, true] as const).map((which) => (
               <li key={String(which)}>
                 <Link
                   to="."
-                  search={(before) => ({ ...before, blocked: which })}
+                  search={(before) => ({ ...before, page: undefined, blocked: which })}
                   aria-current={which === blocked || undefined}
                   activeProps={{ 'aria-current': which === blocked || undefined }}
                   className={cn(
@@ -317,12 +316,13 @@ export function AttacksAddresses() {
               </li>
             ))}
           </ul>
-          {data.attackers.length === 0 ? (
+          {data.addresses === 0 ? (
             <Empty>{blocked ? t('attacks-none-blocked') : nobody(days, filter, t)}</Empty>
           ) : (
-            <Listed shown={data.attackers.length} total={data.addresses} kind="active">
-              <Attackers rows={data.attackers} blocked={blocked} />
-            </Listed>
+            <>
+              <Attackers rows={data.rows} blocked={blocked} />
+              <Pages page={page} total={data.addresses} />
+            </>
           )}
           {blocked && data.known_since && (
             <p className="mt-4 text-sm text-muted-foreground">

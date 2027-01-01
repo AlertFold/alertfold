@@ -24,7 +24,7 @@ const route = getRouteApi('/alerts/$id')
 export function AlertPage() {
   const { t } = useI18n()
   const { id } = route.useParams()
-  const filter = route.useSearch()
+  const { page, sort, ...filter } = route.useSearch()
   const { data, error } = useQuery(incidentQuery(id))
   const { data: overview } = useQuery(overviewQuery)
   if (error instanceof ApiError && [400, 404].includes(error.status)) {
@@ -53,7 +53,7 @@ export function AlertPage() {
   return (
     <AlertsArea status={incident.status} filter={filter}>
       <div className="grid gap-x-10 lg:grid-cols-[20rem_minmax(0,1fr)]">
-        <AlertList status={incident.status} filter={filter} current={incident} />
+        <AlertList status={incident.status} filter={filter} view={{ page, sort }} current={incident} />
         <Page key={incident.id} {...data} />
       </div>
     </AlertsArea>
