@@ -1,6 +1,7 @@
 //! Keeps everything in a file, with nothing to install.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     path::Path,
     str::FromStr,
@@ -34,6 +35,8 @@ const MAX_RELATIVES: usize = 5;
 /// One that began this long before or after another ended, in milliseconds, was at
 /// about the same time.
 const NEARBY: i64 = 1_800_000;
+const LAST_OF_SOURCE: &str =
+    "SELECT id FROM incidents WHERE id < ?1 AND source = ?2 ORDER BY id DESC LIMIT ?3";
 
 pub struct Sqlite {
     connection: Arc<Mutex<Connection>>,
@@ -1086,6 +1089,33 @@ impl Store for Sqlite {
             )?;
             let rows = statement
                 .query_map(params![from.as_millisecond(), to_json(&sources)?], incident)?;
+            Ok(rows.collect::<std::result::Result<_, _>>()?)
+        })
+        .await
+    }
+
+    async fn told_before(
+        &self,
+        sources: Vec<String>,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<Incident>> {
+        self.run(move |t| {
+            let before = before.unwrap_or(i64::MAX);
+            // Each source apart, as one with few of them would go through those of others.
+            let mut ids = Vec::new();
+            let mut statement = t.prepare_cached(LAST_OF_SOURCE)?;
+            for source in &sources {
+                let some = statement.query_map(params![before, source, limit], |row| row.get(0))?;
+                ids.extend(some.collect::<std::result::Result<Vec<i64>, _>>()?);
+            }
+            ids.sort_unstable_by_key(|id| Reverse(*id));
+            ids.truncate(limit as usize);
+            let mut statement = t.prepare_cached(
+                "SELECT * FROM known_incidents
+                 WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY id DESC",
+            )?;
+            let rows = statement.query_map([to_json(&ids)?], incident)?;
             Ok(rows.collect::<std::result::Result<_, _>>()?)
         })
         .await
@@ -3874,6 +3904,20 @@ mod tests {
     }
 
     crate::store_suite!(new);
+
+    #[test]
+    fn the_last_ones_of_a_source_are_found_without_those_of_others() {
+        let store = Sqlite::in_memory().unwrap();
+        let connection = store.connection.lock().unwrap();
+        let plan = format!("EXPLAIN QUERY PLAN {LAST_OF_SOURCE}");
+        let plan: String = connection
+            .query_row(&plan, params![9, "a", 9], |row| row.get("detail"))
+            .unwrap();
+        assert!(
+            plan.contains("incidents_source (source=? AND id<?)"),
+            "{plan}"
+        );
+    }
 
     #[test]
     fn a_database_of_another_version_is_left_alone() {

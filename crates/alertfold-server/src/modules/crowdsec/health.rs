@@ -14,7 +14,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::{api, app::App, samples::Sample, sources::crowdsec::rule};
+use crate::{api, app::App, modules, samples::Sample, sources::crowdsec::rule};
 
 const EVERY: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -177,11 +177,12 @@ pub async fn page(State(app): State<Arc<App>>) -> Response {
         for engine in &app.engines {
             let names = vec![engine.source.clone()];
             let mut told: HashMap<String, usize> = HashMap::new();
-            for incident in app.store.since(names, Timestamp::UNIX_EPOCH).await? {
+            let count = modules::each(&*app.store, names, |incident| {
                 if let Some(scenario) = incident.labels.get("scenario") {
                     *told.entry(rule(scenario).to_owned()).or_default() += 1;
                 }
-            }
+            });
+            count.await?;
             found.push(engine.health(&told, Timestamp::now()));
         }
         Ok(Some(found))
