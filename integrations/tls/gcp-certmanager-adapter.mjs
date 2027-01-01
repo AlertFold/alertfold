@@ -6,6 +6,7 @@
 // Environment variables:
 //   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
 //   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
 //   PORT                - optional listen port when run standalone (default 8080)
@@ -17,6 +18,8 @@ function unwrapEnvelope(envelope) {
   if (typeof raw === "string") {
     return JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
   }
+  // A CloudEvent in structured mode has the Pub/Sub message inside `data`.
+  if (typeof envelope?.data?.message?.data === "string") return unwrapEnvelope(envelope.data);
   // Eventarc HTTP envelopes wrap the LogEntry inside `data`.
   if (envelope?.data && (envelope.data.jsonPayload || envelope.data.protoPayload || envelope.data.resource)) {
     return envelope.data;

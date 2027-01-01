@@ -6,6 +6,7 @@
 // Environment variables:
 //   ALERTFOLD_URL            - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN      - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE         - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC       - optional "true" to sign with X-Hub-Signature-256
 //   EXPECTED_ISSUERS         - optional comma-separated allowed issuer substrings
 //   WEBHOOK_SECRET           - optional shared secret: the password of HTTP Basic
@@ -65,7 +66,9 @@ export function normalizeCtLogEvent(payload, options = {}) {
   const certificate = payload?.issuance ?? payload ?? {};
   const provider = String(payload?.provider ?? options.provider ?? "certspotter")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    // Alertfold takes neither spaces nor colons here.
+    .replace(/[\s:]+/g, "-");
   const by = certificate.issuer;
   const issuerNames = (
     typeof by === "string" ? [by] : [by?.friendly_name, by?.name, ...(by?.caa_domains ?? [])]

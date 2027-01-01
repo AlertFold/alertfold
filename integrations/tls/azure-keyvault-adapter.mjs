@@ -5,6 +5,7 @@
 // Environment variables:
 //   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
 //   CERT_DOMAIN_MAP     - optional JSON map {"kv-cert-name": "app.example.com"}
 //   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
@@ -52,6 +53,12 @@ function parseDomainMap(raw) {
   }
 }
 
+/** Only what was written in the map: every object also has things such as `constructor`. */
+function mappedDomain(domainMap, ...names) {
+  const name = names.find((one) => Object.hasOwn(domainMap, one));
+  return name === undefined ? undefined : domainMap[name];
+}
+
 export function normalizeEventGridBatch(events, nowMs = Date.now(), domainMap = {}) {
   const list = Array.isArray(events) ? events : [events];
   const validation = list.find(
@@ -76,7 +83,11 @@ export function normalizeEventGridBatch(events, nowMs = Date.now(), domainMap = 
 
     // Azure Key Vault Event Grid does not include the X.509 SAN/hostname.
     // Operators can map certificate object names to hostnames via CERT_DOMAIN_MAP.
-    const mapped = domainMap[certName] ?? domainMap[String(data.objectName ?? data.ObjectName ?? "")];
+    const mapped = mappedDomain(
+      domainMap,
+      certName,
+      String(data.objectName ?? data.ObjectName ?? ""),
+    );
     const domain = String(mapped ?? certName).trim().toLowerCase();
 
     const exp = typeof data.exp === "number" ? data.exp : data.EXP;

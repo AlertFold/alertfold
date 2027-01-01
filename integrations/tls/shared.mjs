@@ -3,15 +3,20 @@
 // Environment variables:
 //   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
+//                         (/api/v1/sources/NAME/events)
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
 //   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
 //   PORT                - optional listen port when run standalone (default 8080)
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_DISCARDED_BYTES = 16 * MAX_BODY_BYTES;
+const TIMEOUT_MS = 10_000;
 
 export function secretsMatch(provided, expected) {
   const a = Buffer.from(String(provided));
@@ -34,8 +39,17 @@ export async function postToAlertfold(env, payload) {
   }
   let base = env.ALERTFOLD_URL;
   while (base.endsWith("/")) base = base.slice(0, -1);
-  const url = `${base}/api/v1/events`;
-  const response = await fetch(url, { method: "POST", headers, body });
+  const path = env.ALERTFOLD_SOURCE
+    ? `/api/v1/sources/${encodeURIComponent(env.ALERTFOLD_SOURCE)}/events`
+    : "/api/v1/events";
+  const response = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers,
+    body,
+    // What answers after a redirect, such as a login, is not Alertfold.
+    redirect: "manual",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Alertfold returned ${response.status}`);
   }
@@ -47,14 +61,19 @@ function readJsonBody(req) {
     let total = 0;
     req.on("data", (chunk) => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error("payload too large"), { status: 413 }));
-        req.destroy();
+      if (total <= MAX_BODY_BYTES) {
+        chunks.push(chunk);
         return;
       }
-      chunks.push(chunk);
+      // The rest is read and thrown away, or the sender would not get to see the answer.
+      chunks.length = 0;
+      if (total > MAX_DISCARDED_BYTES) req.destroy();
     });
     req.on("end", () => {
+      if (total > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("payload too large"), { status: 413 }));
+        return;
+      }
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch {
@@ -92,7 +111,8 @@ export function createAdapterServer(handle, env, isAuthorized = hasSecretHeader)
 
 /** Listens if the adapter is what Node.js was told to run, and not if it is imported. */
 export function serveIfMain(moduleUrl, createHttpServer) {
-  if (!process.argv[1] || moduleUrl !== pathToFileURL(process.argv[1]).href) return;
+  // Node.js resolves the links in `moduleUrl`, and not those in what it was told to run.
+  if (!process.argv[1] || moduleUrl !== pathToFileURL(realpathSync(process.argv[1])).href) return;
   if (!process.env.WEBHOOK_SECRET) {
     console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
   }

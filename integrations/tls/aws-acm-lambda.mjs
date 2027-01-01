@@ -4,9 +4,16 @@
 // Environment variables:
 //   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
 
 import { postToAlertfold } from "./shared.mjs";
+
+/** Two certificates can have the same name. A renewal keeps the ARN, and so the ID. */
+function certificateId(event) {
+  const arn = (event?.resources ?? []).find((one) => String(one).includes(":certificate/"));
+  return arn ? String(arn).split(":certificate/")[1] : undefined;
+}
 
 export function normalizeAcmEvent(event) {
   const detail = event?.detail ?? {};
@@ -48,9 +55,9 @@ export function normalizeAcmEvent(event) {
     status,
   };
 
-  if (account || region) {
-    normalized.account_or_zone = [account, region].filter(Boolean).join("/");
-  }
+  const identity = [account, region, certificateId(event)].filter(Boolean);
+  if (identity.length > 0) normalized.account_or_zone = identity.join("/");
+  if (detail.RenewalStatusReason) normalized.detail = String(detail.RenewalStatusReason);
   if (typeof detail.DaysToExpiry === "number") {
     normalized.days_left = detail.DaysToExpiry;
   }

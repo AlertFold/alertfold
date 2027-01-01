@@ -40,7 +40,7 @@ jobs:
           ci='^\.github/workflows/ci\.yml$'
           {
             # With the files of other folders that its tests read.
-            echo "rust=$(match "$ci|^(crates|fuzz|\.cargo|\.config)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
+            echo "rust=$(match "$ci|^(crates|fuzz|integrations|\.cargo|\.config)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
             echo "web=$(match "$ci|^(web|locales)/|^crates/alertfold-server/src/channels/standard\.rs$")"
             echo "dependencies=$(match "$ci|(^|/)Cargo\.(toml|lock)$|^deny\.toml$")"
           } | tee -a "$GITHUB_OUTPUT"

@@ -4,6 +4,7 @@
 // Bindings / environment variables:
 //   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
 //   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_SOURCE    - optional name of that entry, to send to its own path
 //   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
 //   WEBHOOK_SECRET      - REQUIRED shared secret verified via cf-webhook-auth
 
@@ -14,96 +15,105 @@ function parseDaysLeft(expiresAt, nowMs = Date.now()) {
   return Math.floor((ts - nowMs) / 86_400_000);
 }
 
-function classifyEvent(eventType = "", text = "", daysLeft, expiresAt, nowMs) {
-  const type = String(eventType).toLowerCase();
-  const body = String(text).toLowerCase();
-  const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
-  const isAlreadyExpired =
-    (!Number.isNaN(expiresMs) && expiresMs <= nowMs) ||
-    (typeof daysLeft === "number" && daysLeft < 0);
-
-  // Event type always takes precedence over object state (`data.ssl.status` is often
-  // "active" during an expiration warning and "inactive" during validation failures).
+/** What a type of event says: a status, `null` if it is to be left out, or `undefined`. */
+function statusOfType(value) {
+  const type = String(value ?? "").toLowerCase();
+  // That an old certificate could not be deleted is not a problem of the one in use.
+  if (type.includes("deletion")) return null;
   if (type.includes("expired")) return "expired";
-  if (
-    type.includes("failed") ||
-    type.includes("error") ||
-    type.includes("validation.failed") ||
-    type.includes("renewal.failed")
-  ) {
-    return "renewal_failed";
-  }
+  if (type.includes("failed") || type.includes("error")) return "renewal_failed";
   if (type.includes("invalid") || type.includes("mismatch")) return "invalid";
-  if (
-    type.includes("upcoming") ||
-    type.includes("expir") ||
-    type.includes("approaching")
-  ) {
-    return isAlreadyExpired ? "expired" : "expiring";
+  if (type.includes("upcoming") || type.includes("expir") || type.includes("approaching")) {
+    return "expiring";
   }
+  if (type.includes("deployment.succeeded") || type.includes("deployed")) return "ok";
+  // Validated, issued or renewed, but the old one is in use until it is deployed.
+  if (type.includes("succeeded") || type.includes("renewed") || type.includes("issued")) {
+    return null;
+  }
+  return undefined;
+}
+
+/** For those without a type that says it. In doubt it does not say `ok`. */
+function statusOfText(value) {
+  const text = String(value ?? "").toLowerCase();
+  const denied = /\b(not|cannot|unable|unsuccessful\w*)\b|n't\b/.test(text);
+  if (/\b(failed|failure|error)\b/.test(text)) return "renewal_failed";
   if (
-    type.includes("validation.succeeded") ||
-    type.includes("issuance.succeeded") ||
-    type.includes("deployment.succeeded") ||
-    type.includes("renewal.succeeded") ||
-    type.includes("deployed") ||
-    type.includes("renewed") ||
-    type.includes("issued")
+    !denied &&
+    /\b(succeeded|successfully|(was|been|certificate) (renewed|issued|deployed))\b/.test(text)
   ) {
     return "ok";
   }
+  if (/\bexpired\b/.test(text)) return "expired";
+  if (text.includes("invalid") || text.includes("mismatch")) return "invalid";
+  if (text.includes("expir")) return "expiring";
+  return undefined;
+}
 
-  // Fallback for generic/legacy text-only payloads when eventType is absent.
-  if (body.includes("expired") || isAlreadyExpired) return "expired";
-  if (body.includes("failed") || body.includes("error")) return "renewal_failed";
-  if (body.includes("invalid") || body.includes("mismatch")) return "invalid";
-  if (body.includes("expir") || body.includes("renewal")) return "expiring";
+// The type goes before `data.ssl.status`, which is often "active" in a warning about the
+// expiry, and "inactive" when a validation fails.
+function classifyEvent(payload, data, daysLeft, expiresAt, nowMs) {
+  const types = [
+    payload?.metadata?.event?.type,
+    data.event_type,
+    payload?.alert_type,
+    payload?.type,
+  ];
+  let status = types.map(statusOfType).find((one) => one !== undefined);
+  if (status === undefined) status = statusOfText(payload?.text ?? payload?.message);
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  const isOver = expiresMs <= nowMs || (typeof daysLeft === "number" && daysLeft < 0);
+  if (isOver && (status === "expiring" || status === undefined)) return "expired";
+  return status ?? null;
+}
 
-  return null;
+/** The names of the certificate, or its zone if it says no other. */
+function domainsOf(payload, data) {
+  const listed = Array.isArray(data.hostnames)
+    ? data.hostnames
+    : String(data.hostnames ?? "").split(/[\s,]+/);
+  for (const names of [
+    [data.hostname ?? data.domain ?? data.common_name],
+    listed,
+    [data.zone_name ?? payload?.hostname],
+  ]) {
+    const clean = names.map((name) => String(name ?? "").trim().toLowerCase()).filter(Boolean);
+    if (clean.length > 0) return [...new Set(clean)];
+  }
+  return [];
+}
+
+function readNotification(payload, nowMs) {
+  const data = payload?.data ?? {};
+  const ssl = data.ssl ?? {};
+  const expiresAt = data.expires_on ?? data.expires_at ?? data.not_after ?? ssl.expires_on;
+  const daysLeft =
+    [data.days_left, data.days_til_expiration].find((days) => typeof days === "number") ??
+    parseDaysLeft(expiresAt, nowMs);
+  const status = classifyEvent(payload, data, daysLeft, expiresAt, nowMs);
+  return { data, ssl, expiresAt, daysLeft, status, domains: domainsOf(payload, data) };
 }
 
 export function normalizeCloudflareEvent(payload, nowMs = Date.now()) {
-  const data = payload?.data ?? {};
-  const ssl = data.ssl ?? {};
-  const metaEvent = payload?.metadata?.event ?? {};
-  const eventType = metaEvent.type ?? payload?.alert_type ?? payload?.type ?? "";
-  const text = payload?.text ?? payload?.message ?? "";
-  const domain = String(
-    data.hostname ?? data.domain ?? data.common_name ?? data.zone_name ?? payload?.hostname ?? "",
-  )
-    .trim()
-    .toLowerCase();
-  if (!domain) return [];
-
-  const expiresAt = data.expires_on ?? data.expires_at ?? data.not_after ?? ssl.expires_on ?? undefined;
-  const daysLeft =
-    typeof data.days_left === "number" ? data.days_left : parseDaysLeft(expiresAt, nowMs);
-  const status = classifyEvent(eventType, text, daysLeft, expiresAt, nowMs);
+  const { data, ssl, expiresAt, daysLeft, status, domains } = readNotification(payload, nowMs);
   if (!status) return [];
 
-  const event = {
-    scope: "managed_edge",
-    provider: "cloudflare",
-    domain,
-    port: 443,
-    status,
-  };
-
-  const zone =
-    payload?.metadata?.zone?.id ??
-    data.zone_id ??
-    data.zone_name ??
-    payload?.metadata?.account?.id ??
-    payload?.account_id;
-  if (zone) event.account_or_zone = String(zone);
-  if (expiresAt) event.expires_at = String(expiresAt);
-  if (typeof daysLeft === "number") event.days_left = daysLeft;
-  const issuer = data.certificate_authority ?? data.issuer ?? ssl.certificate_authority;
-  if (issuer) event.issuer = String(issuer);
-  const fingerprint = data.fingerprint ?? ssl.id;
-  if (fingerprint) event.fingerprint = String(fingerprint);
-
-  return [event];
+  return domains.map((domain) => {
+    const event = { scope: "managed_edge", provider: "cloudflare", domain, port: 443, status };
+    // Not in `account_or_zone`, which is part of the key: only some notifications have the
+    // zone, and what one opens has to be closed by any other.
+    const zone = data.zone_name ?? payload?.metadata?.zone?.id ?? data.zone_id ?? data.zone_tag;
+    if (zone) event.detail = `Zone: ${zone}`;
+    if (expiresAt) event.expires_at = String(expiresAt);
+    if (typeof daysLeft === "number") event.days_left = daysLeft;
+    const issuer =
+      data.certificate_authority ?? data.issuer ?? ssl.certificate_authority ?? ssl.issuer;
+    if (issuer) event.issuer = String(issuer);
+    const fingerprint = data.fingerprint ?? ssl.id ?? data.certificate_id;
+    if (fingerprint) event.fingerprint = String(fingerprint);
+    return event;
+  });
 }
 
 async function constantTimeEqual(a, b) {
@@ -144,8 +154,17 @@ async function postToAlertfold(env, event) {
   }
   let base = env.ALERTFOLD_URL;
   while (base.endsWith("/")) base = base.slice(0, -1);
-  const url = `${base}/api/v1/events`;
-  const response = await fetch(url, { method: "POST", headers, body });
+  const path = env.ALERTFOLD_SOURCE
+    ? `/api/v1/sources/${encodeURIComponent(env.ALERTFOLD_SOURCE)}/events`
+    : "/api/v1/events";
+  const response = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers,
+    body,
+    // What answers after a redirect, such as a login, is not Alertfold.
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+  });
   if (!response.ok) {
     throw new Error(`Alertfold returned ${response.status}`);
   }
@@ -163,8 +182,22 @@ export default {
     if (!(await constantTimeEqual(provided, env.WEBHOOK_SECRET))) {
       return new Response("unauthorized", { status: 401 });
     }
-    const payload = await request.json();
+    let payload;
+    try {
+      payload = await request.json();
+    } catch {
+      return new Response("invalid JSON", { status: 400 });
+    }
     const events = normalizeCloudflareEvent(payload);
+    if (events.length === 0) {
+      const { status } = readNotification(payload, Date.now());
+      const type =
+        payload?.metadata?.event?.type ?? payload?.data?.event_type ?? payload?.alert_type;
+      // For the logs of the Worker, as nobody would know of it otherwise.
+      console.warn(`Not sent: ${type ?? "no type"}, ${status ? "without a domain" : "not a problem or an end"}`);
+      // The test message of Cloudflare says nothing about a certificate, and has to pass.
+      if (status) return new Response("missing domain", { status: 422 });
+    }
     for (const event of events) {
       await postToAlertfold(env, event);
     }

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { handler as acmHandler, normalizeAcmEvent } from "./aws-acm-lambda.mjs";
 import {
@@ -71,7 +76,7 @@ test("cloudflare prioritizes event type over ssl status and fails closed without
     {
       scope: "managed_edge",
       provider: "cloudflare",
-      account_or_zone: "zone-123",
+      detail: "Zone: zone-123",
       domain: "shop.example.com",
       port: 443,
       status: "expiring",
@@ -112,13 +117,27 @@ test("cloudflare prioritizes event type over ssl status and fails closed without
     })[0].status,
     "invalid",
   );
-  assert.equal(
+  // See "Webhook definitions" in the documentation of Cloudflare for Platforms: only the
+  // deployment makes it "active".
+  const ofType = (type) =>
     normalizeCloudflareEvent({
-      metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+      metadata: { event: { type: `ssl.custom_hostname_certificate.${type}` } },
       data: { hostname: "a.example" },
-    })[0].status,
-    "ok",
-  );
+    }).map((event) => event.status);
+  assert.deepEqual(ofType("deployment.succeeded"), ["ok"]);
+  assert.deepEqual(ofType("renewal.upcoming_certificate_expiration_notification"), ["expiring"]);
+  for (const step of ["validation", "issuance", "deployment", "renewal"]) {
+    assert.deepEqual(ofType(`${step}.failed`), ["renewal_failed"]);
+  }
+  for (const type of [
+    "validation.succeeded",
+    "issuance.succeeded",
+    "renewal.succeeded",
+    "deletion.succeeded",
+    "deletion.failed",
+  ]) {
+    assert.deepEqual(ofType(type), [], type);
+  }
   // Unknown event type with no text hint must return empty instead of guessing.
   assert.deepEqual(
     normalizeCloudflareEvent({
@@ -157,7 +176,7 @@ test("cloudflare prioritizes event type over ssl status and fails closed without
         method: "POST",
         headers: { "cf-webhook-auth": "cf-secret" },
         body: JSON.stringify({
-          metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+          metadata: { event: { type: "ssl.custom_hostname_certificate.deployment.succeeded" } },
           data: { hostname: "shop.example.com" },
         }),
       }),
@@ -172,7 +191,7 @@ test("cloudflare prioritizes event type over ssl status and fails closed without
         method: "POST",
         headers: { "cf-webhook-auth": "cf-secret" },
         body: JSON.stringify({
-          metadata: { event: { type: "ssl.custom_hostname_certificate.renewal.succeeded" } },
+          metadata: { event: { type: "ssl.custom_hostname_certificate.deployment.succeeded" } },
           data: { hostname: "shop.example.com" },
         }),
       }),
@@ -180,6 +199,102 @@ test("cloudflare prioritizes event type over ssl status and fails closed without
     );
     assert.equal(hmacOk.status, 202);
     assert.match(calls[1].init.headers["X-Hub-Signature-256"], /^sha256=[0-9a-f]{64}$/);
+  });
+});
+
+test("cloudflare reads the notifications of its dashboard, and says what it leaves out", async () => {
+  // See "Webhook payload schema" in the documentation of Cloudflare Notifications.
+  const access = normalizeCloudflareEvent({
+    alert_type: "access_custom_certificate_expiration_type",
+    data: {
+      hostnames: "shop.example.com, api.example.com",
+      zone_name: "example.com",
+      zone_tag: "zone-1",
+      days_til_expiration: 0,
+    },
+  });
+  assert.deepEqual(
+    access.map(({ domain, status, days_left }) => [domain, status, days_left]),
+    [
+      ["shop.example.com", "expiring", 0],
+      ["api.example.com", "expiring", 0],
+    ],
+  );
+  assert.equal(access[0].account_or_zone, undefined);
+
+  const dedicated = (event_type, text) =>
+    normalizeCloudflareEvent({
+      alert_type: "dedicated_ssl_certificate_event_type",
+      text,
+      data: { event_type, hostnames: "shop.example.com", zone_name: "example.com" },
+    }).map(({ domain, status }) => [domain, status]);
+  assert.deepEqual(dedicated("validation.failed"), [["shop.example.com", "renewal_failed"]]);
+  for (const [text, status] of [
+    ["Certificate renewal for shop.example.com succeeded. It expires in 90 days", "ok"],
+    ["Certificate issued for shop.example.com", "ok"],
+    ["Certificate for shop.example.com was not successfully renewed and expires soon", "expiring"],
+    ["Certificate for shop.example.com has expired", "expired"],
+    ["Certificate renewal failed", "renewal_failed"],
+  ]) {
+    assert.deepEqual(dedicated(undefined, text), [["shop.example.com", status]], text);
+  }
+  assert.deepEqual(dedicated(undefined, "Certificate renewal for shop.example.com"), []);
+
+  await withMockFetch(async (calls) => {
+    const env = {
+      ALERTFOLD_URL: "https://alerts.example.com",
+      ALERTFOLD_TLS_TOKEN: "secret-token",
+      ALERTFOLD_SOURCE: "tls-managed",
+      WEBHOOK_SECRET: "cf-secret",
+    };
+    const send = async (body) => {
+      const request = { method: "POST", headers: { "cf-webhook-auth": "cf-secret" }, body };
+      return (await worker.fetch(new Request("https://w.example/", request), env)).status;
+    };
+    const warnings = [];
+    const warn = console.warn;
+    console.warn = (text) => warnings.push(text);
+    try {
+      assert.equal(await send("{"), 400);
+      // What the dashboard sends to try it.
+      assert.equal(await send(JSON.stringify({ text: "Hello World! This is a test" })), 202);
+      assert.equal(await send(JSON.stringify({ alert_type: "ssl_expired", data: {} })), 422);
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(warnings.length, 2);
+    assert.equal(calls.length, 0);
+    const expired = { alert_type: "ssl_expired", data: { hostname: "shop.example.com" } };
+    assert.equal(await send(JSON.stringify(expired)), 202);
+    assert.equal(calls[0].url, "https://alerts.example.com/api/v1/sources/tls-managed/events");
+    assert.equal(calls[0].init.redirect, "manual");
+    assert.ok(calls[0].init.signal);
+  });
+});
+
+test("the servers work through a link, and say when a body is too large", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "alertfold-tls-"));
+  const link = join(folder, "current");
+  symlinkSync(fileURLToPath(new URL(".", import.meta.url)), link, "dir");
+  const child = spawn(process.execPath, [join(link, "gcp-certmanager-adapter.mjs")], {
+    env: { ...process.env, PORT: "0", WEBHOOK_SECRET: "" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  try {
+    // It warns that there is no secret right before it listens.
+    const first = await new Promise((resolve) => {
+      child.stderr.once("data", (data) => resolve(String(data)));
+      child.once("exit", (code) => resolve(`it ended with ${code}`));
+    });
+    assert.match(first, /WEBHOOK_SECRET is not set/);
+  } finally {
+    child.kill();
+    rmSync(folder, { recursive: true });
+  }
+
+  await withServer(createGcpServer({}), async (base) => {
+    const large = await fetch(base, { method: "POST", body: "a".repeat(3 * 1024 * 1024) });
+    assert.equal(large.status, 413);
   });
 });
 
@@ -229,6 +344,20 @@ test("aws acm handles real EventBridge schemas including ACM Certificate Availab
       issuer: "AMAZON_ISSUED",
     },
   ]);
+
+  // Another certificate with the same name does not close the alert of this one.
+  const zoneOf = (type, id) =>
+    normalizeAcmEvent({
+      account: "123456789012",
+      region: "eu-west-1",
+      resources: [`arn:aws:acm:eu-west-1:123456789012:certificate/${id}`],
+      "detail-type": type,
+      detail: { CommonName: "api.example.com" },
+    })[0].account_or_zone;
+  const open = zoneOf("ACM Certificate Approaching Expiration", "one");
+  assert.equal(open, "123456789012/eu-west-1/one");
+  assert.equal(zoneOf("ACM Certificate Available", "one"), open);
+  assert.notEqual(zoneOf("ACM Certificate Available", "two"), open);
 
   assert.equal(
     normalizeAcmEvent({
@@ -321,6 +450,8 @@ test("azure key vault supports real camelCase schema, vault extraction, CERT_DOM
   assert.equal(batch.normalized[1].status, "expired");
   assert.match(batch.normalized[1].detail, /CERT_DOMAIN_MAP/);
   assert.equal(batch.normalized[2].status, "ok");
+  const odd = { eventType: "Microsoft.KeyVault.CertificateExpired", data: { objectName: "constructor" } };
+  assert.equal(normalizeEventGridBatch([odd]).normalized[0].domain, "constructor");
 
   await withMockFetch(async (calls) => {
     const env = {
@@ -386,6 +517,8 @@ test("gcp cert manager parses native expiry logs, rejects empty events, and serv
       detail: "Certificate resource: projects/acme-prod/locations/global/certificates/my-edge-cert",
     },
   ]);
+
+  assert.deepEqual(normalizeGcpEvent({ specversion: "1.0", data: pubsub }, NOW), events);
 
   const closeToExpiry = normalizeGcpEvent(
     {
@@ -459,6 +592,8 @@ test("ct log adapter handles wildcards, filters issuers, and serves HTTP", async
   assert.equal(events.length, 2);
   assert.equal(events[0].domain, "*.alertfold.com");
   assert.equal(events[0].fingerprint, "aabbccdd");
+  const spaced = normalizeCtLogEvent({ provider: "Cert Spotter", domain: "a.example" });
+  assert.equal(spaced[0].provider, "cert-spotter");
 
   assert.deepEqual(
     normalizeCtLogEvent(
