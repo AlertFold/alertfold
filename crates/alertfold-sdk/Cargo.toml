@@ -11,7 +11,7 @@ categories = ["api-bindings"]
 
 [features]
 default = ["client"]
-client = ["dep:reqwest"]
+client = ["dep:reqwest", "dep:tokio"]
 # For the pages of the server, and only while it is tested.
 ts = ["dep:ts-rs"]
 
@@ -20,6 +20,7 @@ reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["time"], optional = true }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
