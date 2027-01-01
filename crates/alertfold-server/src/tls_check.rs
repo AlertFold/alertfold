@@ -519,7 +519,7 @@ struct HandshakeOutcome<'a> {
     detail: Option<String>,
 }
 
-fn result_from_cert(
+fn result_of_handshake(
     domain: String,
     provider: String,
     port: u16,
@@ -638,7 +638,7 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
                 .peer_certificates()
                 .and_then(|certs| certs.first())
                 .map(|cert| cert.as_ref().to_vec());
-            result_from_cert(
+            result_of_handshake(
                 domain,
                 provider,
                 port,
@@ -657,7 +657,7 @@ pub async fn probe(check: &TlsCheck, timeout: Duration) -> CheckResult {
             let about_certificate = is_certificate_error(&error);
             let detail = error.to_string();
             let leaf = inspect_leaf_der(&domain, port, timeout).await;
-            let mut result = result_from_cert(
+            let mut result = result_of_handshake(
                 domain,
                 provider,
                 port,
@@ -933,7 +933,7 @@ mod tests {
             (TAG_UTC_TIME, "291015000000Z"),
             (TAG_UTC_TIME, "300111000000Z"),
         );
-        let result = result_from_cert(
+        let result = result_of_handshake(
             "shop.example.com".to_owned(),
             "check-tls".to_owned(),
             443,

@@ -10,11 +10,7 @@
 //   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
 //   PORT                - optional listen port when run standalone (default 8080)
 
-import { createHmac, timingSafeEqual } from "node:crypto";
-import { createServer } from "node:http";
-import { pathToFileURL } from "node:url";
-
-const MAX_BODY_BYTES = 1024 * 1024;
+import { createAdapterServer, postToAlertfold, serveIfMain } from "./shared.mjs";
 
 function unixSecondsToIso(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
@@ -54,12 +50,6 @@ function parseDomainMap(raw) {
   } catch {
     return {};
   }
-}
-
-function secretsMatch(provided, expected) {
-  const a = Buffer.from(String(provided));
-  const b = Buffer.from(String(expected));
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function normalizeEventGridBatch(events, nowMs = Date.now(), domainMap = {}) {
@@ -115,24 +105,6 @@ export function normalizeEventGridBatch(events, nowMs = Date.now(), domainMap = 
   return { validationResponse: null, normalized };
 }
 
-async function postToAlertfold(env, payload) {
-  const body = JSON.stringify(payload);
-  const headers = { "Content-Type": "application/json" };
-  if (env.ALERTFOLD_USE_HMAC === "true") {
-    const digest = createHmac("sha256", env.ALERTFOLD_TLS_TOKEN).update(body).digest("hex");
-    headers["X-Hub-Signature-256"] = `sha256=${digest}`;
-  } else {
-    headers.Authorization = `Bearer ${env.ALERTFOLD_TLS_TOKEN}`;
-  }
-  let base = env.ALERTFOLD_URL;
-  while (base.endsWith("/")) base = base.slice(0, -1);
-  const url = `${base}/api/v1/events`;
-  const response = await fetch(url, { method: "POST", headers, body });
-  if (!response.ok) {
-    throw new Error(`Alertfold returned ${response.status}`);
-  }
-}
-
 export async function handleEventGridRequest(events, env = process.env) {
   const domainMap = parseDomainMap(env.CERT_DOMAIN_MAP);
   const { validationResponse, normalized } = normalizeEventGridBatch(events, Date.now(), domainMap);
@@ -145,59 +117,8 @@ export async function handleEventGridRequest(events, env = process.env) {
   return { status: 202, body: { forwarded: normalized.length } };
 }
 
-function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let total = 0;
-    req.on("data", (chunk) => {
-      total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error("payload too large"), { status: 413 }));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch {
-        reject(Object.assign(new Error("invalid JSON"), { status: 400 }));
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
 export function createHttpServer(env = process.env) {
-  return createServer(async (req, res) => {
-    if (req.method !== "POST") {
-      res.writeHead(405, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "method not allowed" }));
-      return;
-    }
-    if (env.WEBHOOK_SECRET && !secretsMatch(req.headers["x-webhook-secret"] ?? "", env.WEBHOOK_SECRET)) {
-      res.writeHead(401, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "unauthorized" }));
-      return;
-    }
-    try {
-      const payload = await readJsonBody(req);
-      const result = await handleEventGridRequest(payload, env);
-      res.writeHead(result.status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(result.body));
-    } catch (error) {
-      const status = error?.status ?? 500;
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: error?.message ?? "internal error" }));
-    }
-  });
+  return createAdapterServer(handleEventGridRequest, env);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.PORT ?? 8080);
-  if (!process.env.WEBHOOK_SECRET) {
-    console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
-  }
-  createHttpServer(process.env).listen(port);
-}
+serveIfMain(import.meta.url, createHttpServer);

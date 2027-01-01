@@ -988,6 +988,9 @@ Worker requires `WEBHOOK_SECRET` (fails closed with `500` when unset). The Azure
 CT log adapters can be imported as handlers or run directly as standalone HTTP servers
 (`node integrations/tls/<adapter>.mjs`, listening on `PORT`, default `8080`).
 
+The adapters for AWS, Azure, GCP and CT logs need
+[`shared.mjs`](../integrations/tls/shared.mjs) beside them: include it in what you deploy.
+
 Without authentication, anyone who reaches an adapter can open and close your alerts. Set
 `WEBHOOK_SECRET` and send it in the `x-webhook-secret` header. Cert Spotter can't send
 headers of your own: put the secret in the URL of its webhook, as the password

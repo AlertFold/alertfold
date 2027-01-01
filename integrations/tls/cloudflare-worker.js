@@ -17,7 +17,7 @@ function parseDaysLeft(expiresAt, nowMs = Date.now()) {
 function classifyEvent(eventType = "", text = "", daysLeft, expiresAt, nowMs) {
   const type = String(eventType).toLowerCase();
   const body = String(text).toLowerCase();
-  const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
   const isAlreadyExpired =
     (!Number.isNaN(expiresMs) && expiresMs <= nowMs) ||
     (typeof daysLeft === "number" && daysLeft < 0);

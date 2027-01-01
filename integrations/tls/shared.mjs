@@ -1,0 +1,100 @@
+// What the adapters that run in Node.js share: put this file beside the one that you deploy.
+//
+// Environment variables:
+//   ALERTFOLD_URL       - e.g. "https://alerts.example.com"
+//   ALERTFOLD_TLS_TOKEN - token of your [[sources]] entry with kind = "tls"
+//   ALERTFOLD_USE_HMAC  - optional "true" to sign with X-Hub-Signature-256
+//   WEBHOOK_SECRET      - optional shared secret verified via x-webhook-secret
+//   PORT                - optional listen port when run standalone (default 8080)
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+export function secretsMatch(provided, expected) {
+  const a = Buffer.from(String(provided));
+  const b = Buffer.from(String(expected));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function hasSecretHeader(headers, secret) {
+  return !secret || secretsMatch(headers["x-webhook-secret"] ?? "", secret);
+}
+
+export async function postToAlertfold(env, payload) {
+  const body = JSON.stringify(payload);
+  const headers = { "Content-Type": "application/json" };
+  if (env.ALERTFOLD_USE_HMAC === "true") {
+    const digest = createHmac("sha256", env.ALERTFOLD_TLS_TOKEN).update(body).digest("hex");
+    headers["X-Hub-Signature-256"] = `sha256=${digest}`;
+  } else {
+    headers.Authorization = `Bearer ${env.ALERTFOLD_TLS_TOKEN}`;
+  }
+  let base = env.ALERTFOLD_URL;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  const url = `${base}/api/v1/events`;
+  const response = await fetch(url, { method: "POST", headers, body });
+  if (!response.ok) {
+    throw new Error(`Alertfold returned ${response.status}`);
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error("payload too large"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(Object.assign(new Error("invalid JSON"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function answer(res, status, body) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+/** `handle` gets the payload and the environment, and returns the status and the body. */
+export function createAdapterServer(handle, env, isAuthorized = hasSecretHeader) {
+  return createServer(async (req, res) => {
+    if (req.method !== "POST") {
+      answer(res, 405, { error: "method not allowed" });
+      return;
+    }
+    if (!isAuthorized(req.headers, env.WEBHOOK_SECRET)) {
+      answer(res, 401, { error: "unauthorized" });
+      return;
+    }
+    try {
+      const result = await handle(await readJsonBody(req), env);
+      answer(res, result.status, result.body);
+    } catch (error) {
+      answer(res, error?.status ?? 500, { error: error?.message ?? "internal error" });
+    }
+  });
+}
+
+/** Listens if the adapter is what Node.js was told to run, and not if it is imported. */
+export function serveIfMain(moduleUrl, createHttpServer) {
+  if (!process.argv[1] || moduleUrl !== pathToFileURL(process.argv[1]).href) return;
+  if (!process.env.WEBHOOK_SECRET) {
+    console.warn("WEBHOOK_SECRET is not set: anyone who reaches this port can open and close alerts");
+  }
+  createHttpServer(process.env).listen(Number(process.env.PORT ?? 8080));
+}
