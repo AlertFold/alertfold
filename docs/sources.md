@@ -187,11 +187,16 @@ Report the result at the end of the job:
 
 ```sh
 /usr/local/bin/backup
+code=$?
 curl -sS --fail --retry 5 --retry-connrefused --max-time 10 -o /dev/null \
   -H "Authorization: Bearer $TOKEN" \
-  --data-urlencode "job=backup-db-1" --data-urlencode "status=$?" \
+  --data-urlencode "job=backup-db-1" --data-urlencode "status=$code" \
   https://alerts.example.com/api/v1/events
+exit "$code"
 ```
+
+Saving the exit status and ending with it lets cron, systemd or whatever runs the script see
+the failure too. Otherwise, the script ends with the result of `curl`.
 
 | Field | Required | Description |
 |---|---|---|
