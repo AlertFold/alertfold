@@ -1,0 +1,7 @@
+{
+  "title": "Test notification",
+  "message": "This is a test notification sent from Proxmox Backup Server.",
+  "severity": "info",
+  "timestamp": 1767225600,
+  "fields": {}
+}

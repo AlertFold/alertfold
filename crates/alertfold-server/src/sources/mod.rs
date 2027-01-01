@@ -9,6 +9,7 @@ pub mod gatus;
 pub mod github;
 mod healthchecks;
 mod jobs;
+mod proxmox;
 pub mod tls;
 pub mod trivy;
 mod uptimekuma;
@@ -58,6 +59,8 @@ pub fn parse(
         SourceKind::Watchtower => watchtower::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
         SourceKind::Tls => tls::parse(body, source.nature)?,
+        SourceKind::Proxmox => proxmox::parse_pve(body, source.nature, source.success_notices)?,
+        SourceKind::Pbs => proxmox::parse_pbs(body, source.nature, source.success_notices)?,
     };
     for event in &events {
         event
@@ -132,6 +135,7 @@ mod tests {
             token: "token".into(),
             nature: None,
             allowed_natures,
+            success_notices: false,
             allowed_destinations: None,
             stale_after_hours: None,
             metrics_url: None,

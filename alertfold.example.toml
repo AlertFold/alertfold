@@ -72,6 +72,19 @@ allowed_destinations = ["ops"]
 # max_silence = "26h"
 # severity = "critical"
 
+# Proxmox VE and Proxmox Backup Server native webhooks. See docs/sources.md.
+# [[sources]]
+# name = "proxmox"
+# kind = "proxmox"
+# token = { env = "ALERTFOLD_PROXMOX_TOKEN" }
+# success_notices = false
+#
+# [[sources]]
+# name = "pbs"
+# kind = "pbs"
+# token = { env = "ALERTFOLD_PBS_TOKEN" }
+# success_notices = false
+
 # ----------------------------------------------------------- destinations
 
 [[destinations]]

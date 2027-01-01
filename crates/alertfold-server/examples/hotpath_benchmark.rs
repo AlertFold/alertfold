@@ -54,6 +54,7 @@ fn source(name: &str) -> Result<Source, Box<dyn Error>> {
         token: "benchmark".into(),
         nature: None,
         allowed_natures: None,
+        success_notices: false,
         allowed_destinations: None,
         stale_after_hours: None,
         metrics_url: None,

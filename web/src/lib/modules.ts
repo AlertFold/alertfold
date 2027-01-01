@@ -66,6 +66,8 @@ const KINDS: Record<Exclude<SourceKind, 'events' | 'jobs'>, string> = {
   uptimekuma: 'Uptime Kuma',
   github: 'GitHub',
   tls: 'TLS',
+  proxmox: 'Proxmox VE',
+  pbs: 'Proxmox Backup Server',
 }
 
 export function kindLabel(kind: SourceKind, t: Translate) {

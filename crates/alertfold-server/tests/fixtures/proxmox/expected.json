@@ -1,0 +1,153 @@
+{
+  "1-test.json": [
+    {
+      "about": [],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "product": "pve"
+      },
+      "links": [],
+      "nature": "task",
+      "service": null,
+      "severity": "info",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "notice",
+      "summary": "This is a test notification sent from Proxmox VE.",
+      "title": "Test notification"
+    }
+  ],
+  "2-vzdump-failed.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pve-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pve-1",
+        "job_id": "backup-nightly",
+        "product": "pve",
+        "type": "vzdump"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pve-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "open",
+      "summary": "VM 100 failed: storage 'backup' is not online",
+      "title": "vzdump backup status (pve-1): backup failed"
+    }
+  ],
+  "3-vzdump-ok.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pve-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pve-1",
+        "job_id": "backup-nightly",
+        "product": "pve",
+        "type": "vzdump"
+      },
+      "links": [],
+      "nature": "task",
+      "service": "pve-1",
+      "severity": "critical",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "resolved",
+      "summary": "VM 100 failed: storage 'backup' is not online",
+      "title": "vzdump backup status (pve-1): backup failed"
+    }
+  ],
+  "4-fencing.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pve-2"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pve-2",
+        "product": "pve",
+        "type": "fencing"
+      },
+      "links": [],
+      "nature": "outage",
+      "service": "pve-2",
+      "severity": "critical",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "notice",
+      "summary": "Cluster lost quorum contact with pve-2",
+      "title": "Successfully fenced node 'pve-2'"
+    }
+  ],
+  "5-package-updates.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pve-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pve-1",
+        "product": "pve",
+        "type": "package-updates"
+      },
+      "links": [],
+      "nature": "update",
+      "service": "pve-1",
+      "severity": "info",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "notice",
+      "summary": "pve-manager 8.3.2 -> 8.3.3",
+      "title": "New software packages available (pve-1)"
+    }
+  ],
+  "6-system-mail-zfs.json": [
+    {
+      "about": [
+        {
+          "kind": "server",
+          "value": "pve-1"
+        }
+      ],
+      "acknowledged_by": null,
+      "count": 1,
+      "labels": {
+        "hostname": "pve-1",
+        "product": "pve",
+        "type": "system-mail"
+      },
+      "links": [],
+      "nature": "degradation",
+      "service": "pve-1",
+      "severity": "warning",
+      "silenced": null,
+      "source": "proxmox",
+      "status": "notice",
+      "summary": "state: DEGRADED\nstatus: One or more devices could not be used.",
+      "title": "ZFS pool tank is DEGRADED"
+    }
+  ]
+}

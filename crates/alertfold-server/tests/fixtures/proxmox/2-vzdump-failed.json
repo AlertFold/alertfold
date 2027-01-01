@@ -1,0 +1,11 @@
+{
+  "title": "vzdump backup status (pve-1): backup failed",
+  "message": "VM 100 failed: storage 'backup' is not online",
+  "severity": "error",
+  "timestamp": 1767225900,
+  "fields": {
+    "type": "vzdump",
+    "hostname": "pve-1",
+    "job-id": "backup-nightly"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "title": "Successfully fenced node 'pve-2'",
+  "message": "Cluster lost quorum contact with pve-2",
+  "severity": "error",
+  "timestamp": 1767312600,
+  "fields": {
+    "type": "fencing",
+    "hostname": "pve-2"
+  }
+}

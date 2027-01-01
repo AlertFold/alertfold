@@ -33,6 +33,8 @@ source_kinds!(
     Jobs,
     Github,
     Tls,
+    Proxmox,
+    Pbs,
 );
 
 const GITHUB_EVENTS: &[&str] = &[
@@ -48,6 +50,7 @@ struct Input<'a> {
     kind_idx: u8,
     nature_idx: Option<u8>,
     allowed_natures_mask: Option<u8>,
+    success_notices: bool,
     github_event_idx: Option<u8>,
     body: &'a [u8],
 }
@@ -88,6 +91,8 @@ fuzz_target!(|input: Input<'_>| {
         token: "fuzz-token-0123456789".into(),
         nature,
         allowed_natures,
+        success_notices: input.success_notices
+            && matches!(kind, SourceKind::Proxmox | SourceKind::Pbs),
         allowed_destinations: None,
         stale_after_hours: None,
         metrics_url: None,

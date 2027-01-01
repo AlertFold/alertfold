@@ -1,0 +1,10 @@
+{
+  "title": "ZFS pool tank is DEGRADED",
+  "message": "state: DEGRADED\nstatus: One or more devices could not be used.",
+  "severity": "unknown",
+  "timestamp": 1767313800,
+  "fields": {
+    "type": "system-mail",
+    "hostname": "pve-1"
+  }
+}

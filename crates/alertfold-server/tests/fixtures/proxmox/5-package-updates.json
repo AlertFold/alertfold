@@ -1,0 +1,10 @@
+{
+  "title": "New software packages available (pve-1)",
+  "message": "pve-manager 8.3.2 -> 8.3.3",
+  "severity": "info",
+  "timestamp": 1767313200,
+  "fields": {
+    "type": "package-updates",
+    "hostname": "pve-1"
+  }
+}

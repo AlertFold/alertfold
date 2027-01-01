@@ -1,0 +1,11 @@
+{
+  "title": "vzdump backup status (pve-1): backup successful",
+  "message": "All guests backed up successfully",
+  "severity": "info",
+  "timestamp": 1767312000,
+  "fields": {
+    "type": "vzdump",
+    "hostname": "pve-1",
+    "job-id": "backup-nightly"
+  }
+}
