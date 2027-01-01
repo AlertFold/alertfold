@@ -1,0 +1,9 @@
+{
+  "source": ["aws.acm"],
+  "detail-type": [
+    "ACM Certificate Approaching Expiration",
+    "ACM Certificate Expired",
+    "ACM Certificate Renewal Action Required",
+    "ACM Certificate Available"
+  ]
+}

@@ -59,6 +59,7 @@ fn source(name: &str) -> Result<Source, Box<dyn Error>> {
         metrics_url: None,
         read: None,
         jobs,
+        checks: Vec::new(),
     })
 }
 

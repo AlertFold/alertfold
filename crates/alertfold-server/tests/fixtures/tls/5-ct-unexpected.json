@@ -1,0 +1,11 @@
+{
+  "scope": "ct_log",
+  "provider": "certspotter",
+  "account_or_zone": "example.com",
+  "domain": "api.example.com",
+  "port": 443,
+  "status": "unexpected_issuance",
+  "expires_at": "2030-04-01T00:00:00Z",
+  "issuer": "Unexpected CA",
+  "fingerprint": "AA:BB:CC:DD"
+}

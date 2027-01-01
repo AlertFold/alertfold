@@ -7,7 +7,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use alertfold::{app::App, config::Config, http, store::Sqlite};
@@ -38,7 +41,11 @@ fn fixtures() -> PathBuf {
 
 /// The address of a server with only this source, and what stops it.
 async fn start(kind: &str) -> (String, watch::Sender<bool>) {
-    let token = std::env::temp_dir().join(format!("alertfold-{}-{kind}", std::process::id()));
+    // Several tests start the same kind at the same time.
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let number = STARTED.fetch_add(1, Ordering::Relaxed);
+    let id = std::process::id();
+    let token = std::env::temp_dir().join(format!("alertfold-{id}-{number}-{kind}"));
     fs::write(&token, TOKEN).unwrap();
     let more = if kind == "jobs" {
         "jobs = [{ name = \"backup-db-1\", max_silence = \"26h\", severity = \"critical\" }]"
@@ -210,4 +217,64 @@ fn the_templates_of_the_documentation_send_the_same() {
     let sent = read("healthchecks/2-report-failed.json");
     let sent: BTreeMap<String, Value> = serde_json::from_str(&sent).unwrap();
     assert!(documented.keys().eq(sent.keys()));
+}
+
+#[tokio::test]
+async fn tls_accepts_both_bearer_and_hmac_signature() {
+    let (url, _stop) = start("tls").await;
+    let body = fs::read(fixtures().join("tls/1-expiring-14d.json")).unwrap();
+    let client = reqwest::Client::new();
+
+    // Bearer token
+    let bearer = client
+        .post(format!("{url}/events"))
+        .bearer_auth(TOKEN)
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), 202);
+
+    // HMAC-SHA256 signature using the same source token
+    let mut mac = Hmac::<Sha256>::new_from_slice(TOKEN.as_bytes()).unwrap();
+    mac.update(&body);
+    let signature: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let signed = client
+        .post(format!("{url}/events"))
+        .header("X-Hub-Signature-256", format!("sha256={signature}"))
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signed.status(), 202);
+
+    // Also in the path of this source, and not in that of another.
+    for (name, status) in [("tls", 202), ("other", 401)] {
+        let named = client
+            .post(format!("{url}/sources/{name}/events"))
+            .header("X-Hub-Signature-256", format!("sha256={signature}"))
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(named.status(), status, "{name}");
+    }
+
+    // Invalid signature is rejected
+    let rejected = client
+        .post(format!("{url}/events"))
+        .header(
+            "X-Hub-Signature-256",
+            "sha256=0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 401);
 }

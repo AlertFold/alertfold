@@ -110,6 +110,42 @@ pub struct Source<S = Secret> {
     /// The jobs that report to it. Only for `kind = "jobs"`.
     #[serde(default = "Vec::new")]
     pub jobs: Vec<Job>,
+    /// Domains to probe with `alertfold check-tls`. Only for `kind = "tls"`.
+    #[serde(default = "Vec::new")]
+    pub checks: Vec<TlsCheck>,
+}
+
+/// A TLS endpoint probed by `alertfold check-tls`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsCheck {
+    pub domain: String,
+    #[serde(default = "default_tls_port")]
+    pub port: u16,
+    #[serde(default = "default_tls_warn_days")]
+    pub warn_days: i64,
+    #[serde(default = "default_tls_provider")]
+    pub provider: String,
+}
+
+impl TlsCheck {
+    /// The name as it is dialed and reported, without the dots at its end.
+    pub fn host(&self) -> String {
+        let name = self.domain.trim().trim_end_matches('.');
+        name.to_ascii_lowercase()
+    }
+}
+
+const fn default_tls_port() -> u16 {
+    443
+}
+
+const fn default_tls_warn_days() -> i64 {
+    14
+}
+
+fn default_tls_provider() -> String {
+    "check-tls".to_owned()
 }
 
 /// A tool that answers with what it knows, in one address or in several.
@@ -348,6 +384,8 @@ pub enum SourceKind {
     Jobs,
     /// Its token is the secret of the webhook.
     Github,
+    /// TLS certificate alerts from hooks, managed KMS/edge push adapters, or CT watchers.
+    Tls,
 }
 
 #[derive(Debug, Deserialize)]
@@ -838,6 +876,7 @@ impl<S> Source<S> {
             metrics_url: self.metrics_url,
             read: self.read.map(|one| one.try_map(&mut read)).transpose()?,
             jobs: self.jobs,
+            checks: self.checks,
         })
     }
 }
@@ -908,6 +947,70 @@ impl<S> Settings<S> {
                     "source {:?}: `allowed_natures` is only for kind = \"events\"",
                     source.name
                 ));
+            }
+            if !source.checks.is_empty() && source.kind != SourceKind::Tls {
+                return Err(format!(
+                    "source {:?}: `checks` is only for kind = \"tls\"",
+                    source.name
+                ));
+            }
+            let mut seen_checks = BTreeSet::new();
+            for check in &source.checks {
+                let domain = check.host();
+                if domain.is_empty()
+                    || domain.chars().any(char::is_whitespace)
+                    || domain.contains("://")
+                    || domain.contains('/')
+                {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} must be a bare host name",
+                        source.name, check.domain
+                    ));
+                }
+                if domain.contains('*') {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} cannot be a wildcard (probe a concrete hostname or use push hooks)",
+                        source.name, check.domain
+                    ));
+                }
+                if domain.contains(':') && domain.parse::<std::net::IpAddr>().is_err() {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} must not include a port (use the `port` field)",
+                        source.name, check.domain
+                    ));
+                }
+                // What the probe does with it, which would fail on every run.
+                if rustls::pki_types::ServerName::try_from(domain.as_str()).is_err() {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} is not a valid host name",
+                        source.name, check.domain
+                    ));
+                }
+                let provider = check.provider.trim().to_ascii_lowercase();
+                if provider.is_empty() || provider.chars().any(|c| c.is_whitespace() || c == ':') {
+                    return Err(format!(
+                        "source {:?}: check provider {:?} must not be empty or contain whitespace or colons",
+                        source.name, check.provider
+                    ));
+                }
+                if check.port == 0 {
+                    return Err(format!(
+                        "source {:?}: check port for {domain} must be 1..=65535",
+                        source.name
+                    ));
+                }
+                if check.warn_days < 1 {
+                    return Err(format!(
+                        "source {:?}: check `warn_days` for {domain} must be at least 1",
+                        source.name
+                    ));
+                }
+                if !seen_checks.insert((domain.clone(), check.port)) {
+                    return Err(format!(
+                        "source {:?}: duplicate check for {domain}:{}",
+                        source.name, check.port
+                    ));
+                }
             }
             known(
                 "destination",
