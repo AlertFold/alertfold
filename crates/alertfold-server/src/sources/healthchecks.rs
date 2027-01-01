@@ -4,7 +4,7 @@
 use alertfold_sdk::{Details, Event, Nature, Severity};
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, success_notice_key};
 
 #[derive(Deserialize)]
 struct Payload {
@@ -33,22 +33,52 @@ struct Check {
     update_url: String,
 }
 
-pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceError> {
+pub fn parse(
+    body: &[u8],
+    default: Option<Nature>,
+    success_notices: bool,
+) -> Result<Vec<Event>, SourceError> {
     let Payload {
         status,
         exit_status,
         check,
     } = serde_json::from_slice(body)?;
-    match status.as_str() {
-        "up" => return Ok(vec![Event::resolved(check.uuid)]),
-        "down" => {}
-        other => return Err(SourceError::Malformed(format!("unknown status {other:?}"))),
-    }
     let name = if check.name.is_empty() {
         "A check without a name"
     } else {
         &check.name
     };
+    let nature = default.unwrap_or(Nature::Task);
+    match status.as_str() {
+        "up" => {
+            let mut events = vec![Event::resolved(&check.uuid)];
+            if success_notices {
+                let key = success_notice_key(&check.uuid);
+                let mut summary = vec![check.desc.as_str()];
+                let last = check
+                    .last_ping
+                    .map(|at| format!("Last report: {}", at.strftime("%b %-d, %H:%M UTC")));
+                if let Some(last) = &last {
+                    summary.push(last);
+                }
+                summary.retain(|line| !line.is_empty());
+                let mut details =
+                    Details::new(key, nature, Severity::Info, format!("{name} is up"))
+                        .summary(summary.join("\n"))
+                        .service(name);
+                if !check.tags.is_empty() {
+                    details = details.label("tags", &check.tags);
+                }
+                if let Some((site, _)) = check.update_url.split_once("/api/") {
+                    details = details.link("Healthchecks", site);
+                }
+                events.push(Event::Notice(details.clamp()));
+            }
+            return Ok(events);
+        }
+        "down" => {}
+        other => return Err(SourceError::Malformed(format!("unknown status {other:?}"))),
+    }
     let failed = exit_status
         .parse::<i32>()
         .is_ok_and(|exit_status| exit_status > 0);
@@ -67,14 +97,9 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
         |at| format!("Last report: {}", at.strftime("%b %-d, %H:%M UTC")),
     ));
     summary.retain(|line| !line.is_empty());
-    let mut details = Details::new(
-        check.uuid,
-        default.unwrap_or(Nature::Task),
-        Severity::Warning,
-        title,
-    )
-    .summary(summary.join("\n"))
-    .service(name);
+    let mut details = Details::new(check.uuid, nature, Severity::Warning, title)
+        .summary(summary.join("\n"))
+        .service(name);
     if !check.tags.is_empty() {
         details = details.label("tags", check.tags);
     }
@@ -97,7 +122,12 @@ mod tests {
 
     const ID: &str = "0000ace0-0000-0000-0000-000000000001";
 
-    fn told(status: &str, exit_status: &str, changes: Value) -> Event {
+    fn told_with(
+        status: &str,
+        exit_status: &str,
+        changes: Value,
+        success_notices: bool,
+    ) -> Vec<Event> {
         let mut check = json!({"name": "Backup of db-1", "uuid": ID, "channels": "a",
             "last_ping": "2030-01-01T03:10:00+00:00",
             "ping_url": format!("https://healthchecks.example.com/ping/{ID}"),
@@ -106,7 +136,11 @@ mod tests {
             check[name] = value.clone();
         }
         let body = json!({"status": status, "exit_status": exit_status, "check": check});
-        parse(body.to_string().as_bytes(), None).unwrap().remove(0)
+        parse(body.to_string().as_bytes(), None, success_notices).unwrap()
+    }
+
+    fn told(status: &str, exit_status: &str, changes: Value) -> Event {
+        told_with(status, exit_status, changes, false).remove(0)
     }
 
     fn firing(exit_status: &str, changes: Value) -> Details {
@@ -142,6 +176,23 @@ mod tests {
         // It stays in the database.
         details.key.clear();
         assert!(!format!("{details:?}").contains(ID));
+
+        let events = told_with("up", "0", json!({"tags": "backup"}), true);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], Event::resolved(ID));
+        let Event::Notice(mut notice) = events[1].clone() else {
+            panic!("expected notice");
+        };
+        assert_eq!(notice.nature, Nature::Task);
+        assert_eq!(notice.severity, Severity::Info);
+        assert_eq!(notice.title, "Backup of db-1 is up");
+        assert_eq!(notice.labels["tags"], "backup");
+        assert!(notice.key.starts_with(&format!("{ID}/ok/")));
+        notice.key.clear();
+        assert!(!format!("{notice:?}").contains(ID));
+
+        let second = told_with("up", "0", json!({"tags": "backup"}), true);
+        assert_ne!(events[1].key(), second[1].key());
     }
 
     #[test]
@@ -155,7 +206,7 @@ mod tests {
     #[test]
     fn a_template_that_was_not_filled_in_is_refused() {
         let body = json!({"status": "$STATUS", "check": {"name": "a", "uuid": "b"}});
-        assert!(parse(body.to_string().as_bytes(), None).is_err());
-        assert!(parse(br#"{"status": "down", "check": $JSON}"#, None).is_err());
+        assert!(parse(body.to_string().as_bytes(), None, false).is_err());
+        assert!(parse(br#"{"status": "down", "check": $JSON}"#, None, false).is_err());
     }
 }

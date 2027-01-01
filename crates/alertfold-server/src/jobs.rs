@@ -49,6 +49,7 @@ impl Jobs {
         let _missed = self.missed.lock().await;
         let reported: Vec<_> = events
             .iter()
+            .filter(|event| !matches!(event, Event::Notice(_)))
             .map(|event| activity(source, event.key()))
             .collect();
         app.ingest(source, events).await?;

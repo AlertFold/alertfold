@@ -16,11 +16,14 @@ mod uptimekuma;
 pub mod watchtower;
 
 use alertfold_sdk::{Details, Event, Nature, SubjectKind};
+use jiff::Timestamp;
 
 use crate::{
     settings::{Source, SourceKind},
     subjects,
 };
+
+const MAX_KEY: usize = 512;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
@@ -44,6 +47,11 @@ pub fn parse(
     github_event: Option<&str>,
     body: &[u8],
 ) -> Result<Vec<Event>, SourceError> {
+    let emit_success = source.success_notices
+        && source
+            .allowed_natures
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(&source.nature.unwrap_or(Nature::Task)));
     let events = match source.kind {
         SourceKind::Events => events(body)?,
         SourceKind::Alertmanager => alertmanager::parse(body, source.nature)?,
@@ -53,14 +61,14 @@ pub fn parse(
         SourceKind::Crowdsec => crowdsec::parse(body, source.nature)?,
         SourceKind::Fail2ban => fail2ban::parse(body, source.nature)?,
         SourceKind::Beszel => beszel::parse(body, source.nature)?,
-        SourceKind::Jobs => vec![jobs::parse(source, body)?],
-        SourceKind::Healthchecks => healthchecks::parse(body, source.nature)?,
+        SourceKind::Jobs => jobs::parse(source, emit_success, body)?,
+        SourceKind::Healthchecks => healthchecks::parse(body, source.nature, emit_success)?,
         SourceKind::UptimeKuma => uptimekuma::parse(body, source.nature)?,
         SourceKind::Watchtower => watchtower::parse(body, source.nature)?,
         SourceKind::Github => github::parse(github_event, body, source.nature)?,
         SourceKind::Tls => tls::parse(body, source.nature)?,
-        SourceKind::Proxmox => proxmox::parse_pve(body, source.nature, source.success_notices)?,
-        SourceKind::Pbs => proxmox::parse_pbs(body, source.nature, source.success_notices)?,
+        SourceKind::Proxmox => proxmox::parse_pve(body, source.nature, emit_success)?,
+        SourceKind::Pbs => proxmox::parse_pbs(body, source.nature, emit_success)?,
     };
     for event in &events {
         event
@@ -105,6 +113,29 @@ fn about_url(details: Details, url: &str) -> Details {
         None | Some("http" | "https" | "ws" | "wss") => details.about(SubjectKind::Site, url),
         Some(_) => about_host(details, url),
     }
+}
+
+/// Builds a collision-safe, bounded (<= 512 chars) key for generated success notices.
+fn success_notice_key(base: &str) -> String {
+    let mut nonce = [0_u8; 8];
+    let _ = getrandom::fill(&mut nonce);
+    let mut hex = String::with_capacity(nonce.len() * 2);
+    for byte in nonce {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    let suffix = format!("/ok/{}/{hex}", Timestamp::now().as_second());
+    let max_base = MAX_KEY.saturating_sub(suffix.len());
+    let trimmed = if base.len() <= max_base {
+        base
+    } else {
+        let mut end = max_base;
+        while !base.is_char_boundary(end) {
+            end -= 1;
+        }
+        &base[..end]
+    };
+    format!("{trimmed}{suffix}")
 }
 
 /// "docker.io/library/nginx:1.30" is "nginx" and "1.30".
@@ -167,6 +198,47 @@ mod tests {
     fn refuses_what_it_may_not_send() {
         let result = parse(&source(Some(vec![Nature::Outage])), None, TASK.as_bytes());
         assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
+
+        // All or nothing, also what it resolves (docs/sources.md).
+        let several = format!("[{{\"status\":\"resolved\",\"key\":\"a\"}}, {TASK}]");
+        let result = parse(
+            &source(Some(vec![Nature::Outage])),
+            None,
+            several.as_bytes(),
+        );
+        assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
+
+        // Non-events sources also enforce allowed_natures, while resolved passes through
+        // even when success_notices is enabled (only the generated success notice is dropped).
+        let mut hc = source(Some(vec![Nature::Outage]));
+        hc.kind = SourceKind::Healthchecks;
+        hc.success_notices = true;
+        let down = br#"{"status":"down","exit_status":"1","check":{"name":"b","uuid":"u","channels":"a"}}"#;
+        assert_eq!(
+            parse(&hc, None, down),
+            Err(SourceError::NotAllowed(Nature::Task))
+        );
+        let up =
+            br#"{"status":"up","exit_status":"0","check":{"name":"b","uuid":"u","channels":"a"}}"#;
+        assert_eq!(parse(&hc, None, up), Ok(vec![Event::resolved("u")]));
+
+        let mut job_source = source(Some(vec![Nature::Outage]));
+        job_source.kind = SourceKind::Jobs;
+        job_source.success_notices = true;
+        job_source.jobs.push(crate::settings::Job {
+            name: "nightly".into(),
+            max_silence: crate::settings::Silence::try_from("26h".to_owned()).unwrap(),
+            severity: Severity::Warning,
+            server: None,
+        });
+        assert_eq!(
+            parse(&job_source, None, b"job=nightly&status=failed"),
+            Err(SourceError::NotAllowed(Nature::Task))
+        );
+        assert_eq!(
+            parse(&job_source, None, b"job=nightly&status=ok"),
+            Ok(vec![Event::resolved("nightly")])
+        );
     }
 
     #[test]

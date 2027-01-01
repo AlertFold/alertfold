@@ -356,13 +356,6 @@ mod tests {
             (
                 &format!(
                     "{open}[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = {{ env = \"X\" }}\n\
-                     allowed_natures = [\"task\"]\n"
-                ),
-                "only for kind",
-            ),
-            (
-                &format!(
-                    "{open}[[sources]]\nname = \"a\"\nkind = \"diun\"\ntoken = {{ env = \"X\" }}\n\
                      metrics_url = \"http://a\"\n"
                 ),
                 "only a \"crowdsec\" has",

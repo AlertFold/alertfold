@@ -14,6 +14,13 @@ either a Bearer token or an HMAC-SHA256 signature.
 | 413 | The request is larger than 16 MB |
 | 422 | The request couldn't be parsed. The response body explains why |
 
+To limit what a source can send, set `allowed_natures` in it, such as
+`allowed_natures = ["task", "update"]`. Up to version 0.0.5 it only works with
+`kind = "events"`. Alertfold refuses a request with `403` if any of its alerts has another
+nature, **and the rest of that request is lost too**, including the alerts that it resolves.
+Tools that send several alerts together, such as Alertmanager, need every nature that they
+can send. To only choose what each destination gets, use `[[routes]]` instead.
+
 You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the source's
 `name` in the TOML configuration (never its token). That path only checks the token or
 signature of that source, accepts the same `?copy=NAME` query parameter, and returns `401`
@@ -217,7 +224,7 @@ the failure too. Otherwise, the script ends with the result of `curl`.
 |---|---|---|
 | `job` | Yes | Name of the job in the configuration |
 | `status` | Yes | `ok`, `failed` or the exit status of the job, where `0` means success |
-| `summary` | No | Details shown when the job fails, such as the last lines of its log |
+| `summary` | No | Details shown when the job fails, such as the last lines of its log, and in its success notices |
 
 A script that uses `set -e` exits at the first error, before it reaches the `curl`
 command. Run the script from a wrapper that reports its exit status. Otherwise, you only
@@ -226,6 +233,9 @@ find out when `max_silence` expires.
 Each job has at most one open alert, which is resolved the next time it reports success.
 A job that has never reported is measured from the moment Alertfold first loaded it from
 the configuration.
+
+To also get an `info` notice for each successful run, set `success_notices = true` in the
+source. It needs a version newer than 0.0.5.
 
 Overdue jobs are checked every 30 seconds, starting five minutes after Alertfold starts.
 If Alertfold is down when a job reports and the retries fail, the job is marked as overdue
@@ -726,6 +736,10 @@ A check that goes down opens a `task` alert with severity `warning`, which is re
 when the check is up again. The title says that the job failed if it reported an exit
 status. Otherwise it says that the check is down, because Healthchecks doesn't include the
 reason.
+
+To also get an `info` notice when a check is up again, set `success_notices = true` in the
+source. Healthchecks only reports changes, so there isn't one for each successful run. It
+needs a version newer than 0.0.5.
 
 Anyone who has a check's ping URL can report a successful run, so Alertfold treats it as a
 secret. The check's identifier is stored in the database but never shown in messages or in

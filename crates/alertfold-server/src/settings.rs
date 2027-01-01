@@ -96,10 +96,10 @@ pub struct Source<S = Secret> {
     pub token: S,
     /// For alerts that do not say their nature. The default depends on the kind.
     pub nature: Option<Nature>,
-    /// The only natures this source may send. Only for `kind = "events"`.
+    /// The only natures this source may send.
     pub allowed_natures: Option<Vec<Nature>>,
     /// Emit an info notice alongside resolving a routine job success.
-    /// Supported for `proxmox` and `pbs`.
+    /// Supported for `proxmox`, `pbs`, `jobs`, and `healthchecks`.
     #[serde(default)]
     pub success_notices: bool,
     /// The only destinations its incidents may reach, whatever the routes say.
@@ -951,17 +951,17 @@ impl<S> Settings<S> {
                     source.name
                 ));
             }
-            if source.allowed_natures.is_some() && source.kind != SourceKind::Events {
-                return Err(format!(
-                    "source {:?}: `allowed_natures` is only for kind = \"events\"",
-                    source.name
-                ));
-            }
             if source.success_notices
-                && !matches!(source.kind, SourceKind::Proxmox | SourceKind::Pbs)
+                && !matches!(
+                    source.kind,
+                    SourceKind::Proxmox
+                        | SourceKind::Pbs
+                        | SourceKind::Jobs
+                        | SourceKind::Healthchecks
+                )
             {
                 return Err(format!(
-                    "source {:?}: `success_notices` is only for kind = \"proxmox\" or \"pbs\"",
+                    "source {:?}: `success_notices` is only for kind = \"proxmox\", \"pbs\", \"jobs\" or \"healthchecks\"",
                     source.name
                 ));
             }
@@ -1271,20 +1271,30 @@ mod tests {
     }
 
     #[test]
-    fn success_notices_only_allowed_for_proxmox_and_pbs() {
-        let valid = |kind| {
+    fn success_notices_and_allowed_natures_validation() {
+        let valid = |kind, success_notices, allowed_natures| {
+            let jobs = if kind == SourceKind::Jobs {
+                vec![Job {
+                    name: "backup-db-1".into(),
+                    max_silence: Silence::try_from("26h".to_owned()).unwrap(),
+                    severity: Severity::Warning,
+                    server: None,
+                }]
+            } else {
+                Vec::new()
+            };
             let source = Source {
                 name: "s".into(),
                 kind,
                 token: Secret::from("01234567890123456789012345678901"),
                 nature: None,
-                allowed_natures: None,
-                success_notices: true,
+                allowed_natures,
+                success_notices,
                 allowed_destinations: None,
                 stale_after_hours: None,
                 metrics_url: None,
                 read: None,
-                jobs: Vec::new(),
+                jobs,
                 checks: Vec::new(),
             };
             Settings {
@@ -1301,10 +1311,20 @@ mod tests {
             }
             .validate()
         };
-        assert!(valid(SourceKind::Proxmox).is_ok());
-        assert!(valid(SourceKind::Pbs).is_ok());
+        for kind in [
+            SourceKind::Proxmox,
+            SourceKind::Pbs,
+            SourceKind::Jobs,
+            SourceKind::Healthchecks,
+        ] {
+            assert!(
+                valid(kind, true, Some(vec![Nature::Task])).is_ok(),
+                "{kind:?}"
+            );
+        }
+        assert!(valid(SourceKind::Alertmanager, false, Some(vec![Nature::Outage])).is_ok());
         assert!(
-            valid(SourceKind::Gatus)
+            valid(SourceKind::Gatus, true, None)
                 .unwrap_err()
                 .contains("success_notices")
         );
