@@ -88,6 +88,12 @@ fn normalized_domain(value: &str) -> Result<String, SourceError> {
     if domain.is_empty() {
         return Err(SourceError::Malformed("domain is empty".to_owned()));
     }
+    // The key has an IPv6 address between them, and nothing else may look like one.
+    if domain.contains(['[', ']']) {
+        return Err(SourceError::Malformed(
+            "domain must not contain brackets".to_owned(),
+        ));
+    }
     if domain.contains(':') && domain.parse::<std::net::Ipv6Addr>().is_err() {
         return Err(SourceError::Malformed(
             "domain must not contain colons, except in an IPv6 address".to_owned(),
@@ -423,6 +429,24 @@ mod tests {
         };
         assert_eq!(key(None, "::1"), "tls:self_hosted:check-tls:[::1]:443");
         assert_ne!(key(Some("fd00:"), "a"), key(None, "fd00::a"));
+        // With "prod:[:" and "1]" it would be the same as this one.
+        assert_eq!(
+            key(Some("prod"), "::1"),
+            "tls:self_hosted:check-tls:prod:[::1]:443"
+        );
+        for domain in ["1]", "[::1]", "[a"] {
+            let refused = parse_one(json!({
+                "scope": "self_hosted",
+                "provider": "check-tls",
+                "account_or_zone": "prod:[:",
+                "domain": domain,
+                "status": "ok"
+            }));
+            assert!(
+                matches!(refused, Err(SourceError::Malformed(_))),
+                "{domain}"
+            );
+        }
     }
 
     #[test]
