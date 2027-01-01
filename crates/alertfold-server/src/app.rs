@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -59,6 +62,8 @@ const UNDELIVERED: SignedDuration = SignedDuration::from_hours(30 * 24);
 const LEFT_AFTER: SignedDuration = SignedDuration::from_hours(48);
 /// After a start, the copies may still have to say what they could not while it was down.
 const HEARD_AFTER: Duration = Duration::from_secs(60 * 60);
+/// Anybody can send what nobody knows, so the log has one line for all of it.
+const BETWEEN_STRANGERS: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub access: Access,
@@ -80,6 +85,8 @@ pub struct App {
     pub jobs: Jobs,
     /// When the playground last sent something.
     pub last_test: Mutex<Option<Instant>>,
+    /// Requests with the token or the signature of no source, since the log last said so.
+    pub(crate) strangers: AtomicU64,
     /// By the name in the address, for the bots that have a webhook.
     inboxes: HashMap<String, Inbox>,
 }
@@ -225,6 +232,7 @@ impl App {
             readers,
             jobs: Jobs::default(),
             last_test: Mutex::default(),
+            strangers: AtomicU64::default(),
             inboxes,
         });
         // What was still to be told may not be for them any more.
@@ -240,6 +248,7 @@ impl App {
         if sources.iter().any(|source| source.kind == SourceKind::Jobs) {
             tasks.spawn(jobs::run(Arc::clone(&app), stop.clone()));
         }
+        tasks.spawn(tell_strangers(Arc::clone(&app), stop.clone()));
         // The demo has its own story.
         if !app.settings.demo {
             tasks.spawn(attacks::watch::run(Arc::clone(&app), stop.clone()));
@@ -261,32 +270,6 @@ impl App {
         self.settings.sources.iter().find(|source| {
             may_sign(source) && github::is_signed(source.token.expose(), signature, body)
         })
-    }
-
-    /// The named source, if the token belongs to it.
-    pub fn source_named(&self, name: &str, token: &str) -> Option<&Source> {
-        let (index, source) = self
-            .settings
-            .sources
-            .iter()
-            .enumerate()
-            .find(|(_, source)| source.name == name)?;
-        let token = hash(token);
-        let known = self.tokens.get(index)?;
-        bool::from(known.ct_eq(&token)).then_some(source)
-    }
-
-    /// The named source, if it is of a kind that may sign, and signed this.
-    pub fn signer_named(&self, name: &str, signature: &str, body: &[u8]) -> Option<&Source> {
-        let sources = &self.settings.sources;
-        let named = sources
-            .iter()
-            .find(|source| source.name == name && may_sign(source));
-        // With the token of any other if there is none, which is refused all the same: how long
-        // it takes would say which ones there are.
-        let token = &named.or(sources.first())?.token;
-        let signed = github::is_signed(token.expose(), signature, body);
-        named.filter(|_| signed)
     }
 
     /// Where the updates of a bot go, if whoever sends them is Telegram.
@@ -687,6 +670,22 @@ async fn wake(store: Arc<dyn Store>, bells: Vec<Arc<Notify>>, mut stop: watch::R
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(30)) => {}
             _ = stop.changed() => {}
+        }
+    }
+}
+
+async fn tell_strangers(app: Arc<App>, mut stop: watch::Receiver<bool>) {
+    while !*stop.borrow() {
+        tokio::select! {
+            () = tokio::time::sleep(BETWEEN_STRANGERS) => {}
+            _ = stop.changed() => {}
+        }
+        let requests = app.strangers.swap(0, Ordering::Relaxed);
+        if requests > 0 {
+            warn!(
+                requests,
+                "refused: the token or the signature is of no source"
+            );
         }
     }
 }

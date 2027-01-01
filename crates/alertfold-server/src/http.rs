@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use axum::{
     Router,
@@ -13,8 +13,13 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use tracing::{debug, error, warn};
 
 use crate::{
-    actions, api, app::App, modules, playground, settings::SourceKind, sources,
-    sources::SourceError, web,
+    actions, api,
+    app::App,
+    modules, playground,
+    settings::{Source, SourceKind},
+    sources,
+    sources::SourceError,
+    web,
 };
 
 const MAX_BODY: usize = 1024 * 1024;
@@ -105,6 +110,31 @@ async fn source_events(
     ingest(app, Some(&name), query, headers, body).await
 }
 
+/// The answer does not say if it is the name in the address that is wrong, nor if there is such
+/// a source. The log does if `owner` sent it, which is no stranger.
+fn unknown(
+    app: &App,
+    target_name: Option<&str>,
+    owner: Option<&Source>,
+    what: &'static str,
+) -> Response {
+    if let Some(owner) = owner {
+        // Not as it came if there is none: it may be a token that somebody put there.
+        let mut sources = app.settings.sources.iter();
+        let address = sources.find(|source| target_name == Some(source.name.as_str()));
+        let address = address.map(|source| source.name.as_str());
+        let error = match address {
+            Some(_) => "the address is the one of another source",
+            None => "there is no source with the name in the address",
+        };
+        warn!(source = owner.name, address, error, "refused");
+    } else {
+        app.strangers.fetch_add(1, Ordering::Relaxed);
+    }
+    let error = target_name.map_or(what, |_| "the credentials do not match this source");
+    (StatusCode::UNAUTHORIZED, error).into_response()
+}
+
 async fn ingest(
     app: Arc<App>,
     target_name: Option<&str>,
@@ -113,33 +143,27 @@ async fn ingest(
     body: Body,
 ) -> Response {
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
-    let token = authorization(&headers, "Bearer").and_then(|token| match target_name {
-        Some(name) => app.source_named(name, token),
-        None => app.source(token),
-    });
+    // Who it is from comes first, and then if that is the source in the address: to look for the
+    // one in the address would take a different time if there is none.
+    let addressed = |source: &&Source| target_name.is_none_or(|name| name == source.name);
+    let owner = authorization(&headers, "Bearer").and_then(|token| app.source(token));
+    let token = owner.filter(addressed);
     let signature = text("x-hub-signature-256");
-    // The token may be right and the name wrong. It does not say which, nor if there is one.
-    let unknown = |what: &'static str| {
-        let error = target_name.map_or(what, |_| "the credentials do not match this source");
-        (StatusCode::UNAUTHORIZED, error).into_response()
-    };
     let max = match (token, signature) {
         (Some(_), _) => MAX_EVENTS,
         // It has to be read to know who it is from.
         (None, Some(_)) => MAX_BODY,
-        (None, None) => return unknown("unknown token"),
+        (None, None) => return unknown(&app, target_name, owner, "unknown token"),
     };
     let Ok(body) = body::to_bytes(body, max).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "too large").into_response();
     };
-    let Some(source) = token.or_else(|| {
-        let signature = signature?;
-        match target_name {
-            Some(name) => app.signer_named(name, signature, &body),
-            None => app.signer(signature, &body),
-        }
-    }) else {
-        return unknown("unknown signature");
+    let signer = match token {
+        Some(_) => None,
+        None => signature.and_then(|signature| app.signer(signature, &body)),
+    };
+    let Some(source) = token.or(signer.filter(addressed)) else {
+        return unknown(&app, target_name, owner.or(signer), "unknown signature");
     };
     // Each job is one, wherever it runs.
     let copy = copy(&query).filter(|_| source.kind != SourceKind::Jobs);
