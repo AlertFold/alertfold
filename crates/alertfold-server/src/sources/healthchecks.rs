@@ -2,10 +2,9 @@
 //! Its message is a template, which `docs/sources.md` gives.
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
-use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::SourceError;
+use super::{SourceError, success_notice_key};
 
 #[derive(Deserialize)]
 struct Payload {
@@ -54,7 +53,7 @@ pub fn parse(
         "up" => {
             let mut events = vec![Event::resolved(&check.uuid)];
             if success_notices {
-                let key = format!("{}/ok/{}", check.uuid, Timestamp::now().as_second());
+                let key = success_notice_key(&check.uuid);
                 let mut summary = vec![check.desc.as_str()];
                 let last = check
                     .last_ping
@@ -191,6 +190,9 @@ mod tests {
         assert!(notice.key.starts_with(&format!("{ID}/ok/")));
         notice.key.clear();
         assert!(!format!("{notice:?}").contains(ID));
+
+        let second = told_with("up", "0", json!({"tags": "backup"}), true);
+        assert_ne!(events[1].key(), second[1].key());
     }
 
     #[test]

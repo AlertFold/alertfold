@@ -2,13 +2,12 @@
 //! nothing is seen in [`crate::jobs`].
 
 use alertfold_sdk::{Details, Event, Nature, Severity};
-use jiff::Timestamp;
 
-use super::SourceError;
+use super::{SourceError, success_notice_key};
 use crate::settings::Source;
 
 /// The key of the event is the name of the job.
-pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
+pub fn parse(source: &Source, emit_success: bool, body: &[u8]) -> Result<Vec<Event>, SourceError> {
     let field = |name: &str| {
         form_urlencoded::parse(body)
             .find(|(key, _)| key == name)
@@ -29,8 +28,8 @@ pub fn parse(source: &Source, body: &[u8]) -> Result<Vec<Event>, SourceError> {
     let how = match (&*status, status.parse::<i32>()) {
         ("ok", _) | (_, Ok(0)) => {
             let mut events = vec![Event::resolved(&name)];
-            if source.success_notices {
-                let key = format!("{name}/ok/{}", Timestamp::now().as_second());
+            if emit_success {
+                let key = success_notice_key(&name);
                 let mut details =
                     Details::new(key, nature, Severity::Info, format!("{name} succeeded"))
                         .service(&name);
@@ -68,7 +67,7 @@ mod tests {
         let source = source
             .unwrap()
             .map(|token| Ok::<_, ()>(token.as_str().into()));
-        parse(&source.unwrap(), body.as_bytes())
+        parse(&source.unwrap(), success_notices, body.as_bytes())
     }
 
     fn told(body: &str) -> Result<Vec<Event>, SourceError> {
@@ -92,6 +91,29 @@ mod tests {
         assert_eq!(notice.severity, Severity::Info);
         assert_eq!(notice.title, "backup-db-1 succeeded");
         assert_eq!(notice.summary, "done");
+
+        // Same-second successes produce distinct notice keys.
+        let second = told_with("job=backup-db-1&status=ok", true).unwrap();
+        assert_ne!(notice.key, second[1].key());
+
+        // Long job names stay within the 512-char SDK key limit.
+        let long_name = "a".repeat(500);
+        let long_source = toml::from_str::<Source<String>>(&format!(
+            "name = \"cron\"\nkind = \"jobs\"\ntoken = \"\"\nsuccess_notices = true\n\
+             jobs = [{{ name = \"{long_name}\", max_silence = \"26h\" }}]"
+        ))
+        .unwrap()
+        .map(|token| Ok::<_, ()>(token.as_str().into()))
+        .unwrap();
+        let long_events = parse(
+            &long_source,
+            true,
+            format!("job={long_name}&status=ok").as_bytes(),
+        )
+        .unwrap();
+        assert!(long_events[1].key().len() <= 512);
+        assert!(long_events[1].key().contains("/ok/"));
+        assert!(long_events[1].validate().is_ok());
 
         for (status, summary) in [("failed", "no space"), ("2", "Exit status: 2\nno space")] {
             let body = format!("job=backup-db-1&status={status}&summary=no+space%0A");
