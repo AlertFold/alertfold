@@ -878,4 +878,296 @@ mod tests {
         let events = sources::tls::parse(&json, None).unwrap();
         assert_eq!(events.len(), 1);
     }
+
+    #[test]
+    fn formats_results_and_status_helpers() {
+        assert_eq!(CheckStatus::Ok.to_string(), "ok");
+        assert_eq!(CheckStatus::Expiring.to_string(), "expiring");
+        assert_eq!(CheckStatus::Expired.to_string(), "expired");
+        assert_eq!(CheckStatus::Invalid.to_string(), "invalid");
+        assert!(!CheckStatus::Ok.is_failure());
+        assert!(!CheckStatus::Expiring.is_failure());
+        assert!(CheckStatus::Expired.is_failure());
+        assert!(CheckStatus::Invalid.is_failure());
+
+        let full = CheckResult {
+            scope: SCOPE,
+            provider: "check-tls".to_owned(),
+            domain: "shop.example.com".to_owned(),
+            port: 443,
+            status: CheckStatus::Expired,
+            expires_at: Some("2030-01-01T00:00:00Z".parse().unwrap()),
+            days_left: Some(-2),
+            issuer: Some("Let's Encrypt".to_owned()),
+            fingerprint: Some("abcd".to_owned()),
+            detail: Some("expired".to_owned()),
+        };
+        let line = format_result(&full);
+        assert!(line.contains("shop.example.com:443"));
+        assert!(line.contains("expired"));
+        assert!(line.contains("-2d"));
+        assert!(line.contains("Let's Encrypt"));
+        assert!(line.contains("expires 2030-01-01T00:00:00Z"));
+
+        let minimal = CheckResult {
+            scope: SCOPE,
+            provider: "check-tls".to_owned(),
+            domain: "edge.example.com".to_owned(),
+            port: 8443,
+            status: CheckStatus::Invalid,
+            expires_at: None,
+            days_left: None,
+            issuer: None,
+            fingerprint: None,
+            detail: None,
+        };
+        assert_eq!(
+            format_result(&minimal),
+            "edge.example.com:8443  invalid  -  -"
+        );
+    }
+
+    #[test]
+    fn covers_der_strings_issuer_variants_and_error_branches() {
+        assert_eq!(
+            decode_asn1_string(TAG_TELETEX_STRING, b"CA").as_deref(),
+            Some("CA")
+        );
+        let bmp: Vec<u8> = "CA".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(
+            decode_asn1_string(TAG_BMP_STRING, &bmp).as_deref(),
+            Some("CA")
+        );
+        assert_eq!(decode_asn1_string(TAG_BMP_STRING, &[0x00]), None);
+        assert_eq!(decode_asn1_string(0x05, b"x"), None);
+
+        // Issuer with same O and CN collapses to O; O only returns O; empty returns None.
+        let same_der = synthetic_cert(
+            Some(2),
+            &[
+                (OID_ATTR_O, TAG_UTF8_STRING, "Acme"),
+                (OID_ATTR_CN, TAG_UTF8_STRING, "Acme"),
+            ],
+            (TAG_UTC_TIME, "260101000000Z"),
+            (TAG_UTC_TIME, "300115123045Z"),
+        );
+        assert_eq!(
+            parse_certificate(&same_der).unwrap().issuer.as_deref(),
+            Some("Acme")
+        );
+
+        let empty_issuer = synthetic_cert(
+            Some(2),
+            &[(OID_ATTR_O, TAG_UTF8_STRING, "   ")],
+            (TAG_UTC_TIME, "260101000000Z"),
+            (TAG_UTC_TIME, "300115123045Z"),
+        );
+        assert_eq!(parse_certificate(&empty_issuer).unwrap().issuer, None);
+
+        // Long-form multi-byte DER length (len > 255) and overflow length.
+        let big = der_tlv(TAG_UTF8_STRING, &vec![b'a'; 260]);
+        assert_eq!(read_tlv(&big).unwrap().1.len(), 260);
+        assert!(matches!(
+            read_tlv(&[TAG_SEQUENCE, 0x85, 0, 0, 0, 0, 0]),
+            Err(DerError::LengthOverflow)
+        ));
+        assert!(matches!(
+            read_tlv(&[TAG_SEQUENCE]),
+            Err(DerError::Truncated)
+        ));
+        assert!(matches!(
+            expect_tag(&[TAG_INTEGER, 0x01, 0x00], TAG_SEQUENCE),
+            Err(DerError::UnexpectedTag { .. })
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_INTEGER, b"300115123045Z"),
+            Err(DerError::UnexpectedTag { .. })
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_UTC_TIME, &[0xFF, 0xFE]),
+            Err(DerError::InvalidTime(_))
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_UTC_TIME, b"300115123045extraZ"),
+            Err(DerError::InvalidTime(_))
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_UTC_TIME, b"3X0115123045Z"),
+            Err(DerError::InvalidTime(_))
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_UTC_TIME, b"301399123045Z"),
+            Err(DerError::InvalidTime(_))
+        ));
+        assert!(matches!(
+            parse_asn1_time(TAG_UTC_TIME, b"30Z"),
+            Err(DerError::InvalidTime(_))
+        ));
+
+        // Invalid notBefore tag rejected.
+        let bad_validity = synthetic_cert(
+            Some(2),
+            &[],
+            (TAG_INTEGER, "0"),
+            (TAG_UTC_TIME, "300115123045Z"),
+        );
+        assert!(matches!(
+            parse_certificate(&bad_validity),
+            Err(DerError::UnexpectedTag { .. })
+        ));
+
+        // Malformed issuer RDN/ATV entries are skipped without panicking.
+        let weird_issuer = der_tlv(TAG_INTEGER, &[1]);
+        assert_eq!(parse_issuer(&weird_issuer), None);
+        let weird_atv = der_tlv(TAG_SET, &der_tlv(TAG_INTEGER, &[1]));
+        assert_eq!(parse_issuer(&weird_atv), None);
+        let bad_oid = der_tlv(TAG_SET, &der_tlv(TAG_SEQUENCE, &der_tlv(TAG_INTEGER, &[1])));
+        assert_eq!(parse_issuer(&bad_oid), None);
+        let no_val = der_tlv(
+            TAG_SET,
+            &der_tlv(TAG_SEQUENCE, &der_tlv(TAG_OID, OID_ATTR_CN)),
+        );
+        assert_eq!(parse_issuer(&no_val), None);
+        let bad_str = der_tlv(
+            TAG_SET,
+            &der_tlv(
+                TAG_SEQUENCE,
+                &[der_tlv(TAG_OID, OID_ATTR_CN), der_tlv(0x05, &[])].concat(),
+            ),
+        );
+        assert_eq!(parse_issuer(&bad_str), None);
+    }
+
+    #[test]
+    fn recording_verifier_always_rejects_and_captures_leaf() {
+        let verifier = RecordingVerifier::new();
+        assert_eq!(verifier.take_leaf(), None);
+        let cert = CertificateDer::from(vec![1u8, 2, 3]);
+        let name = ServerName::try_from("example.com".to_owned()).unwrap();
+        let res = verifier.verify_server_cert(&cert, &[], &name, &[], UnixTime::now());
+        assert!(res.is_err());
+        assert_eq!(verifier.take_leaf().as_deref(), Some(&[1u8, 2, 3][..]));
+        assert!(!verifier.supported_verify_schemes().is_empty());
+
+        assert!(build_recording_config(Arc::new(RecordingVerifier::new())).is_ok());
+        assert!(build_strict_config().is_ok());
+    }
+
+    #[test]
+    fn detects_expired_tls_errors() {
+        let expired = std::io::Error::other(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Expired,
+        ));
+        assert!(is_expired_error(&expired));
+
+        let other_tls = std::io::Error::other(rustls::Error::General("boom".to_owned()));
+        assert!(!is_expired_error(&other_tls));
+
+        let plain = std::io::Error::other("not tls");
+        assert!(!is_expired_error(&plain));
+
+        let no_inner = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(!is_expired_error(&no_inner));
+    }
+
+    #[tokio::test]
+    async fn probe_handles_invalid_name_and_unreachable_port() {
+        let bad = TlsCheck {
+            domain: "not a host/name".to_owned(),
+            port: 443,
+            warn_days: 14,
+            provider: "check-tls".to_owned(),
+        };
+        let bad_result = probe(&bad, Duration::from_secs(1)).await;
+        assert_eq!(bad_result.status, CheckStatus::Invalid);
+        assert!(bad_result.detail.is_some());
+
+        // Bind and immediately drop a loopback listener so connecting fails fast.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = TlsCheck {
+            domain: "127.0.0.1".to_owned(),
+            port,
+            warn_days: 14,
+            provider: "check-tls".to_owned(),
+        };
+        let closed_result = probe(&closed, Duration::from_secs(2)).await;
+        assert_eq!(closed_result.status, CheckStatus::Invalid);
+        assert!(closed_result.detail.is_some());
+    }
+
+    #[tokio::test]
+    async fn send_report_and_run_once_work_against_mock_server() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{header, method, path},
+        };
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/events"))
+            .and(header("authorization", "Bearer test-token-123"))
+            .respond_with(ResponseTemplate::new(202))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let result = CheckResult {
+            scope: SCOPE,
+            provider: "check-tls".to_owned(),
+            domain: "shop.example.com".to_owned(),
+            port: 443,
+            status: CheckStatus::Ok,
+            expires_at: None,
+            days_left: None,
+            issuer: None,
+            fingerprint: None,
+            detail: None,
+        };
+        send_report(&client, &server.uri(), "test-token-123", &result)
+            .await
+            .unwrap();
+
+        let err_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&err_server)
+            .await;
+        let err = send_report(&client, &err_server.uri(), "tok", &result)
+            .await
+            .unwrap_err();
+        assert!(err.contains("500"));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let target = CheckTarget {
+            source_name: "tls".to_owned(),
+            token: Some("test-token-123".to_owned()),
+            checks: vec![TlsCheck {
+                domain: "127.0.0.1".to_owned(),
+                port,
+                warn_days: 14,
+                provider: "check-tls".to_owned(),
+            }],
+        };
+        let failed = run_once(std::slice::from_ref(&target), Some(&server.uri()))
+            .await
+            .unwrap();
+        assert!(failed);
+
+        let no_url_failed = run_once(std::slice::from_ref(&target), None).await.unwrap();
+        assert!(no_url_failed);
+
+        let missing_token = CheckTarget {
+            source_name: "tls".to_owned(),
+            token: None,
+            checks: target.checks.clone(),
+        };
+        let token_err = run_once(&[missing_token], Some(&server.uri()))
+            .await
+            .unwrap_err();
+        assert!(token_err.contains("no loaded token"));
+    }
 }

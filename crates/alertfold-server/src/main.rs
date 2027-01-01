@@ -272,3 +272,59 @@ async fn terminated() {
     #[cfg(not(unix))]
     let _ = interrupt.await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(args: &[&str]) -> Option<Arguments> {
+        arguments(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn parses_check_tls_and_rejects_conflicting_flags() {
+        let parsed = parse_args(&[
+            "check-tls",
+            "--config",
+            "custom.toml",
+            "--once",
+            "--url",
+            "http://127.0.0.1:8080",
+        ])
+        .expect("valid args");
+        assert!(matches!(parsed.command, Command::CheckTls));
+        assert_eq!(parsed.config, PathBuf::from("custom.toml"));
+        assert!(parsed.once);
+        assert_eq!(parsed.interval_hours, None);
+        assert_eq!(parsed.url.as_deref(), Some("http://127.0.0.1:8080"));
+
+        let periodic = parse_args(&["check-tls", "--interval", "6"]).expect("valid interval");
+        assert_eq!(periodic.interval_hours, Some(6));
+        assert!(!periodic.once);
+
+        assert!(parse_args(&["check-tls", "--interval", "0"]).is_none());
+        assert!(parse_args(&["check-tls", "--once", "--interval", "6"]).is_none());
+        assert!(parse_args(&["unknown"]).is_none());
+
+        assert!(matches!(
+            parse_args(&["check"]).expect("check").command,
+            Command::Check
+        ));
+        assert!(matches!(
+            parse_args(&["unlink", "ops"]).expect("unlink").command,
+            Command::Unlink(_)
+        ));
+        let demo = parse_args(&["demo", "--listen", "127.0.0.1:9090"]).expect("demo");
+        assert!(matches!(demo.command, Command::Demo));
+        assert_eq!(demo.listen.port(), 9090);
+    }
+
+    #[tokio::test]
+    async fn run_check_tls_errors_when_no_checks_configured() {
+        let config = Config::parse("[web]\nno_password = true\n").expect("valid config");
+        let err = run_check_tls(config, None, None)
+            .await
+            .expect_err("expected missing checks error");
+        assert!(err.to_string().contains("sources.checks"));
+    }
+}

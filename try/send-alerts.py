@@ -15,13 +15,13 @@ payloads are sent using ALERTFOLD_EVENTS_SECRET.
 
 import argparse
 import datetime
+import http.client
 import json
 import os
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from itertools import zip_longest
 from pathlib import Path
 
@@ -137,7 +137,7 @@ def tls():
     """A certificate expires step by step (14d, 2d, expired) and is renewed."""
     domain = "shop.example.com"
     key = f"tls:self_hosted:certbot:{domain}:443"
-    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
 
     def at(days):
         return (now + datetime.timedelta(days=days)).isoformat().replace("+00:00", "Z")
@@ -328,18 +328,37 @@ def read_env(path):
 
 
 def post(url, token, event):
-    request = urllib.request.Request(
-        url.rstrip("/") + "/api/v1/events",
-        json.dumps(event).encode(),
-        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        sys.exit(f"Invalid Alertfold URL: {url}")
+    base_path = parsed.path.rstrip("/")
+    target_path = f"{base_path}/api/v1/events"
+    conn_cls = (
+        http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
+    conn = conn_cls(parsed.hostname, parsed.port, timeout=10)
     try:
-        with urllib.request.urlopen(request, timeout=10):
-            pass
-    except urllib.error.HTTPError as error:
-        sys.exit(f"Alertfold answered {error.code}: {error.read().decode()}")
+        conn.request(
+            "POST",
+            target_path,
+            body=json.dumps(event).encode(),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        body = response.read().decode(errors="replace")
+        if response.status >= 400:
+            sys.exit(f"Alertfold answered {response.status}: {body}")
     except OSError as error:
         sys.exit(f"Alertfold does not answer in {url}: {error}")
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

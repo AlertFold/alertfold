@@ -11,10 +11,9 @@
 import { createHmac } from "node:crypto";
 
 function cleanDomain(value) {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/\.+$/, "");
+  let domain = String(value ?? "").trim().toLowerCase();
+  while (domain.endsWith(".")) domain = domain.slice(0, -1);
+  return domain;
 }
 
 function cleanFingerprint(value) {
@@ -83,7 +82,9 @@ async function postToAlertfold(env, payload) {
   } else {
     headers.Authorization = `Bearer ${env.ALERTFOLD_TLS_TOKEN}`;
   }
-  const url = `${env.ALERTFOLD_URL.replace(/\/+$/, "")}/api/v1/events`;
+  let base = env.ALERTFOLD_URL;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  const url = `${base}/api/v1/events`;
   const response = await fetch(url, { method: "POST", headers, body });
   if (!response.ok) {
     throw new Error(`Alertfold returned ${response.status}`);

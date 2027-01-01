@@ -90,6 +90,7 @@ jobs:
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=lcov --test-reporter-destination=target/js.lcov
           crates/alertfold-server/tests/js/*.test.mjs
+          integrations/tls/test-adapters.mjs
       - name: Upload Rust and JS reports
         if: github.event_name != 'workflow_call' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
