@@ -199,6 +199,15 @@ mod tests {
         let result = parse(&source(Some(vec![Nature::Outage])), None, TASK.as_bytes());
         assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
 
+        // All or nothing, also what it resolves (docs/sources.md).
+        let several = format!("[{{\"status\":\"resolved\",\"key\":\"a\"}}, {TASK}]");
+        let result = parse(
+            &source(Some(vec![Nature::Outage])),
+            None,
+            several.as_bytes(),
+        );
+        assert_eq!(result, Err(SourceError::NotAllowed(Nature::Task)));
+
         // Non-events sources also enforce allowed_natures, while resolved passes through
         // even when success_notices is enabled (only the generated success notice is dropped).
         let mut hc = source(Some(vec![Nature::Outage]));

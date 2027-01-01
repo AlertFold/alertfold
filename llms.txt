@@ -143,8 +143,8 @@ They need a version newer than 0.0.4. Proxmox VE and Proxmox Backup Server send 
 ```
 
 - Scheduled backups, and the prune, sync, verify, garbage collection and tape jobs of PBS, open an alert when they fail and resolve it when they next succeed. The rest are notices.
-- `success_notices = true` in the source also sends an `info` notice for each success. It is off by default, and supported for `proxmox`, `pbs`, `jobs` and `healthchecks`.
-- `allowed_natures` works for every kind of source: disallowed `firing` and `notice` events return 403, while `resolved` events still pass.
+- `success_notices = true` in the source also sends an `info` notice for each success. It is off by default, and supported for `proxmox`, `pbs`, `jobs` and `healthchecks` (the last two need a version newer than 0.0.5).
+- `allowed_natures` works for every kind of source: if any `firing` or `notice` event of a request has another nature, the whole request gets 403 and is lost, also what it resolves. A request with only `resolved` events passes. Up to 0.0.5 it is only for `kind = "events"`.
 - Proxmox says nothing of a backup that never ran: add a source of kind `jobs` for that.
 
 ## Reading and acting on alerts
