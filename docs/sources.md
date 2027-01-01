@@ -18,6 +18,11 @@ You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the sour
 signature of that source, accepts the same `?copy=NAME` query parameter, and returns `401`
 if `{name}` doesn't exist or doesn't match the credentials.
 
+If a tool gets a `401`, look at the log of Alertfold. When the token belongs to a source but
+the address has the name of another, a warning says both. Requests with a token or signature
+of no source are only counted, with at most one warning a minute, because anyone can send
+them. Tokens are never logged.
+
 `/api/v1/events` still accepts every source. To accept only per-source paths, set
 `per_source_only = true` at the top of the configuration, before any table. Both the
 setting and the paths need a version newer than 0.0.4.
