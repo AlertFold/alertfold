@@ -17,9 +17,11 @@ You can also post to `/api/v1/sources/{name}/events`, where `{name}` is the sour
 `name` in the TOML configuration (never its token; URL-encode spaces or reserved
 characters). That path only checks the token or signature of that source, accepts the same
 `?copy=NAME` query parameter, and returns `401` if `{name}` doesn't exist or doesn't match
-the credentials. The generic `/api/v1/events` endpoint remains available, so operators
-who want strict per-source routing must block or restrict `/api/v1/events` in their
-reverse proxy.
+the credentials.
+
+`/api/v1/events` still accepts every source. To accept only per-source paths, block it in
+your reverse proxy, but first change the URL in every tool that uses it, or its alerts
+will stop arriving. Rust programs need `.source("name")` in the `alertfold-sdk` client.
 
 ## Custom events (`kind = "events"`)
 
@@ -41,7 +43,8 @@ curl https://alerts.example.com/api/v1/events \
   -d '{"status": "resolved", "key": "backup/db-1"}'
 ```
 
-For Rust programs, use the [`alertfold-sdk`](../crates/alertfold-sdk) crate.
+For Rust programs, use the [`alertfold-sdk`](../crates/alertfold-sdk) crate. It sends to
+`/api/v1/events`, or to the path of one source with `Client::new(…).source("name")`.
 
 ### Event format
 

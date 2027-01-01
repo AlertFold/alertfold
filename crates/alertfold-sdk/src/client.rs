@@ -6,7 +6,9 @@ use crate::Event;
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
-    url: String,
+    base: String,
+    source: Option<String>,
+    copy: Option<String>,
     token: String,
 }
 
@@ -25,26 +27,39 @@ impl Client {
     pub fn new(base_url: &str, token: impl Into<String>) -> Self {
         Self {
             http: reqwest::Client::new(),
-            url: format!("{}/api/v1/events", base_url.trim_end_matches('/')),
+            base: base_url.trim_end_matches('/').to_owned(),
+            source: None,
+            copy: None,
             token: token.into(),
         }
+    }
+
+    /// Sends to the path of this source, `/api/v1/sources/{name}/events`, which only accepts
+    /// its own token. `name` is the one in the configuration of the server. It is needed
+    /// where the proxy blocks `/api/v1/events`.
+    pub fn source(mut self, name: &str) -> Self {
+        self.source = Some(encode(name));
+        self
     }
 
     /// For one of several programs that report the same problems with the same keys. What
     /// some of them reported is over once all of them say so, so each one needs a name of
     /// its own that stays the same, such as that of its server.
     pub fn copy(mut self, name: &str) -> Self {
-        let address = self.url.split('?').next().unwrap_or_default();
-        let mut url = format!("{address}?copy=");
-        for byte in name.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                url.push(byte.into());
-            } else {
-                url.push_str(&format!("%{byte:02X}"));
-            }
-        }
-        self.url = url;
+        self.copy = Some(encode(name));
         self
+    }
+
+    fn url(&self) -> String {
+        let mut url = match &self.source {
+            Some(source) => format!("{}/api/v1/sources/{source}/events", self.base),
+            None => format!("{}/api/v1/events", self.base),
+        };
+        if let Some(copy) = &self.copy {
+            url.push_str("?copy=");
+            url.push_str(copy);
+        }
+        url
     }
 
     pub async fn send(&self, event: &Event) -> Result<(), ClientError> {
@@ -55,7 +70,7 @@ impl Client {
     pub async fn send_all(&self, events: &[Event]) -> Result<(), ClientError> {
         let response = self
             .http
-            .post(&self.url)
+            .post(self.url())
             .bearer_auth(&self.token)
             .timeout(Duration::from_secs(15))
             .json(events)
@@ -73,10 +88,23 @@ impl Client {
     }
 }
 
+/// Percent-encoded, for a part of the path or of the query.
+fn encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(byte.into());
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("url", &self.url)
+            .field("url", &self.url())
             .finish_non_exhaustive()
     }
 }
@@ -120,6 +148,29 @@ mod tests {
         let client = Client::new(&server.uri(), "t").copy("other");
         let client = client.copy("app 1&2/ñ");
         client.send(&Event::resolved("db")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sends_to_the_path_of_its_source() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/sources/night%20jobs%2F%C3%B1/events"))
+            .and(query_param("copy", "app 1"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = Client::new(&server.uri(), "t");
+        // In any order, and the last name is the one that counts.
+        for client in [
+            client
+                .clone()
+                .source("other")
+                .source("night jobs/ñ")
+                .copy("app 1"),
+            client.copy("app 1").source("night jobs/ñ"),
+        ] {
+            client.send(&Event::resolved("db")).await.unwrap();
+        }
     }
 
     #[tokio::test]
