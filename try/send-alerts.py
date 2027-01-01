@@ -331,13 +331,13 @@ def post(url, token, event):
     parsed = urllib.parse.urlsplit(url)
     if (
         parsed.scheme not in ("http", "https")
-        or parsed.hostname not in ("127.0.0.1", "localhost", "::1")
+        or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
         or parsed.query
         or parsed.fragment
     ):
-        sys.exit(f"Invalid Alertfold URL (expected loopback http/https URL): {url}")
+        sys.exit(f"Invalid Alertfold URL: {url}")
     base_path = parsed.path.rstrip("/")
     target_path = f"{base_path}/api/v1/events"
     conn_cls = (
