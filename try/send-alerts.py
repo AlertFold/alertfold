@@ -137,7 +137,8 @@ def tls():
     """A certificate expires step by step (14d, 2d, expired) and is renewed."""
     domain = "shop.example.com"
     key = f"tls:self_hosted:certbot:{domain}:443"
-    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    # `datetime.UTC` needs Python 3.11, and the one of macOS is older.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)  # noqa: UP017
 
     def at(days):
         return (now + datetime.timedelta(days=days)).isoformat().replace("+00:00", "Z")
@@ -353,7 +354,10 @@ def post(url, token, event):
         )
         response = conn.getresponse()
         body = response.read().decode(errors="replace")
-        if response.status >= 400:
+        if not 200 <= response.status < 300:
+            # It is not followed: what answers there may not be Alertfold.
+            if where := response.getheader("Location"):
+                body = f"it is a redirect to {where}"
             sys.exit(f"Alertfold answered {response.status}: {body}")
     except OSError as error:
         sys.exit(f"Alertfold does not answer in {url}: {error}")
