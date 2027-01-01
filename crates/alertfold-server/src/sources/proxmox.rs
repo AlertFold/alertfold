@@ -253,7 +253,7 @@ fn recurring_job(
     let is_ok = is_info;
 
     if let Some(id) = identifier {
-        let key = format!("{host_key}/{kind_name}/{}", id.to_ascii_lowercase());
+        let key = format!("{host_key}/{kind_name}/{id}");
         if is_ok {
             let mut events = vec![Event::resolved(key.clone())];
             if success_notices {
@@ -476,7 +476,10 @@ mod tests {
 
         let with_notice = pve(ok, true);
         assert_eq!(with_notice.len(), 2);
-        assert_eq!(with_notice[0], Event::resolved("pve-1/vzdump/backup-nightly"));
+        assert_eq!(
+            with_notice[0],
+            Event::resolved("pve-1/vzdump/backup-nightly")
+        );
         let Event::Notice(notice) = &with_notice[1] else {
             panic!("expected notice");
         };
@@ -579,7 +582,10 @@ mod tests {
         let Event::Notice(d2) = pve(sdb, false).remove(0) else {
             panic!("expected notice");
         };
-        assert_eq!((d1.nature, d1.severity), (Nature::Degradation, Severity::Critical));
+        assert_eq!(
+            (d1.nature, d1.severity),
+            (Nature::Degradation, Severity::Critical)
+        );
         assert_ne!(d1.key, d2.key);
         // Same message retried within the same minute deduplicates.
         let Event::Notice(retry) = pve(sda, false).remove(0) else {
@@ -597,7 +603,10 @@ mod tests {
         let Event::Notice(z) = pve(zfs, false).remove(0) else {
             panic!("expected notice");
         };
-        assert_eq!((z.nature, z.severity), (Nature::Degradation, Severity::Warning));
+        assert_eq!(
+            (z.nature, z.severity),
+            (Nature::Degradation, Severity::Warning)
+        );
 
         let cron = json!({
             "title": "Cron <root@pve-1> /usr/local/bin/check",
@@ -695,6 +704,20 @@ mod tests {
         });
         assert_eq!(pbs(gc_ok, false), vec![Event::resolved("pbs-1/gc/main")]);
 
+        // Datastore names in PBS are case-sensitive ("Main" != "main").
+        let gc_upper_fail = json!({
+            "title": "Garbage collection failed",
+            "message": "I/O error",
+            "severity": "error",
+            "timestamp": 1_767_225_600,
+            "fields": { "type": "gc", "hostname": "pbs-1", "datastore": "Main" }
+        });
+        let Event::Firing(g_upper) = pbs(gc_upper_fail, false).remove(0) else {
+            panic!("expected firing");
+        };
+        assert_eq!(g_upper.key, "pbs-1/gc/Main");
+        assert_ne!(g_upper.key, g.key);
+
         let tape = json!({
             "title": "Please insert tape T0001",
             "message": "Waiting for media",
@@ -736,13 +759,11 @@ mod tests {
             "timestamp": 1_767_225_600,
             "fields": { "type": "future-feature", "hostname": "pve-1" }
         });
-        let Event::Notice(u) = parse_pve(
-            unknown.to_string().as_bytes(),
-            Some(Nature::Outage),
-            false,
-        )
-        .unwrap()
-        .remove(0) else {
+        let Event::Notice(u) =
+            parse_pve(unknown.to_string().as_bytes(), Some(Nature::Outage), false)
+                .unwrap()
+                .remove(0)
+        else {
             panic!("expected notice");
         };
         assert_eq!(u.nature, Nature::Outage);

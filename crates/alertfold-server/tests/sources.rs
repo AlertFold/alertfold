@@ -270,10 +270,7 @@ async fn proxmox_and_pbs_success_notices_and_named_routes() {
     let client = reqwest::Client::new();
 
     let (pve_url, _pve_stop) = start_with("proxmox", "success_notices = true").await;
-    for file in [
-        "proxmox/2-vzdump-failed.json",
-        "proxmox/3-vzdump-ok.json",
-    ] {
+    for file in ["proxmox/2-vzdump-failed.json", "proxmox/3-vzdump-ok.json"] {
         let res = client
             .post(format!("{pve_url}/sources/proxmox/events"))
             .bearer_auth(TOKEN)

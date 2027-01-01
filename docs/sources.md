@@ -1151,8 +1151,9 @@ Use `{{ json ... }}` so multi-line logs and quotes produce valid JSON, and keep
 `{{ timestamp }}` unquoted.
 
 Creating a target alone doesn't send anything. Add a **Notification Matcher** that targets
-it, and clear any legacy `mailto` setting on backup jobs in `/etc/pve/jobs.cfg` so backups
-go through the central notification system.
+it, and clear any legacy `mailto` setting on backup jobs in `/etc/pve/jobs.cfg` (and set
+`notification-mode` to `notification-system` or `auto` if a job explicitly sets
+`legacy-sendmail`) so backups go through the central notification system.
 
 ```toml
 [[sources]]
@@ -1171,7 +1172,8 @@ token = { env = "ALERTFOLD_PROXMOX_TOKEN" }
 | `fencing` | `outage` | `critical` | Notice |
 | `package-updates` | `update` | `info` | Daily notice per host (UTC) |
 | `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
-| `system-mail` (other root mail) | `task` | `warning` | Notice |
+| `system-mail` (clean ZFS scrub, `0 errors`) | `task` | `info` | Notice |
+| `system-mail` (other root mail or unmatched storage mail) | `task` | `warning` | Notice |
 | GUI **Test** (empty `fields`) | `task` | `info` | Notice |
 | Unrecognized `fields.type` | `task` | mapped from severity | Notice |
 
@@ -1223,7 +1225,9 @@ curl -sS --fail --retry 5 --retry-connrefused --max-time 10 -o /dev/null \
   -H "Authorization: Bearer $token" \
   --data-urlencode "job=vzdump-nightly" \
   --data-urlencode "status=$status" \
-  https://alerts.example.com/api/v1/sources/backup-watchdog/events
+  https://alerts.example.com/api/v1/sources/backup-watchdog/events \
+  || echo "alertfold report failed" >&2
+exit 0
 ```
 
 Note that `vzdump` calls `job-end` even when an individual guest fails (`backup-abort`).
@@ -1272,7 +1276,10 @@ Notification Targets → Add → Webhook** and use the same template as Proxmox 
   }
   ```
 
-Add a **Notification Matcher** targeting the webhook so events are sent.
+Add a **Notification Matcher** targeting the webhook so events are sent. On existing
+datastores and tape jobs where `notification-mode` is unset (PBS 3.x defaults to
+`legacy-sendmail`), set `notification-mode` to `notification-system` so their events are
+routed through the matcher.
 
 ```toml
 [[sources]]
@@ -1290,7 +1297,8 @@ token = { env = "ALERTFOLD_PBS_TOKEN" }
 | `tape-load` | `task` | `warning` / `critical` | Notice |
 | `package-updates` | `update` | `info` | Daily notice per host (UTC) |
 | `system-mail` (SMART, ZFS `zed`, `mdadm`) | `degradation` | `warning` / `critical` | Notice (parsed from title and message) |
-| `system-mail` (other root mail) | `task` | `warning` | Notice |
+| `system-mail` (clean ZFS scrub, `0 errors`) | `task` | `info` | Notice |
+| `system-mail` (other root mail or unmatched storage mail) | `task` | `warning` | Notice |
 | GUI **Test** (empty `fields`) | `task` | `info` | Notice |
 | Unrecognized `fields.type` | `task` | mapped from severity | Notice |
 
