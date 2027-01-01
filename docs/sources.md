@@ -955,6 +955,50 @@ curl -fsS -X POST https://alerts.example.com/api/v1/events \
 Each adapter reads `ALERTFOLD_URL` and `ALERTFOLD_TLS_TOKEN`, and supports
 `ALERTFOLD_USE_HMAC="true"` to sign payloads with `X-Hub-Signature-256`.
 
+### Certificate Transparency (`ct_log`)
+
+To catch unexpected certificate issuances across your domains proactively, point a CT log
+watcher (such as Certspotter) at [`ct-log-adapter.mjs`](../integrations/tls/ct-log-adapter.mjs)
+or post directly to a dedicated `kind = "tls"` source:
+
+```toml
+[[sources]]
+name = "tls-ct"
+kind = "tls"
+token = { env = "ALERTFOLD_TLS_CT_TOKEN" }
+```
+
+```sh
+curl -fsS -X POST https://alerts.example.com/api/v1/events \
+  -H "Authorization: Bearer $ALERTFOLD_TLS_CT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "scope": "ct_log",
+    "provider": "certspotter",
+    "account_or_zone": "example.com",
+    "domain": "*.example.com",
+    "port": 443,
+    "status": "unexpected_issuance",
+    "expires_at": "2030-04-01T00:00:00Z",
+    "issuer": "Unknown CA",
+    "fingerprint": "AA:BB:CC:DD"
+  }'
+```
+
+Set `EXPECTED_ISSUERS` (comma-separated substrings, case-insensitive) on `ct-log-adapter.mjs`
+to suppress routine renewals from CAs you expect.
+
+### Edge cases
+
+- **Wildcard domains (`*.example.com`)**: supported in pushed events and CT log alerts;
+  `[[sources.checks]]` rejects wildcards because active probing dials a concrete hostname.
+- **Multiple ports / SNI**: each `(scope, provider, domain, port)` tuple has its own key, so
+  `443` and `8443` on the same hostname open and resolve independently.
+- **Trailing dots**: `shop.example.com.` is normalized to `shop.example.com` so FQDN and bare
+  names fold into the same alert.
+- **Fast renewal**: sending `status: "ok"` immediately resolves an open `expiring`, `expired`,
+  or `renewal_failed` alert without waiting for another scheduled probe.
+
 ### Active probing with `alertfold check-tls`
 
 When `[[sources.checks]]` is configured on a `kind = "tls"` source, Alertfold can probe

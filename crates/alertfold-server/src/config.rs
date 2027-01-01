@@ -574,7 +574,12 @@ mod tests {
             ),
             (
                 "tls",
-                "checks = [{ domain = \"Example.com\" }, { domain = \"example.com\", port = 443 }]",
+                "checks = [{ domain = \"*.example.com\" }]",
+                "wildcard",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"Example.com\" }, { domain = \"example.com.\", port = 443 }]",
                 "duplicate check",
             ),
         ] {

@@ -947,6 +947,7 @@ impl<S> Settings<S> {
             let mut seen_checks = BTreeSet::new();
             for check in &source.checks {
                 let domain = check.domain.trim().to_ascii_lowercase();
+                let domain = domain.trim_end_matches('.').to_owned();
                 if domain.is_empty()
                     || domain.chars().any(char::is_whitespace)
                     || domain.contains("://")
@@ -954,6 +955,12 @@ impl<S> Settings<S> {
                 {
                     return Err(format!(
                         "source {:?}: check domain {:?} must be a bare host name",
+                        source.name, check.domain
+                    ));
+                }
+                if domain.contains('*') {
+                    return Err(format!(
+                        "source {:?}: check domain {:?} cannot be a wildcard (probe a concrete hostname or use push hooks)",
                         source.name, check.domain
                     ));
                 }

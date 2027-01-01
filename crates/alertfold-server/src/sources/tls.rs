@@ -78,6 +78,15 @@ fn normalized_identifier(value: &str, field: &str) -> Result<String, SourceError
     Ok(trimmed)
 }
 
+fn normalized_domain(value: &str) -> Result<String, SourceError> {
+    let trimmed = normalized_identifier(value, "domain")?;
+    let domain = trimmed.trim_end_matches('.');
+    if domain.is_empty() {
+        return Err(SourceError::Malformed("domain is empty".to_owned()));
+    }
+    Ok(domain.to_owned())
+}
+
 fn normalized_fingerprint(value: &str) -> Option<String> {
     let compact: String = value
         .trim()
@@ -96,7 +105,7 @@ pub fn parse(body: &[u8], default: Option<Nature>) -> Result<Vec<Event>, SourceE
     let payload: Payload = serde_json::from_slice(body)?;
     let scope = payload.scope.as_str();
     let provider = normalized_identifier(&payload.provider, "provider")?;
-    let domain = normalized_identifier(&payload.domain, "domain")?;
+    let domain = normalized_domain(&payload.domain)?;
     if payload.port == 0 {
         return Err(SourceError::Malformed("port must be 1..=65535".to_owned()));
     }
@@ -400,5 +409,106 @@ mod tests {
             panic!("expected firing");
         };
         assert_eq!(details.nature, Nature::Degradation);
+    }
+
+    #[test]
+    fn normalizes_trailing_dots_and_preserves_wildcards() {
+        let fqdn = firing(json!({
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": "Shop.Example.com.",
+            "status": "expiring",
+            "days_left": 10
+        }));
+        let resolved = parse_one(json!({
+            "scope": "self_hosted",
+            "provider": "certbot",
+            "domain": "shop.example.com",
+            "status": "ok"
+        }))
+        .unwrap();
+        assert_eq!(resolved, Event::resolved(fqdn.key.clone()));
+
+        let wildcard = firing(json!({
+            "scope": "managed_edge",
+            "provider": "cloudflare",
+            "domain": "*.AlertFold.com.",
+            "status": "invalid"
+        }));
+        assert_eq!(
+            wildcard.key,
+            "tls:managed_edge:cloudflare:*.alertfold.com:443"
+        );
+        assert_eq!(wildcard.service.as_deref(), Some("*.alertfold.com"));
+        assert!(matches!(
+            parse_one(
+                json!({"scope": "self_hosted", "provider": "certbot", "domain": ".", "status": "ok"})
+            ),
+            Err(SourceError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn separates_ports_and_supports_fast_renewal_and_distinct_ct_certs() {
+        let p443 = firing(json!({
+            "scope": "self_hosted",
+            "provider": "caddy",
+            "domain": "api.example.com",
+            "port": 443,
+            "status": "expiring",
+            "days_left": 5
+        }));
+        let p8443 = firing(json!({
+            "scope": "self_hosted",
+            "provider": "caddy",
+            "domain": "api.example.com",
+            "port": 8443,
+            "status": "renewal_failed"
+        }));
+        assert_ne!(p443.key, p8443.key);
+
+        let resolve_443 = parse_one(json!({
+            "scope": "self_hosted",
+            "provider": "caddy",
+            "domain": "api.example.com",
+            "port": 443,
+            "status": "ok"
+        }))
+        .unwrap();
+        assert_eq!(resolve_443, Event::resolved(p443.key));
+        assert_ne!(resolve_443, Event::resolved(p8443.key));
+
+        let Event::Notice(ct_one) = parse_one(json!({
+            "scope": "ct_log",
+            "provider": "certspotter",
+            "domain": "*.example.com",
+            "status": "unexpected_issuance",
+            "fingerprint": "AA:11"
+        }))
+        .unwrap() else {
+            panic!("expected notice");
+        };
+        let Event::Notice(ct_retry) = parse_one(json!({
+            "scope": "ct_log",
+            "provider": "certspotter",
+            "domain": "*.example.com",
+            "status": "unexpected_issuance",
+            "fingerprint": "aa11"
+        }))
+        .unwrap() else {
+            panic!("expected notice");
+        };
+        let Event::Notice(ct_two) = parse_one(json!({
+            "scope": "ct_log",
+            "provider": "certspotter",
+            "domain": "*.example.com",
+            "status": "unexpected_issuance",
+            "fingerprint": "BB:22"
+        }))
+        .unwrap() else {
+            panic!("expected notice");
+        };
+        assert_eq!(ct_one.key, ct_retry.key);
+        assert_ne!(ct_one.key, ct_two.key);
     }
 }

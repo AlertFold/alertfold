@@ -4,6 +4,7 @@ import test from "node:test";
 import { normalizeAcmEvent } from "./aws-acm-lambda.mjs";
 import { normalizeEventGridBatch } from "./azure-keyvault-adapter.mjs";
 import { normalizeCloudflareEvent } from "./cloudflare-worker.js";
+import { normalizeCtLogEvent } from "./ct-log-adapter.mjs";
 import { normalizeGcpEvent } from "./gcp-certmanager-adapter.mjs";
 
 const NOW = Date.parse("2030-01-01T00:00:00Z");
@@ -129,4 +130,48 @@ test("gcp cert manager decodes pub/sub envelope and maps status", () => {
       days_left: 90,
     },
   ]);
+});
+
+test("ct log adapter handles wildcards, dedupes dns names, and filters expected issuers", () => {
+  const events = normalizeCtLogEvent({
+    dns_names: ["*.AlertFold.com.", "api.alertfold.com", "*.alertfold.com"],
+    issuer: { name: "Unknown Test CA" },
+    cert_sha256: "AA:BB:CC:DD",
+    not_after: "2030-06-01T00:00:00Z",
+    zone: "alertfold.com",
+  });
+  assert.deepEqual(events, [
+    {
+      scope: "ct_log",
+      provider: "certspotter",
+      account_or_zone: "alertfold.com",
+      domain: "*.alertfold.com",
+      port: 443,
+      status: "unexpected_issuance",
+      expires_at: "2030-06-01T00:00:00Z",
+      issuer: "Unknown Test CA",
+      fingerprint: "aabbccdd",
+    },
+    {
+      scope: "ct_log",
+      provider: "certspotter",
+      account_or_zone: "alertfold.com",
+      domain: "api.alertfold.com",
+      port: 443,
+      status: "unexpected_issuance",
+      expires_at: "2030-06-01T00:00:00Z",
+      issuer: "Unknown Test CA",
+      fingerprint: "aabbccdd",
+    },
+  ]);
+
+  const suppressed = normalizeCtLogEvent(
+    {
+      domains: ["api.alertfold.com"],
+      issuer: "Let's Encrypt",
+      fingerprint: "1122",
+    },
+    { expectedIssuers: ["let's encrypt"] },
+  );
+  assert.deepEqual(suppressed, []);
 });
