@@ -378,6 +378,9 @@ async fn the_pages_and_what_they_read_need_the_password() {
         "/playground/",
         "/api/v1/software",
         "/api/v1/attacks?days=7",
+        "/api/v1/attacks/hours?days=7",
+        "/api/v1/attacks/list?days=7",
+        "/api/v1/attacks/addresses?days=7",
         "/api/v1/overview",
         "/api/v1/incidents?open=true",
         "/api/v1/incidents/1",
@@ -419,6 +422,7 @@ async fn the_pages_and_what_they_read_need_the_password() {
         ("/assets/%2e%2e%2f%2e%2e%2fpackage.json", 404),
         ("/api/v1/incidents/x", 400),
         ("/api/v1/incidents?open=true&severity=huge", 400),
+        ("/api/v1/incidents?open=true&sort=title", 400),
     ] {
         assert_eq!(get(path).await.status(), status, "{path}");
     }

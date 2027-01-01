@@ -17,8 +17,8 @@ use alertfold_sdk::{Details, Event, Nature, Severity, SubjectKind};
 use jiff::Timestamp;
 
 use super::{
-    Action, Filter, Health, MANY_ATTEMPTS, Next, Pending, PendingGroup, RESET_AFTER, Routed, Store,
-    Target, Tells,
+    Action, Filter, Health, MANY_ATTEMPTS, Next, Page, Pending, PendingGroup, RESET_AFTER, Routed,
+    Sort, SortBy, Store, Target, Tells,
 };
 use crate::{
     checks::{Check, Condition, Minutes, Reading},
@@ -63,6 +63,7 @@ macro_rules! store_suite {
             what_is_left_for_later_is_not_pruned,
             what_went_quiet_is_kept_from_when_it_was_closed,
             filters_combine,
+            a_list_is_read_in_pages_and_in_any_order,
             only_an_open_incident_of_the_destination_can_be_acted_on,
             a_silenced_problem_that_comes_back_is_told_when_the_silence_ends,
             a_silence_does_not_hide_what_gets_worse,
@@ -1215,6 +1216,94 @@ pub async fn what_went_quiet_is_kept_from_when_it_was_closed<S: Store>(new: impl
 
     assert_eq!(store.prune(at(101)).await.unwrap(), 1);
     assert!(all(&store).await.is_empty());
+}
+
+pub async fn a_list_is_read_in_pages_and_in_any_order<S: Store>(new: impl AsyncFn() -> S) {
+    let store = new().await;
+    let told = [
+        ("b", "m1", Severity::Info, Nature::Task),
+        ("a", "m2", Severity::Critical, Nature::Outage),
+        ("c", "m3", Severity::Warning, Nature::Security),
+        ("a", "m4", Severity::Critical, Nature::Outage),
+        ("B", "m5", Severity::Info, Nature::Task),
+    ];
+    let tell = async |index: usize, second| {
+        let (source, key, severity, nature) = told[index];
+        let event = Event::Firing(Details {
+            nature,
+            ..details(key, severity)
+        });
+        let routed = Routed {
+            copy: None,
+            hosts: Default::default(),
+            event,
+            destinations: vec![],
+        };
+        let told = store.ingest(source, vec![routed], at(second)).await;
+        told.unwrap();
+    };
+    for index in 0..told.len() {
+        tell(index, index as i64).await;
+    }
+    // This one is told twice, and is the last one that was.
+    tell(0, 50).await;
+    let read = async |sort: Option<(SortBy, bool)>, skip, limit| {
+        let page = Page {
+            sort: sort.map(|(by, descending)| Sort { by, descending }),
+            skip,
+            limit,
+        };
+        let found = store.page(true, Filter::default(), page).await.unwrap();
+        let key = |one: Incident| one.title.chars().take(2).collect::<String>();
+        found.into_iter().map(key).collect::<Vec<_>>()
+    };
+    // The worst first, and then the last that was told.
+    let all = ["m4", "m2", "m3", "m1", "m5"];
+    assert_eq!(read(None, 0, 9).await, all);
+    for (skip, page) in all.chunks(2).enumerate() {
+        assert_eq!(read(None, 2 * skip as u32, 2).await, page);
+    }
+    assert!(read(None, 5, 2).await.is_empty());
+
+    let sorted = async |by, descending| read(Some((by, descending)), 0, 9).await;
+    assert_eq!(sorted(SortBy::Severity, true).await, all);
+    assert_eq!(
+        sorted(SortBy::Severity, false).await,
+        ["m1", "m5", "m3", "m4", "m2"]
+    );
+    assert_eq!(
+        sorted(SortBy::Nature, false).await,
+        ["m4", "m2", "m3", "m1", "m5"]
+    );
+    // By their bytes, in every store.
+    assert_eq!(
+        sorted(SortBy::Source, false).await,
+        ["m5", "m4", "m2", "m1", "m3"]
+    );
+    assert_eq!(
+        sorted(SortBy::Count, true).await,
+        ["m1", "m4", "m2", "m3", "m5"]
+    );
+    assert_eq!(
+        sorted(SortBy::When, false).await,
+        ["m1", "m2", "m3", "m4", "m5"]
+    );
+    assert_eq!(read(Some((SortBy::When, true)), 1, 2).await, ["m4", "m3"]);
+
+    let open = store.incidents(true, Filter::default(), 2).await.unwrap();
+    for (one, action) in open
+        .iter()
+        .zip([Action::Acknowledge, Action::Silence(None)])
+    {
+        // From the pages.
+        let target = Target::Incident(one.id);
+        let acted = store.act(None, target, action, "Mira", at(60)).await;
+        assert!(acted.unwrap());
+    }
+    assert_eq!(
+        sorted(SortBy::Handled, false).await,
+        ["m3", "m1", "m5", "m4", "m2"]
+    );
 }
 
 pub async fn filters_combine<S: Store>(new: impl AsyncFn() -> S) {

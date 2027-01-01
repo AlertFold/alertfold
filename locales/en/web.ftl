@@ -52,7 +52,6 @@ dashboard-last-period = { $days ->
 }
 dashboard-truncated = Too many to draw: the oldest are missing.
 dashboard-see-more = See { $count } more
-dashboard-see-rest = See the rest
 dashboard-headline-quiet = All quiet
 dashboard-headline-none-need = { $count ->
     [one] { $count } alert open, and none needs you
@@ -61,10 +60,6 @@ dashboard-headline-none-need = { $count ->
 dashboard-headline-need = { $count ->
     [one] { $count } alert needs somebody
    *[other] { $count } alerts need somebody
-}
-dashboard-headline-need-over = { $count ->
-    [one] At least { $count } alert needs somebody
-   *[other] At least { $count } alerts need somebody
 }
 dashboard-headline-with-critical = { $headline }, { $critical } critical
 dashboard-story-ended = The last alert ended { $ago }.
@@ -112,7 +107,6 @@ alerts-filter-not-silenced = Not silenced
 alerts-filter-muted = Silenced
 alerts-filter-remove = Remove filter: { $label }
 alerts-filter-remove-title = Remove this filter
-alerts-latest-of = The latest { $shown } of { $total }
 alerts-filter-server = Server
 alerts-filter-software = Software
 alerts-filter-app = Website/app
@@ -124,7 +118,10 @@ bulk-too-many = Too many alerts. Narrow the filters and select again.
 bulk-count = Selected · { $count }
 bulk-clear = Clear selection
 bulk-done = Alerts updated · { $count } of { $total }
-alerts-show-more = Show more
+pages-label = Pages
+pages-shown = { $from }–{ $to } of { $total }
+pages-previous = Previous
+pages-next = Next
 alerts-own-page-prefix = Alerts from { $source } are on
 alerts-own-page-link = their own page
 
@@ -415,9 +412,6 @@ attacks-latest-attacks = Latest attacks
 attacks-all-attacks = All attacks
 attacks-see-what-to-do = See what to do
 attacks-unhealthy-more = { $title }, and { $count } more.
-attacks-listed-latest = The latest { $shown } of { $total }. Filter to see others.
-attacks-listed-active = The most active { $shown } of { $total }. Filter to see others.
-attacks-listed-all = { $total } in all
 attacks-which-ones = Which ones
 attacks-blocked-tab = Blocked now ({ $count })
 attacks-attacked-in = { $days ->

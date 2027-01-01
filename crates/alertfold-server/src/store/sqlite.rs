@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::T
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{
-    Action, AlertTally, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next,
+    Action, AlertTally, CALM, CopyState, Filter, Health, LONGEST_HOLD, MANY_ATTEMPTS, Next, Page,
     Pending, PendingGroup, REPEATS, RESET_AFTER, Report, Result, Routed, SAID_LAST, STARTS_AGAIN,
     Store, StoreError, Tally, Target, Tells, ToldMany, migrations::migrate,
 };
@@ -865,13 +865,14 @@ impl Store for Sqlite {
         .await
     }
 
-    async fn incidents(&self, open: bool, filter: Filter, limit: u32) -> Result<Vec<Incident>> {
-        self.run(move |t| matching(t, open, &filter, limit, INCIDENT_COLUMNS, incident))
+    async fn page(&self, open: bool, filter: Filter, page: Page) -> Result<Vec<Incident>> {
+        self.run(move |t| matching(t, open, &filter, page, INCIDENT_COLUMNS, incident))
             .await
     }
 
     async fn selection(&self, filter: Filter, limit: u32) -> Result<Vec<i64>> {
-        self.run(move |t| matching(t, true, &filter, limit, "id", |row| row.get(0)))
+        let page = Page::first(limit);
+        self.run(move |t| matching(t, true, &filter, page, "id", |row| row.get(0)))
             .await
     }
 
@@ -3234,10 +3235,12 @@ fn matching<T>(
     t: &Transaction<'_>,
     open: bool,
     filter: &Filter,
-    limit: u32,
+    page: Page,
     columns: &'static str,
     read: fn(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
+    let sort = page.sort.map(|sort| sort.sql("") + ", ");
+    let sort = sort.unwrap_or_default();
     let mut statement = t.prepare_cached(&format!(
         "SELECT {columns} FROM alert_filters
          WHERE (status = 'open') = ?1
@@ -3251,10 +3254,10 @@ fn matching<T>(
            AND (?10 IS NULL OR ?10 IN (SELECT value FROM json_each(servers)))
            AND (?11 IS NULL OR ?11 IN (SELECT value FROM json_each(software)))
            AND (?12 IS NULL OR ?12 IN (SELECT value FROM json_each(apps)))
-         ORDER BY CASE WHEN ?1 THEN
+         ORDER BY {sort}CASE WHEN ?1 THEN
                       CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END
                   END, last_seen DESC, id DESC
-         LIMIT ?6"
+         LIMIT ?6 OFFSET ?13"
     ))?;
     let rows = statement.query_map(
         params![
@@ -3263,13 +3266,14 @@ fn matching<T>(
             filter.severity.map(Severity::as_str),
             filter.source,
             filter.status.map(Status::as_str),
-            limit,
+            page.limit,
             to_json(&filter.except)?,
             filter.acknowledged,
             filter.silenced,
             filter.server,
             filter.software,
-            filter.app
+            filter.app,
+            page.skip
         ],
         read,
     )?;

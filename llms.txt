@@ -139,9 +139,10 @@ warn_days = 14                 # the default
 These endpoints serve the web interface and may change in any release. If `[web]` has a password, they use HTTP Basic authentication with its `username` (`admin` by default), not a source token.
 
 - `GET /api/v1/overview`: counts, and the state of each source and destination.
-- `GET /api/v1/incidents?open=true`: open alerts. `open` is required. Optional filters: `status` (`open`, `resolved` or `notice`), `nature`, `severity`, `source`, `acknowledged` and `silenced` (`true` or `false`), and `limit` (up to 500).
+- `GET /api/v1/incidents?open=true`: open alerts. `open` is required. Optional filters: `status` (`open`, `resolved` or `notice`), `nature`, `severity`, `source`, `acknowledged` and `silenced` (`true` or `false`), and `limit` (up to 500). For the next ones, `skip`. `sort` can be `severity`, `nature`, `source`, `count`, `when` or `handled`, with `descending=true` for the other way around. `rows=true` leaves out what only the page of an alert shows, such as its labels and links.
 - `GET /api/v1/incidents/ID`: one alert, its changes and the related ones.
 - `GET /api/v1/websites?days=7` and `GET /api/v1/attacks?days=7`: how the websites are, and the attacks that CrowdSec and fail2ban saw. `days` can be 1, 7, 30 or 90.
+- `GET /api/v1/attacks/list?days=7` and `GET /api/v1/attacks/addresses?days=7`: every attack, the latest first, and who attacks, the most active first. Use `limit` (up to 200) and `skip`.
 - `POST /api/v1/incidents/ID/actions` with JSON: `{"action": "acknowledge"}`, `{"action": "release"}`, `{"action": "silence", "seconds": 3600}` or `{"action": "unsilence"}`. `seconds` can be from 1 to 2678400 (31 days). Without it, the silence lasts until the alert ends, however long that is. The answer is 409 if the alert has already ended. Acting on an alert affects what people are notified about, so do it only when asked.
 - `GET /healthz` and `GET /healthz/deliveries`: no authentication. The second returns 503 when a destination is failing.
 

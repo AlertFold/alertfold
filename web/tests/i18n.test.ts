@@ -252,14 +252,8 @@ describe('localized formatting', () => {
     expect(es('trends-reported-times', { count: 3 })).toBe('Reportada 3 veces')
     expect(en('trends-reported-times', { count: 1 })).toBe('Reported 1 time')
     expect(en('trends-reported-times', { count: 3 })).toBe('Reported 3 times')
-    expect(es('attacks-listed-active', { shown: '10', total: '20' })).toBe(
-      'Las 10 más activas de 20. Filtra para ver otras.',
-    )
+    expect(es('pages-shown', { from: '51', to: '100', total: '1.234' })).toBe('51–100 de 1.234')
     expect(es('attacks-show-all', { count: 12 })).toBe('Ver todo (12)')
-    expect(en('dashboard-headline-need-over', { count: 1 })).toBe('At least 1 alert needs somebody')
-    expect(en('dashboard-headline-need-over', { count: 3 })).toBe('At least 3 alerts need somebody')
-    expect(es('dashboard-headline-need-over', { count: 1 })).toBe('Al menos 1 alerta necesita atención')
-    expect(es('dashboard-headline-need-over', { count: 3 })).toBe('Al menos 3 alertas necesitan atención')
     expect(
       es('findings-returned-what', { count: 1, addresses: '192.0.2.1' }),
     ).toBe('192.0.2.1. Un bloqueo más largo la habría mantenido fuera.')

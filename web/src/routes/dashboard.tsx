@@ -8,14 +8,15 @@ import { Strip } from '@/components/strip'
 import { Timeline } from '@/components/timeline'
 import { Skeleton } from '@/components/ui/skeleton'
 import { WebsitesBand } from '@/components/websites'
-import { historyQuery, incidentsQuery, overviewQuery } from '@/lib/api'
+import { historyQuery, overviewQuery, urgentQuery } from '@/lib/api'
+import { type Filter, summary } from '@/lib/filter'
 import { listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
-import { modulesOf } from '@/lib/modules'
+import { counted, modulesOf } from '@/lib/modules'
 import { recap } from '@/lib/spans'
 import { natureCount, needsSomebody } from '@/lib/text'
 import { duration } from '@/lib/time'
-import type { History, Incident } from '@/lib/types'
+import type { AlertRow, History, Overview } from '@/lib/types'
 
 export const DASHBOARD_RANGES = [
   { days: 1, key: 'range-24h' },
@@ -23,7 +24,6 @@ export const DASHBOARD_RANGES = [
   { days: 30, key: 'range-30d' },
 ] as const
 const NONE = {}
-const MOST = 100
 /** The rest are in their own page. */
 const FEW = 8
 /** With more, big ones would leave no room to see the others. */
@@ -37,7 +37,8 @@ export function Dashboard() {
   const navigate = route.useNavigate()
   const { data: overview } = useQuery(overviewQuery)
   const { data: history } = useQuery(historyQuery(days, NONE))
-  const { data: open } = useQuery(incidentsQuery(true, NONE, MOST))
+  const { data: urgent } = useQuery(urgentQuery(FEW))
+  const open = overview && openNow(overview)
   const rangeOptions = DASHBOARD_RANGES.map(({ days, key }) => ({ days, label: t(key) }))
 
   return (
@@ -49,7 +50,7 @@ export function Dashboard() {
         </p>
       </div>
       <div className="grid grid-cols-1 gap-14">
-        {open && open.length > 0 && <Open incidents={open} />}
+        {open && urgent && urgent.length > 0 && <Open incidents={urgent} {...open} />}
         <Panel
           title={t('dashboard-last-period', { days })}
           more={
@@ -77,17 +78,25 @@ export function Dashboard() {
   )
 }
 
-/** First those that nobody is on. They come with the worst first. */
-function Open({ incidents }: { incidents: Incident[] }) {
+/** How many there are, and how many of them nobody is on. */
+function openNow(overview: Overview) {
+  const count = (filter: Filter) => summary(counted(overview, filter), { ...filter, status: 'open' }).count
+  const waiting = { acknowledged: false, silenced: false }
+  return { total: count({}), waiting: count(waiting), critical: count({ ...waiting, severity: 'critical' }) }
+}
+
+type OpenNow = ReturnType<typeof openNow>
+
+/** First those that nobody is on, and of them the worst. */
+function Open({ incidents, total, critical }: OpenNow & { incidents: AlertRow[] }) {
   const { t } = useI18n()
-  const sorted = incidents.toSorted((a, b) => Number(needsSomebody(b)) - Number(needsSomebody(a)))
-  const urgent = (incident: Incident) => needsSomebody(incident) && incident.severity === 'critical'
-  const big = sorted.filter(urgent).length <= FEW_BIG
-  const more = incidents.length - FEW
+  const urgent = (incident: AlertRow) => needsSomebody(incident) && incident.severity === 'critical'
+  const big = critical <= FEW_BIG
+  const more = total - incidents.length
   return (
     <section aria-label={t('dashboard-open-now')}>
       <ul className="grid grid-cols-1 gap-1">
-        {sorted.slice(0, FEW).map((incident) => (
+        {incidents.map((incident) => (
           <li key={incident.id}>
             <Strip incident={incident} big={big && urgent(incident)} />
           </li>
@@ -96,7 +105,7 @@ function Open({ incidents }: { incidents: Incident[] }) {
       {more > 0 && (
         <p className="mt-3">
           <Link to="/alerts" className="font-medium underline underline-offset-4">
-            {incidents.length < MOST ? t('dashboard-see-more', { count: more }) : t('dashboard-see-rest')}
+            {t('dashboard-see-more', { count: more })}
           </Link>
         </p>
       )}
@@ -104,22 +113,13 @@ function Open({ incidents }: { incidents: Incident[] }) {
   )
 }
 
-function Headline({ open }: { open: Incident[] }) {
+function Headline({ open: { total, waiting, critical } }: { open: OpenNow }) {
   const { t } = useI18n()
-  const waiting = open.filter(needsSomebody)
-  const critical = waiting.filter(({ severity }) => severity === 'critical').length
-  if (open.length === 0) return <p className="headline">{t('dashboard-headline-quiet')}</p>
-  if (waiting.length === 0) {
-    return (
-      <p className="headline">
-        {t('dashboard-headline-none-need', { count: open.length })}
-      </p>
-    )
+  if (total === 0) return <p className="headline">{t('dashboard-headline-quiet')}</p>
+  if (waiting === 0) {
+    return <p className="headline">{t('dashboard-headline-none-need', { count: total })}</p>
   }
-  const capped = open.length >= MOST
-  const headline = t(capped ? 'dashboard-headline-need-over' : 'dashboard-headline-need', {
-    count: waiting.length,
-  })
+  const headline = t('dashboard-headline-need', { count: waiting })
   return (
     <p className="headline">
       {critical > 0

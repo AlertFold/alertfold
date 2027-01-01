@@ -49,6 +49,12 @@ returned_as: Severity | null,
  */
 acknowledged_by: string | null, silenced: Silence | null, };
 
+export type AlertRow = { id: number, source: string, status: Status, nature: Nature, severity: Severity, title: string, 
+/**
+ * Only how it begins.
+ */
+summary: string, service: string | null, count: number, first_seen: string, last_seen: string, resolved_at: string | null, returned_as: Severity | null, acknowledged_by: string | null, silenced: Silence | null, };
+
 export type ChangeKind = "opened" | "repeated" | "severity" | "acknowledged" | "released" | "silenced" | "unsilenced" | "silence_ended" | "resolved" | "quiet";
 
 export type Change = { kind: ChangeKind, at: string, 
@@ -323,6 +329,38 @@ attackers: Array<Attacker>,
  * The latest ones.
  */
 attacks: Array<AttackRow>, };
+
+export type AttackHours = { to: string, counts: Counts, blocked_now: number, 
+/**
+ * Only those with something, in order.
+ */
+hours: Array<Hour>, };
+
+export type AttackList = { 
+/**
+ * Of all of them.
+ */
+counts: Counts, 
+/**
+ * Who it is, if only those of an address or a range are asked for.
+ */
+from: AttackedFrom | null, rows: Array<AttackRow>, };
+
+export type AttackedFrom = { 
+/**
+ * The one with the most attacks, if it is a range.
+ */
+attacker: Attacker, addresses: number, blocked_now: number, 
+/**
+ * The ones with the most attacks first.
+ */
+networks: Array<string>, last: string, };
+
+export type AttackerList = { known_since: string | null, 
+/**
+ * All of them.
+ */
+addresses: number, blocked_now: number, rows: Array<Attacker>, };
 
 export type Condition = { text: string, ok: boolean, };
 

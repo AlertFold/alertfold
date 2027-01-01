@@ -50,6 +50,10 @@ pub struct Search {
     /// Only the addresses that are blocked now, whatever the days.
     #[serde(default)]
     blocked: bool,
+    /// How many rows, and after how many.
+    limit: Option<usize>,
+    #[serde(default)]
+    skip: usize,
 }
 
 #[derive(Serialize)]
@@ -81,6 +85,54 @@ pub struct AttacksPage {
     attackers: Vec<Attacker>,
     /// The latest ones.
     attacks: Vec<AttackRow>,
+}
+
+/// For a small chart.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AttackHours {
+    #[cfg_attr(test, ts(type = "string"))]
+    to: Timestamp,
+    counts: Counts,
+    blocked_now: usize,
+    /// Only those with something, in order.
+    hours: Vec<Hour>,
+}
+
+/// Some of the attacks, the latest first.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AttackList {
+    /// Of all of them.
+    counts: Counts,
+    /// Who it is, if only those of an address or a range are asked for.
+    from: Option<AttackedFrom>,
+    rows: Vec<AttackRow>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct AttackedFrom {
+    /// The one with the most attacks, if it is a range.
+    attacker: Attacker,
+    addresses: usize,
+    blocked_now: usize,
+    /// The ones with the most attacks first.
+    networks: Vec<String>,
+    #[cfg_attr(test, ts(type = "string"))]
+    last: Timestamp,
+}
+
+/// Some of those that attack, the ones with the most attacks first.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AttackerList {
+    #[cfg_attr(test, ts(type = "string | null"))]
+    known_since: Option<Timestamp>,
+    /// All of them.
+    addresses: usize,
+    blocked_now: usize,
+    rows: Vec<Attacker>,
 }
 
 /// What the numbers mean, and that somebody may do something about.
@@ -246,7 +298,33 @@ impl Search {
     }
 }
 
-pub async fn page(State(app): State<Arc<App>>, Query(mut search): Query<Search>) -> Response {
+pub async fn page(State(app): State<Arc<App>>, Query(search): Query<Search>) -> Response {
+    look(&app, search, sum_up).await
+}
+
+pub async fn hours(State(app): State<Arc<App>>, Query(search): Query<Search>) -> Response {
+    let hours = |look: &Look| AttackHours {
+        to: look.now,
+        counts: look.counts(),
+        blocked_now: look.blocked.len(),
+        hours: look.hours(),
+    };
+    look(&app, search, hours).await
+}
+
+pub async fn list(State(app): State<Arc<App>>, Query(search): Query<Search>) -> Response {
+    look(&app, search, list_attacks).await
+}
+
+pub async fn addresses(State(app): State<Arc<App>>, Query(search): Query<Search>) -> Response {
+    look(&app, search, list_attackers).await
+}
+
+async fn look<T: Serialize>(
+    app: &App,
+    mut search: Search,
+    tell: impl FnOnce(&Look) -> T,
+) -> Response {
     search.address = search.address.map(plain);
     let now = Timestamp::now();
     let sources = app.settings.sources.iter();
@@ -260,7 +338,10 @@ pub async fn page(State(app): State<Arc<App>>, Query(mut search): Query<Search>)
         found.extend(Found::of(incident, &tools));
     });
     let read = read.await;
-    api::answer(read.map(|()| Some(sum_up(found, &search, now))))
+    api::answer(read.map(|()| {
+        let known = Known::new(found, &search, now);
+        Some(tell(&Look::new(&known, &search, now)))
+    }))
 }
 
 pub fn tool(kind: SourceKind) -> Option<Tool> {
@@ -389,139 +470,226 @@ impl<'a> Block<'a> {
     }
 }
 
-fn sum_up(mut found: Vec<Found>, search: &Search, now: Timestamp) -> AttacksPage {
-    let from = api::before(now, search.days);
-    // All that is below needs the latest first.
-    found.sort_unstable_by_key(|one| std::cmp::Reverse((one.at, one.id)));
-    say_where_from(&mut found);
-    let known_since = found.last().map(|found| found.at);
-    // Whatever the filter.
-    let everywhere: HashSet<_> = found
-        .iter()
-        .filter(|one| one.attack.place == Place::Everywhere && one.blocked_until(now).is_some())
-        .filter_map(|one| one.attack.address.clone())
-        .collect();
-    let found: Vec<_> = found
-        .into_iter()
-        .filter(|found| search.matches(&found.attack))
-        .collect();
-    let mut blocked: HashMap<&str, Block> = HashMap::new();
-    for one in &found {
-        if let (Some(address), Some(until)) = (&one.attack.address, one.blocked_until(now)) {
-            let block = blocked.entry(address).or_default();
-            block.add(until, &one.attack.place);
+/// The attacks that match, whatever the days, the latest first.
+struct Known {
+    found: Vec<Found>,
+    /// The first attack that is kept, whatever the filter.
+    since: Option<Timestamp>,
+    /// What CrowdSec blocks now, whatever the filter.
+    everywhere: HashSet<String>,
+}
+
+impl Known {
+    fn new(mut found: Vec<Found>, search: &Search, now: Timestamp) -> Self {
+        // All that is below needs the latest first.
+        found.sort_unstable_by_key(|one| std::cmp::Reverse((one.at, one.id)));
+        say_where_from(&mut found);
+        let since = found.last().map(|found| found.at);
+        let everywhere = found
+            .iter()
+            .filter(|one| one.attack.place == Place::Everywhere && one.blocked_until(now).is_some())
+            .filter_map(|one| one.attack.address.clone())
+            .collect();
+        found.retain(|one| search.matches(&one.attack));
+        Self {
+            found,
+            since,
+            everywhere,
         }
     }
-    let unknown: HashSet<_> = found
-        .iter()
-        .map(|one| &one.attack)
-        .filter(|attack| attack.outcome == Outcome::Blocked && attack.duration.is_none())
-        .filter_map(|attack| attack.address.as_deref())
-        .collect();
+}
 
-    let is_blocked = |one: &&Found| {
-        let address = one.attack.address.as_deref();
-        address.is_some_and(|address| blocked.contains_key(address))
-    };
-    let recent: Vec<_> = if search.blocked {
-        found.iter().filter(is_blocked).collect()
-    } else {
-        found.iter().filter(|found| found.at >= from).collect()
-    };
-    let mut counts = Counts::default();
-    let mut hours: BTreeMap<i64, Counts> = BTreeMap::new();
-    let mut attackers: HashMap<&str, Attacker> = HashMap::new();
-    for one in &recent {
-        let attack = &one.attack;
-        counts.add(attack.outcome);
-        let hour = one.at.as_second().div_euclid(3600) * 3600;
-        hours.entry(hour).or_default().add(attack.outcome);
-        let Some(address) = &attack.address else {
-            continue;
-        };
-        // The first one is the latest, which knows best where it is.
-        let attacker = attackers.entry(address).or_insert_with(|| {
-            let block = blocked.get(&**address);
-            let until = block.and_then(Block::until);
-            Attacker {
-                address: address.clone(),
-                country: attack.country.clone(),
-                network: attack.network.clone(),
-                counts: Counts::default(),
-                tools: Vec::new(),
-                rules: Vec::new(),
-                targets: Vec::new(),
-                last: one.at,
-                blocked_until: until.filter(|until| *until < Timestamp::MAX),
-                blocked_for_good: until == Some(Timestamp::MAX),
-                blocked_on: block.map(Block::only_on).unwrap_or_default(),
-                blocked_somewhere: block.is_some_and(Block::only_somewhere),
-                block_unknown: block.is_none() && unknown.contains(&**address),
+/// What a page looks at. It tells only what it is asked for.
+struct Look<'a> {
+    known: &'a Known,
+    search: &'a Search,
+    now: Timestamp,
+    from: Timestamp,
+    /// Those of the days, or of the addresses that are blocked now.
+    recent: Vec<&'a Found>,
+    blocked: HashMap<&'a str, Block<'a>>,
+}
+
+impl<'a> Look<'a> {
+    fn new(known: &'a Known, search: &'a Search, now: Timestamp) -> Self {
+        let from = api::before(now, search.days);
+        let mut blocked: HashMap<&str, Block> = HashMap::new();
+        for one in &known.found {
+            if let (Some(address), Some(until)) = (&one.attack.address, one.blocked_until(now)) {
+                let block = blocked.entry(address).or_default();
+                block.add(until, &one.attack.place);
             }
-        });
-        if !attacker.tools.contains(&attack.tool) {
-            attacker.tools.push(attack.tool);
-            attacker.tools.sort_unstable();
         }
-        attacker.counts.add(attack.outcome);
-    }
-    let findings = findings(&found, &recent, &everywhere, from);
-    let addresses = attackers.len();
-    let mut attackers: Vec<_> = attackers.into_values().collect();
-    attackers.sort_by(|a, b| {
-        let order = b.counts.total().cmp(&a.counts.total());
-        order
-            .then(b.last.cmp(&a.last))
-            .then(a.address.cmp(&b.address))
-    });
-    attackers.truncate(MAX_ROWS);
-    for attacker in &mut attackers {
-        let mine = |one: &&&Found| one.attack.address.as_ref() == Some(&attacker.address);
-        let own: Vec<_> = recent.iter().filter(mine).copied().collect();
-        let names = |shares: Vec<Share>| shares.into_iter().map(|share| share.name).collect();
-        attacker.rules = names(shares(&own, |attack| Some(&attack.rule)));
-        attacker.targets = names(shares(&own, |attack| attack.target.as_deref()));
+        let is_blocked = |one: &&Found| {
+            let address = one.attack.address.as_deref();
+            address.is_some_and(|address| blocked.contains_key(address))
+        };
+        let recent = if search.blocked {
+            known.found.iter().filter(is_blocked).collect()
+        } else {
+            known.found.iter().filter(|one| one.at >= from).collect()
+        };
+        Self {
+            known,
+            search,
+            now,
+            from,
+            recent,
+            blocked,
+        }
     }
 
-    AttacksPage {
-        from,
-        to: now,
-        known_since,
-        counts,
-        addresses,
-        blocked_now: blocked.len(),
-        findings,
-        hours: hours
+    fn limit(&self) -> usize {
+        self.search.limit.unwrap_or(MAX_ROWS).min(MAX_ROWS)
+    }
+
+    fn counts(&self) -> Counts {
+        let mut counts = Counts::default();
+        for one in &self.recent {
+            counts.add(one.attack.outcome);
+        }
+        counts
+    }
+
+    fn hours(&self) -> Vec<Hour> {
+        let mut hours: BTreeMap<i64, Counts> = BTreeMap::new();
+        for one in &self.recent {
+            let hour = one.at.as_second().div_euclid(3600) * 3600;
+            hours.entry(hour).or_default().add(one.attack.outcome);
+        }
+        hours
             .into_iter()
             .filter_map(|(at, counts)| {
                 let at = Timestamp::from_second(at).ok()?;
                 Some(Hour { at, counts })
             })
-            .collect(),
-        rules: shares(&recent, |attack| Some(&attack.rule)),
-        tools: shares(&recent, |attack| Some(attack.tool.as_str())),
-        targets: shares(&recent, |attack| attack.target.as_deref()),
-        countries: shares(&recent, |attack| attack.country.as_deref()),
-        networks: shares(&recent, |attack| attack.network.as_deref()),
-        lights: lights(&found, now),
-        attackers,
-        attacks: recent
+            .collect()
+    }
+
+    /// The latest ones first.
+    fn attacks(&self, skip: usize) -> Vec<AttackRow> {
+        let some = self.recent.iter().skip(skip).take(self.limit());
+        some.map(|one| AttackRow {
+            id: one.id,
+            at: one.at,
+            title: one.title.clone(),
+            tool: one.attack.tool,
+            address: one.attack.address.clone(),
+            country: one.attack.country.clone(),
+            network: one.attack.network.clone(),
+            rule: one.attack.rule.clone(),
+            target: one.attack.target.clone(),
+            outcome: one.attack.outcome,
+            events: one.attack.events,
+        })
+        .collect()
+    }
+
+    /// How many addresses there are, and some of them, those with the most attacks first.
+    fn attackers(&self, skip: usize) -> (usize, Vec<Attacker>) {
+        // The latest first too.
+        let mut own: HashMap<&str, Vec<&Found>> = HashMap::new();
+        for &one in &self.recent {
+            if let Some(address) = &one.attack.address {
+                own.entry(address).or_default().push(one);
+            }
+        }
+        let addresses = own.len();
+        let mut own: Vec<_> = own.into_iter().collect();
+        own.sort_unstable_by(|(a, of_a), (b, of_b)| {
+            let order = of_b.len().cmp(&of_a.len());
+            order.then(of_b[0].at.cmp(&of_a[0].at)).then(a.cmp(b))
+        });
+        let some = own.into_iter().skip(skip).take(self.limit());
+        let some: Vec<_> = some.collect();
+        let unknown: HashSet<_> = self
+            .known
+            .found
             .iter()
-            .take(MAX_ROWS)
-            .map(|one| AttackRow {
-                id: one.id,
-                at: one.at,
-                title: one.title.clone(),
-                tool: one.attack.tool,
-                address: one.attack.address.clone(),
-                country: one.attack.country.clone(),
-                network: one.attack.network.clone(),
-                rule: one.attack.rule.clone(),
-                target: one.attack.target.clone(),
-                outcome: one.attack.outcome,
-                events: one.attack.events,
-            })
-            .collect(),
+            .map(|one| &one.attack)
+            .filter(|attack| attack.outcome == Outcome::Blocked && attack.duration.is_none())
+            .filter_map(|attack| attack.address.as_deref())
+            .collect();
+        let attacker = |(address, own): (&str, Vec<&Found>)| {
+            let block = self.blocked.get(address);
+            let until = block.and_then(Block::until);
+            let names = |shares: Vec<Share>| shares.into_iter().map(|share| share.name).collect();
+            let mut counts = Counts::default();
+            for one in &own {
+                counts.add(one.attack.outcome);
+            }
+            let tools: BTreeSet<_> = own.iter().map(|one| one.attack.tool).collect();
+            // The latest knows best where it is.
+            let latest = own[0];
+            Attacker {
+                address: address.to_owned(),
+                country: latest.attack.country.clone(),
+                network: latest.attack.network.clone(),
+                counts,
+                tools: tools.into_iter().collect(),
+                rules: names(shares(&own, |attack| Some(&attack.rule))),
+                targets: names(shares(&own, |attack| attack.target.as_deref())),
+                last: latest.at,
+                blocked_until: until.filter(|until| *until < Timestamp::MAX),
+                blocked_for_good: until == Some(Timestamp::MAX),
+                blocked_on: block.map(Block::only_on).unwrap_or_default(),
+                blocked_somewhere: block.is_some_and(Block::only_somewhere),
+                block_unknown: block.is_none() && unknown.contains(address),
+            }
+        };
+        (addresses, some.into_iter().map(attacker).collect())
+    }
+}
+
+fn sum_up(look: &Look) -> AttacksPage {
+    let (known, recent) = (look.known, &look.recent);
+    let (addresses, attackers) = look.attackers(0);
+    AttacksPage {
+        from: look.from,
+        to: look.now,
+        known_since: known.since,
+        counts: look.counts(),
+        addresses,
+        blocked_now: look.blocked.len(),
+        findings: findings(&known.found, recent, &known.everywhere, look.from),
+        hours: look.hours(),
+        rules: shares(recent, |attack| Some(&attack.rule)),
+        tools: shares(recent, |attack| Some(attack.tool.as_str())),
+        targets: shares(recent, |attack| attack.target.as_deref()),
+        countries: shares(recent, |attack| attack.country.as_deref()),
+        networks: shares(recent, |attack| attack.network.as_deref()),
+        lights: lights(&known.found, look.now),
+        attackers,
+        attacks: look.attacks(0),
+    }
+}
+
+fn list_attacks(look: &Look) -> AttackList {
+    let from = look.search.address.as_ref().and_then(|_| {
+        let (addresses, attackers) = look.attackers(0);
+        let networks = shares(&look.recent, |attack| attack.network.as_deref());
+        Some(AttackedFrom {
+            attacker: attackers.into_iter().next()?,
+            addresses,
+            blocked_now: look.blocked.len(),
+            networks: networks.into_iter().map(|share| share.name).collect(),
+            last: look.recent.first()?.at,
+        })
+    });
+    AttackList {
+        counts: look.counts(),
+        from,
+        rows: look.attacks(look.search.skip),
+    }
+}
+
+fn list_attackers(look: &Look) -> AttackerList {
+    let (addresses, rows) = look.attackers(look.search.skip);
+    AttackerList {
+        known_since: look.known.since,
+        addresses,
+        blocked_now: look.blocked.len(),
+        rows,
     }
 }
 
@@ -718,7 +886,7 @@ fn shares(found: &[&Found], name: impl Fn(&Attack) -> Option<&str>) -> Vec<Share
 
 /// For the pages.
 #[cfg(test)]
-pub fn types(config: &ts_rs::Config) -> [String; 11] {
+pub fn types(config: &ts_rs::Config) -> [String; 15] {
     use ts_rs::TS;
     [
         Tool::decl(config),
@@ -732,6 +900,10 @@ pub fn types(config: &ts_rs::Config) -> [String; 11] {
         Attacker::decl(config),
         AttackRow::decl(config),
         AttacksPage::decl(config),
+        AttackHours::decl(config),
+        AttackList::decl(config),
+        AttackedFrom::decl(config),
+        AttackerList::decl(config),
     ]
 }
 
@@ -803,11 +975,21 @@ mod tests {
     }
 
     fn sum_up(incidents: Vec<Incident>, search: &Search, now: Timestamp) -> AttacksPage {
+        look(incidents, search, now, super::sum_up)
+    }
+
+    fn look<T>(
+        incidents: Vec<Incident>,
+        search: &Search,
+        now: Timestamp,
+        tell: impl FnOnce(&Look) -> T,
+    ) -> T {
         let tools = [Tool::Crowdsec, Tool::Fail2ban];
         let tools = tools.map(|tool| (tool.as_str().to_owned(), tool)).into();
         let found = incidents.into_iter();
         let found = found.filter_map(|incident| Found::of(incident, &tools));
-        super::sum_up(found.collect(), search, now)
+        let known = Known::new(found.collect(), search, now);
+        tell(&Look::new(&known, search, now))
     }
 
     #[test]
@@ -1081,6 +1263,52 @@ mod tests {
         assert_eq!((&*first.address, first.counts.total()), ("198.51.100.1", 2));
         assert_eq!(first.rules, ["ssh-bf", "web-scan"]);
         assert_eq!(first.country.as_deref(), Some("FR"));
+    }
+
+    #[test]
+    fn a_page_has_only_its_rows_and_says_how_many_there_are() {
+        let search = |skip| Search {
+            days: 1,
+            limit: Some(3),
+            skip,
+            ..Search::default()
+        };
+        let list = |skip| look(some(), &search(skip), now(), list_attacks);
+        let ids = |skip| list(skip).rows.iter().map(|one| one.id).collect::<Vec<_>>();
+        assert_eq!([ids(0), ids(3), ids(6)], [vec![5, 4, 3], vec![2], vec![]]);
+        assert_eq!(list(3).counts.total(), 4);
+        assert!(list(0).from.is_none());
+
+        let addresses = |skip| {
+            let search = Search {
+                limit: Some(1),
+                ..search(skip)
+            };
+            look(some(), &search, now(), list_attackers)
+        };
+        let (first, second) = (addresses(0), addresses(1));
+        assert_eq!(first.rows[0].address, "198.51.100.1");
+        assert_eq!(second.rows[0].address, "198.51.100.2");
+        assert_eq!((first.addresses, second.addresses), (2, 2));
+        assert!(addresses(2).rows.is_empty());
+    }
+
+    #[test]
+    fn the_list_of_an_address_says_who_it_is_in_every_page() {
+        let search = Search {
+            days: 1,
+            address: Some("198.51.100.0/24".into()),
+            limit: Some(1),
+            skip: 2,
+            ..Search::default()
+        };
+        let found = look(some(), &search, now(), list_attacks);
+        assert_eq!(found.rows[0].id, 3);
+        let from = found.from.unwrap();
+        assert_eq!(from.attacker.address, "198.51.100.1");
+        assert_eq!(from.attacker.counts.total(), 2);
+        assert_eq!((from.addresses, from.blocked_now), (2, 2));
+        assert_eq!(from.last, now() - SignedDuration::from_hours(1));
     }
 
     #[test]

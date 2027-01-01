@@ -1,6 +1,6 @@
 import { listFormat, type Locale, type Translate } from './i18n'
 import { duration, short } from './time'
-import type { Incident, Nature, Severity, Silence, Subject, SubjectKind } from './types'
+import type { AlertRow, Nature, Severity, Silence, Subject, SubjectKind } from './types'
 
 /** "app@sha256:0123abcd…": nobody reads the other 56 digits. */
 export const shortDigests = (text: string) =>
@@ -27,13 +27,13 @@ export function shared(subjects: Subject[], t: Translate, locale: Locale) {
 }
 
 /** Nobody is on it, and nobody said that it can wait. */
-export const needsSomebody = ({ status, acknowledged_by, silenced }: Incident) =>
+export const needsSomebody = ({ status, acknowledged_by, silenced }: AlertRow) =>
   status === 'open' && !acknowledged_by && !silenced
 
 const WORST: Severity[] = ['critical', 'warning', 'info']
 
 /** How it is, and for how long. */
-export function state(incident: Incident, now = Date.now(), t: Translate, locale: Locale) {
+export function state(incident: AlertRow, now = Date.now(), t: Translate, locale: Locale) {
   const [first, last] = [Date.parse(incident.first_seen), Date.parse(incident.last_seen)]
   if (incident.status === 'notice') return t('state-notice')
   if (!incident.resolved_at) return t('state-open-for', { duration: duration(now - first, t) })

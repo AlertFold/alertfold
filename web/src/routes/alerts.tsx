@@ -6,6 +6,7 @@ import { AlertTable } from '@/components/alert-table'
 import { Area, Empty, tab } from '@/components/area'
 import { useBulk } from '@/components/bulk-actions'
 import { type FilterOption, FilterSelect } from '@/components/filter-select'
+import { Pages } from '@/components/pages'
 import { Mark } from '@/components/severity'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -25,10 +26,8 @@ import {
 import { formatNumber, listFormat } from '@/lib/i18n'
 import { useI18n } from '@/lib/i18n-react'
 import { counted, kindLabel, kindsOf, modulesOf } from '@/lib/modules'
-import type { Incident, Status } from '@/lib/types'
-
-const FEW = 50
-const MOST = 500
+import type { View } from '@/lib/pages'
+import type { AlertRow, Status } from '@/lib/types'
 
 const route = getRouteApi('/alerts')
 
@@ -70,13 +69,13 @@ export function AlertsArea({ status, filter = {}, children }: {
 }
 
 export function Alerts() {
-  const { status = 'open', ...filter } = route.useSearch()
+  const { status = 'open', page, sort, ...filter } = route.useSearch()
   // Another list starts from its beginning.
   const list = JSON.stringify([status, filter])
   return (
     <AlertsArea status={status} filter={filter}>
       <Filters status={status} filter={filter} />
-      <List key={list} status={status} filter={filter} />
+      <List key={list} status={status} filter={filter} view={{ page, sort }} />
     </AlertsArea>
   )
 }
@@ -111,7 +110,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
         groupEmpty={groupEmpty}
         onChange={(value) =>
           navigate({
-            search: (before) => ({ ...before, [name]: value === undefined ? undefined : parse(value) }),
+            search: (before) => ({ ...before, page: undefined, [name]: value === undefined ? undefined : parse(value) }),
           })
         }
       />
@@ -150,7 +149,7 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
           value={filter[name]}
           options={subjectOptions(overview ? counted(overview, filter) : [], { ...filter, status }, name)}
           allCount={count({ ...filter, [name]: undefined })}
-          onChange={(value) => navigate({ search: (before) => ({ ...before, [name]: value }) })}
+          onChange={(value) => navigate({ search: (before) => ({ ...before, page: undefined, [name]: value }) })}
         />
       ))}
       {choose(
@@ -198,35 +197,24 @@ function Filters({ status, filter }: { status: Status; filter: Filter }) {
   )
 }
 
-function List({ status, filter }: { status: Status; filter: Filter }) {
+function List({ status, filter, view }: { status: Status; filter: Filter; view: View }) {
   const { locale, t } = useI18n()
-  const open = status === 'open'
-  const [limit, setLimit] = useState(open ? MOST : FEW)
   const overview = useAlertOverview()
   const { data: incidents, isPlaceholderData } = useQuery(
-    incidentsQuery(open, { ...filter, status }, limit),
+    incidentsQuery(status === 'open', { ...filter, status }, view),
   )
+  // Until the next page comes, the rows are still those of the one before.
+  const [seen, setSeen] = useState(view)
+  if (!isPlaceholderData && (seen.page !== view.page || seen.sort !== view.sort)) setSeen(view)
   if (!incidents) return <Skeleton className="h-80" />
   const total = overview && summary(counted(overview, filter), { ...filter, status }).count
-  const cut = total !== undefined && incidents.length < total && incidents.length >= limit
+  const cut = total !== undefined && incidents.length < total
   const apart = filter.source ? [] : modulesOf(overview)
   return (
     <section aria-busy={isPlaceholderData} className={isPlaceholderData ? 'opacity-60' : undefined}>
-      <Results incidents={incidents} status={status} filter={filter} cut={cut} />
+      <Results incidents={incidents} status={status} filter={filter} view={view} from={seen} cut={cut} />
+      {total !== undefined && <Pages page={view.page} total={total} />}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground">
-        {cut && (
-          <span>
-            {t('alerts-latest-of', {
-              shown: formatNumber(locale, incidents.length),
-              total: formatNumber(locale, total),
-            })}
-          </span>
-        )}
-        {cut && limit < MOST && (
-          <Button variant="outline" size="sm" onClick={() => setLimit(Math.min(MOST, limit * 3))}>
-            {t('alerts-show-more')}
-          </Button>
-        )}
         {status === 'notice' &&
           apart.map((module) => (
             <span key={module.id}>
@@ -244,13 +232,16 @@ function List({ status, filter }: { status: Status; filter: Filter }) {
   )
 }
 
-function Results({ incidents, status, filter, cut }: {
-  incidents: Incident[]
+function Results({ incidents, status, filter, view, from, cut }: {
+  incidents: AlertRow[]
   status: Status
   filter: Filter
+  view: View
+  from: View
   cut: boolean
 }) {
   const { t } = useI18n()
+  const navigate = route.useNavigate()
   const bulk = useBulk(incidents, filter, cut)
   const open = status === 'open'
   const filtered = Object.keys(filter).length > 0
@@ -265,6 +256,9 @@ function Results({ incidents, status, filter, cut }: {
           incidents={incidents}
           label={statusLabel(status, t)}
           filter={filter}
+          view={view}
+          from={from}
+          onSort={(sort) => navigate({ search: (before) => ({ ...before, page: undefined, sort }), resetScroll: false })}
         />
       )}
     </>
