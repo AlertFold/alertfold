@@ -1,0 +1,8 @@
+{
+  "scope": "self_hosted",
+  "provider": "certbot",
+  "account_or_zone": "node-1",
+  "domain": "shop.example.com",
+  "port": 443,
+  "status": "ok"
+}

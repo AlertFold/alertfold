@@ -526,4 +526,87 @@ mod tests {
         let error = config.read_secrets().unwrap_err().to_string();
         assert!(error.contains("variable ALERTFOLD_NOT_SET"), "{error}");
     }
+
+    #[test]
+    fn tls_checks_are_validated() {
+        let tls = |kind: &str, checks: &str| {
+            let text = format!(
+                "[web]\nno_password = true\n[[sources]]\nname = \"certs\"\nkind = \"{kind}\"\n\
+                 token = {{ env = \"X\" }}\n{checks}\n"
+            );
+            Config::parse(&text).map_err(|error| error.to_string())
+        };
+        let valid = tls(
+            "tls",
+            "[[sources.checks]]\ndomain = \"shop.example.com\"\n\
+             [[sources.checks]]\ndomain = \"api.example.com\"\nport = 8443\nwarn_days = 21\n\
+             provider = \"edge-probe\"",
+        )
+        .unwrap();
+        assert_eq!(valid.settings.sources[0].checks.len(), 2);
+        assert_eq!(valid.settings.sources[0].checks[0].port, 443);
+        assert_eq!(valid.settings.sources[0].checks[0].warn_days, 14);
+        assert_eq!(valid.settings.sources[0].checks[0].provider, "check-tls");
+
+        // The probe dials the same name that was validated.
+        let dots = tls("tls", "checks = [{ domain = \" Example.com.. \" }]").unwrap();
+        assert_eq!(dots.settings.sources[0].checks[0].host(), "example.com");
+
+        for (kind, bad, expected) in [
+            (
+                "diun",
+                "checks = [{ domain = \"example.com\" }]",
+                "only for kind = \"tls\"",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"https://example.com\" }]",
+                "bare host name",
+            ),
+            ("tls", "checks = [{ domain = \" \" }]", "bare host name"),
+            (
+                "tls",
+                "checks = [{ domain = \"example.com\", port = 0 }]",
+                "1..=65535",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"example.com\", warn_days = 0 }]",
+                "at least 1",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"example.com\", provider = \"bad name\" }]",
+                "whitespace",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"example.com\", provider = \"probe:1\" }]",
+                "colons",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"*.example.com\" }]",
+                "wildcard",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"shop.example.com:8443\" }]",
+                "port",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"shop..example.com\" }]",
+                "not a valid host name",
+            ),
+            (
+                "tls",
+                "checks = [{ domain = \"Example.com\" }, { domain = \"example.com.\", port = 443 }]",
+                "duplicate check",
+            ),
+        ] {
+            let error = tls(kind, bad).unwrap_err();
+            assert!(error.contains(expected), "{bad}: {error}");
+        }
+    }
 }

@@ -63,6 +63,7 @@ mod tests {
             metrics_url: None,
             read: None,
             jobs: Vec::new(),
+            checks: Vec::new(),
         };
         let destination = |name: &str| Destination {
             name: name.to_owned(),

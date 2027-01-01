@@ -32,6 +32,7 @@ source_kinds!(
     UptimeKuma,
     Jobs,
     Github,
+    Tls,
 );
 
 const GITHUB_EVENTS: &[&str] = &[
@@ -92,6 +93,7 @@ fuzz_target!(|input: Input<'_>| {
         metrics_url: None,
         read: None,
         jobs,
+        checks: Vec::new(),
     };
 
     let _ = alertfold::sources::parse(&source, github_event, input.body);

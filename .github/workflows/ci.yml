@@ -40,7 +40,7 @@ jobs:
           ci='^\.github/workflows/ci\.yml$'
           {
             # With the files of other folders that its tests read.
-            echo "rust=$(match "$ci|^(crates|fuzz|\.cargo|\.config)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
+            echo "rust=$(match "$ci|^(crates|fuzz|integrations|\.cargo|\.config)/|^Cargo\.(toml|lock)$|^(clippy|alertfold\.example)\.toml$|^rust-toolchain|^docs/sources\.md$|^web/src/(lib/types\.ts|components/playground-values\.tsx)$")"
             echo "web=$(match "$ci|^(web|locales)/|^crates/alertfold-server/src/channels/standard\.rs$")"
             echo "dependencies=$(match "$ci|(^|/)Cargo\.(toml|lock)$|^deny\.toml$")"
           } | tee -a "$GITHUB_OUTPUT"
@@ -90,6 +90,7 @@ jobs:
           --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=lcov --test-reporter-destination=target/js.lcov
           crates/alertfold-server/tests/js/*.test.mjs
+          integrations/tls/test-adapters.mjs
       - name: Upload Rust and JS reports
         if: github.event_name != 'workflow_call' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
