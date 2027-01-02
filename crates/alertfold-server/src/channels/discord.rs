@@ -25,7 +25,7 @@ use super::{
 use crate::{
     incident::{Group, Incident, Status},
     settings::{DiscordConfig, own},
-    store::Store,
+    store::{Store, StoreError},
     web,
 };
 
@@ -331,6 +331,10 @@ impl Discord {
 impl Channel for Discord {
     fn can_edit(&self) -> bool {
         true
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        Ok(vec![format!("discord {}", self.id)])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

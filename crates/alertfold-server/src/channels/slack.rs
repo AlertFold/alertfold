@@ -21,6 +21,7 @@ use super::{
 use crate::{
     incident::{Group, Incident},
     settings::{Secret, SlackConfig, own},
+    store::StoreError,
 };
 
 /// What Slack recommends. A longer one may arrive as several.
@@ -196,6 +197,10 @@ impl Slack {
 impl Channel for Slack {
     fn can_edit(&self) -> bool {
         true
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        Ok(vec![format!("slack {}", self.channel)])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

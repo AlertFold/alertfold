@@ -6,6 +6,7 @@ pub mod email;
 pub mod gotify;
 pub mod markup;
 pub mod ntfy;
+pub mod recipients;
 pub mod slack;
 mod standard;
 pub mod telegram;
@@ -17,7 +18,10 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 
 use self::template::Templates;
-use crate::incident::{Group, Incident};
+use crate::{
+    incident::{Group, Incident},
+    store::StoreError,
+};
 
 /// What somebody writes to try it, instead of what the configuration has.
 #[derive(Default, Clone, Copy)]
@@ -32,6 +36,12 @@ pub trait Channel: Send + Sync {
     /// cannot gets a new message when an incident ends or changes severity,
     /// and nothing for smaller changes.
     fn can_edit(&self) -> bool;
+
+    /// Who it writes to if nothing else is said for a nature, each in the same words while
+    /// it is the same one: not with a password or a token that can change. They can be
+    /// secret. Only those, or one that is left for a nature would hide that the rest is for
+    /// somebody else.
+    async fn recipients(&self) -> Result<Vec<String>, StoreError>;
 
     /// Tells an incident and returns what names the message, for `edit`.
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError>;
@@ -91,6 +101,10 @@ pub struct Muted(pub Arc<dyn Channel>);
 impl Channel for Muted {
     fn can_edit(&self) -> bool {
         self.0.can_edit()
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        self.0.recipients().await
     }
 
     async fn send(&self, _: &Incident) -> Result<String, ChannelError> {

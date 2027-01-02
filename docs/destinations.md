@@ -255,6 +255,20 @@ history is kept.
 > This also happens if you leave out a destination by mistake. Review the configuration
 > before you restart Alertfold.
 
-When you change where a destination sends its alerts, for example to a different Telegram
-`chat_id`, give it a new name. If you keep the name, Alertfold doesn't treat it as a new
-destination and keeps the old data.
+The same happens if you keep the name but change who receives the alerts, such as a
+different Telegram `chat_id`, Slack channel or webhook address. The new recipient doesn't get
+what was waiting for the previous one. It hears about an alert that is already open when its
+source reports it again.
+
+- **Several recipients:** the data is kept while at least one of them stays, so you can add
+  someone to an email or remove them.
+- **Credentials:** a new Telegram, Slack or ntfy token, or a new email server, changes
+  nothing. Gotify tokens and Discord webhooks do count, because they say who receives the
+  alert.
+- **Same channel, written differently:** a Slack channel's ID instead of its name, or a new
+  address for the same ntfy server, counts as a change.
+- **Settings for a kind of alert:** only the main recipients count, not the channels, topics,
+  tokens or addresses that you set for some kinds of alert.
+- **Not detected:** a Slack channel with the same name in another workspace, or a change made
+  in the same restart as the update to the first version that checks this. Give the
+  destination a new name.

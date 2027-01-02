@@ -22,6 +22,7 @@ use super::{
 use crate::{
     incident::{Group, Incident, Status},
     settings::{EmailConfig, People, own},
+    store::StoreError,
     web,
 };
 
@@ -158,6 +159,7 @@ impl Letter {
 
 pub struct Email {
     people: BTreeMap<Nature, People>,
+    recipients: Vec<String>,
     /// The same for all the emails of an incident, also if its nature changes.
     domain: String,
     sender: Box<dyn Sender>,
@@ -172,7 +174,16 @@ impl Email {
             (None, Some(resend)) => Box::new(Resend::new(http, resend)),
             _ => return Err("`email` needs exactly one of `smtp` or `resend`".to_owned()),
         };
+        let main = [&config.to, &config.cc, &config.bcc];
+        let mut recipients: Vec<_> = main
+            .into_iter()
+            .flatten()
+            .map(|person| format!("email {}", person.email.to_string().to_lowercase()))
+            .collect();
+        recipients.sort();
+        recipients.dedup();
         Ok(Self {
+            recipients,
             people: Nature::ALL
                 .iter()
                 .map(|&nature| (nature, config.people(nature)))
@@ -287,6 +298,10 @@ impl Email {
 impl Channel for Email {
     fn can_edit(&self) -> bool {
         false
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        Ok(self.recipients.clone())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
@@ -529,6 +544,7 @@ mod tests {
 
     fn email(people: People, nature: Nature) -> Email {
         Email {
+            recipients: Vec::new(),
             domain: people.from.email.domain().to_owned(),
             people: [(nature, people)].into(),
             sender: Box::new(Nobody),
