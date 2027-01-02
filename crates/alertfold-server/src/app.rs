@@ -27,7 +27,7 @@ use crate::{
         gotify::Gotify,
         http_client,
         ntfy::Ntfy,
-        recipients,
+        recipients::{self, Changed},
         slack::Slack,
         telegram::{
             Telegram,
@@ -178,14 +178,26 @@ impl App {
         } in &workers
         {
             let recipients = channel.recipients().await?;
-            if recipients::are_others(&*store, destination, &recipients).await? {
-                warn!(
-                    destination,
-                    "it writes to somebody else now: what was for the one before is forgotten"
-                );
-            } else {
-                names.push(destination.clone());
+            match recipients::changed(&*store, destination, &recipients).await? {
+                Changed::Nothing => {}
+                Changed::Only(natures) => {
+                    warn!(
+                        destination,
+                        ?natures,
+                        "it writes to somebody else now about these: what was for the one \
+                         before is forgotten"
+                    );
+                    store.hand_over(destination, natures).await?;
+                }
+                Changed::Everything => {
+                    warn!(
+                        destination,
+                        "it writes to somebody else now: what was for the one before is forgotten"
+                    );
+                    continue;
+                }
             }
+            names.push(destination.clone());
         }
         let forgotten = store.retain_destinations(names).await?;
         if forgotten > 0 {

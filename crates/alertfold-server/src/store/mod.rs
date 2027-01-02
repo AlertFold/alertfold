@@ -318,6 +318,11 @@ pub trait Store: Send + Sync {
     /// Returns the number of delivery records removed, including completed ones.
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64>;
 
+    /// What the destination has or waits for of these natures was for somebody else: whoever
+    /// has its name now only hears of what is reported again. Something can be on its way.
+    /// Returns how many deliveries there are no more.
+    async fn hand_over(&self, destination: &str, natures: Vec<Nature>) -> Result<u64>;
+
     /// What did not end or still has to be told of each source is only for these destinations.
     /// The others keep the messages that they have, as they are. It is for when nothing is
     /// on its way. Returns how many deliveries there are no more.

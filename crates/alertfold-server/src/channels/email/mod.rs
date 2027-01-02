@@ -16,6 +16,7 @@ use self::{resend::Resend, smtp::Smtp};
 use super::{
     Channel, ChannelError, Given,
     markup::{Node, Rules, Tag, decode, escape, plain},
+    recipients::{Recipients, of_each},
     standard,
     template::{BLOCKS, Dialect, Drawn, Format, GroupTemplate, Own, Template, Templates, one_line},
 };
@@ -159,7 +160,6 @@ impl Letter {
 
 pub struct Email {
     people: BTreeMap<Nature, People>,
-    recipients: Vec<String>,
     /// The same for all the emails of an incident, also if its nature changes.
     domain: String,
     sender: Box<dyn Sender>,
@@ -174,16 +174,7 @@ impl Email {
             (None, Some(resend)) => Box::new(Resend::new(http, resend)),
             _ => return Err("`email` needs exactly one of `smtp` or `resend`".to_owned()),
         };
-        let main = [&config.to, &config.cc, &config.bcc];
-        let mut recipients: Vec<_> = main
-            .into_iter()
-            .flatten()
-            .map(|person| format!("email {}", person.email.to_string().to_lowercase()))
-            .collect();
-        recipients.sort();
-        recipients.dedup();
         Ok(Self {
-            recipients,
             people: Nature::ALL
                 .iter()
                 .map(|&nature| (nature, config.people(nature)))
@@ -300,8 +291,13 @@ impl Channel for Email {
         false
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        Ok(self.recipients.clone())
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
+        Ok(of_each(|nature| {
+            let people = self.people.get(&nature).into_iter();
+            let all = people.flat_map(|p| p.to.iter().chain(&p.cc).chain(&p.bcc));
+            all.map(|person| format!("email {}", person.email.to_string().to_lowercase()))
+                .collect()
+        }))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
@@ -544,7 +540,6 @@ mod tests {
 
     fn email(people: People, nature: Nature) -> Email {
         Email {
-            recipients: Vec::new(),
             domain: people.from.email.domain().to_owned(),
             people: [(nature, people)].into(),
             sender: Box::new(Nobody),

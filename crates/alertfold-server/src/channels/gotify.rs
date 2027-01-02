@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::{
     Channel, ChannelError, Given,
     markup::{Rules, plain},
+    recipients::{Recipients, of_each},
     standard,
     template::{Dialect, Drawn, Format, Templates},
 };
@@ -121,9 +122,12 @@ impl Channel for Gotify {
         false
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
         // Only the token says whose application it is.
-        Ok(vec![format!("gotify {} {}", self.url, self.token.expose())])
+        Ok(of_each(|nature| {
+            let token = self.tokens.get(&nature).unwrap_or(&self.token);
+            vec![format!("gotify {} {}", self.url, token.expose())]
+        }))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

@@ -19,6 +19,7 @@ use tracing::warn;
 use super::{
     Channel, ChannelError, Given,
     markup::{Node, Rules, WEB, plain},
+    recipients::{Recipients, of_each},
     standard,
     template::{Dialect, Drawn, Format, Templates, Told, Wrong, one_line},
 };
@@ -333,8 +334,8 @@ impl Channel for Discord {
         true
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        Ok(vec![format!("discord {}", self.id)])
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
+        Ok(of_each(|_| vec![format!("discord {}", self.id)]))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

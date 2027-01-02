@@ -16,7 +16,8 @@ use self::api::{Bot, Refusal};
 use super::{
     Channel, ChannelError, Given,
     markup::{Rules, Tag, plain},
-    recipients, standard,
+    recipients::{self, Recipients, of_each},
+    standard,
     template::{Dialect, Drawn, Format, Templates, Told, Wrong},
 };
 use crate::{
@@ -333,18 +334,20 @@ impl Channel for Telegram {
         true
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
         let first = match self.chat_id {
             Some(chat) => Some(chat),
             None => self.kept(CHAT).await?,
         };
         let Some(first) = first else {
-            return Ok(Vec::new());
+            return Ok(Recipients::new());
         };
         // Whoever reads that a group has another number may write it in the configuration.
         let all = [Some(first), self.kept(&moved_key(first)).await?];
-        let all = all.into_iter().flatten();
-        Ok(all.map(|chat| format!("telegram {chat}")).collect())
+        Ok(of_each(|_| {
+            let all = all.into_iter().flatten();
+            all.map(|chat| format!("telegram {chat}")).collect()
+        }))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

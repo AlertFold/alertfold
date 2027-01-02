@@ -24,7 +24,10 @@ use tracing::{info, warn};
 
 use super::{CHAT, Telegram, api::Refusal, buttons};
 use crate::{
-    channels::{ChannelError, recipients},
+    channels::{
+        ChannelError,
+        recipients::{self, Recipients},
+    },
     config::ConfigError,
     store::{Action, Routed, Store, StoreError, Target},
 };
@@ -558,7 +561,10 @@ pub async fn unlink(store: &dyn Store, destination: &str) -> Result<(), StoreErr
     for key in [CHAT, CODE, LINK] {
         store.set_channel_state(destination, key, None).await?;
     }
-    recipients::remember(store, destination, &[]).await
+    recipients::remember(store, destination, &Recipients::new()).await?;
+    // Now that nothing can be sent to it: the next chat can be of somebody else.
+    store.hand_over(destination, Nature::ALL.to_vec()).await?;
+    Ok(())
 }
 
 fn random_code() -> Result<String, ChannelError> {

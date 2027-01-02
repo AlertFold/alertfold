@@ -1736,32 +1736,83 @@ async fn a_link_that_was_forgotten_is_not_forgotten_again() {
     assert!(restart(&store, &telegram(""), "canary").await.is_some());
 }
 
+/// Two alerts wait for a Slack that does not answer, and then it has these channels.
 #[tokio::test]
-async fn another_main_channel_counts_and_one_more_for_a_nature_does_not() {
-    for (one, another, more) in [
-        (
-            r#"slack = { token = SECRET, channel = "a", channels = { task = "c" } }"#,
-            r#"slack = { token = SECRET, channel = "b", channels = { task = "c" } }"#,
-            r#"slack = { token = SECRET, channel = "a", channels = { outage = "d" } }"#,
-        ),
-        (
-            r#"ntfy = { url = "https://ntfy.example.com", topic = "a", topics = { task = "c" } }"#,
-            r#"ntfy = { url = "https://ntfy.example.com", topic = "b", topics = { task = "c" } }"#,
-            r#"ntfy = { url = "https://ntfy.example.com", topic = "a", topics = { outage = "d" } }"#,
-        ),
-        (
-            r#"email = { from = "a@example.com", to = ["mira@example.com"], natures = { task = { to = ["ana@example.com"] } }, resend = { api_key = SECRET } }"#,
-            r#"email = { from = "a@example.com", to = ["teo@example.com"], natures = { task = { to = ["ana@example.com"] } }, resend = { api_key = SECRET } }"#,
-            r#"email = { from = "a@example.com", to = ["mira@example.com", "teo@example.com"], resend = { api_key = SECRET } }"#,
-        ),
+async fn only_what_was_for_another_channel_is_forgotten() {
+    let alerts = || {
+        let web = Details::new("web", Nature::Outage, Severity::Critical, "It is down");
+        vec![failure(), Event::Firing(web)]
+    };
+    for (main, tasks, told) in [
+        ("main", "tasks", &["main", "tasks"][..]),
+        ("other", "tasks", &["tasks"]),
+        ("main", "other", &["main"]),
+        ("other", "another", &[]),
     ] {
-        for (next, kept) in [(one, true), (more, true), (another, false)] {
-            let store = Arc::new(Sqlite::in_memory().unwrap());
-            restart(&store, one, "recipients").await;
-            let canary = store.set_channel_state("ops", "canary", Some("kept".into()));
-            canary.await.unwrap();
-            let canary = restart(&store, next, "canary").await;
-            assert_eq!(canary.is_some(), kept, "{next}");
-        }
+        let store = Arc::new(Sqlite::in_memory().unwrap());
+        let run = async |main: &str, tasks: &str, status: u16, events: Vec<Event>| {
+            let api = MockServer::start().await;
+            let answer = ResponseTemplate::new(status);
+            let answer = answer.set_body_json(
+                json!({"ok": status == 200, "error": "fatal_error", "channel": "C1", "ts": "1.2"}),
+            );
+            Mock::given(path_regex(".*"))
+                .respond_with(answer)
+                .mount(&api)
+                .await;
+            let token = TempFile::new("channels-token", EVENTS_TOKEN);
+            let bot = TempFile::new("channels-bot", "xoxb-1");
+            let config = Config::parse(&format!(
+                r#"
+                [web]
+                no_password = true
+                [[sources]]
+                name = "script"
+                kind = "events"
+                token = {{ file = '{}' }}
+                [[destinations]]
+                name = "ops"
+                [destinations.slack]
+                token = {{ file = '{}' }}
+                channel = "{main}"
+                channels = {{ task = "{tasks}" }}
+                api_url = "{}"
+                "#,
+                token.0.display(),
+                bot.0.display(),
+                api.uri(),
+            ));
+            let config = config.unwrap().read_secrets().unwrap();
+            let (stop, stopped) = watch::channel(false);
+            let started = App::start(config.access, config.settings, store.clone(), &stopped);
+            let (app, mut running) = started.await.unwrap();
+            let source = &app.settings.sources[0];
+            app.ingest_from(source, None, events).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            stop.send(true).unwrap();
+            while running.join_next().await.is_some() {}
+            let requests = api.received_requests().await.unwrap().into_iter();
+            let mut channels: Vec<String> = requests
+                .filter_map(|r| Some(r.body_json::<Value>().ok()?["channel"].as_str()?.to_owned()))
+                .collect();
+            channels.sort();
+            channels
+        };
+        assert!(!run("main", "tasks", 500, alerts()).await.is_empty());
+        store.retry_now("ops").await.unwrap();
+        assert_eq!(run(main, tasks, 200, vec![]).await, told, "{main} {tasks}");
     }
+}
+
+/// The next chat can be of somebody else.
+#[tokio::test]
+async fn what_waited_for_a_chat_that_is_unlinked_is_not_for_the_next_one() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (broken, works) = (telegram_that_says(403).await, telegram_that_says(200).await);
+    run_with_chat(&broken, &store, "unlinked", -1, vec![failure()]).await;
+    onboarding::unlink(&*store, "ops").await.unwrap();
+    run_with_chat(&works, &store, "unlinked", -2, vec![]).await;
+    assert_eq!(chats_told(&works).await, []);
+    run_with_chat(&works, &store, "unlinked", -2, vec![failure()]).await;
+    assert_eq!(chats_told(&works).await, [("sendMessage".to_owned(), -2)]);
 }
