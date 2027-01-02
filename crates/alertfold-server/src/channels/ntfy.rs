@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::{
     Channel, ChannelError, Given,
     markup::{Rules, plain},
+    recipients::{Recipients, of_each},
     standard,
     template::{Dialect, Drawn, Format, Templates, Wrong},
 };
@@ -186,8 +187,11 @@ impl Channel for Ntfy {
         self.updates
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        Ok(vec![format!("ntfy {}/{}", self.url, self.topic)])
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
+        Ok(of_each(|nature| {
+            let topic = self.topics.get(&nature).unwrap_or(&self.topic);
+            vec![format!("ntfy {}/{topic}", self.url)]
+        }))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

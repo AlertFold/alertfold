@@ -130,6 +130,26 @@ fn silence(t: &Transaction<'_>, id: i64, until: Option<i64>, who: &str) -> Resul
     Ok(())
 }
 
+/// After some deliveries are deleted, with the messages that they shared.
+fn shrink(t: &Transaction<'_>, messages: &[i64]) -> Result<()> {
+    // What comes later is not a change of a message that is about nothing.
+    t.prepare_cached(
+        "DELETE FROM shared_messages WHERE NOT EXISTS (
+             SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
+    )?
+    .execute([])?;
+    // The others grow from how many they are, not from how many there were.
+    t.prepare_cached(
+        "UPDATE shared_messages SET grown = min(grown, (
+             SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
+             WHERE d.shared_id = shared_messages.id AND d.status = 'open'
+               AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows))
+         WHERE id IN (SELECT value FROM json_each(?1))",
+    )?
+    .execute(params![to_json(&messages)?])?;
+    Ok(())
+}
+
 #[async_trait]
 impl Store for Sqlite {
     async fn retain_destinations(&self, names: Vec<String>) -> Result<u64> {
@@ -160,6 +180,36 @@ impl Store for Sqlite {
             .execute(params![names, format!("{}/", watch::SOURCE)])?;
             Ok(removed as u64)
         }).await
+    }
+
+    async fn hand_over(&self, destination: &str, natures: Vec<Nature>) -> Result<u64> {
+        let destination = destination.to_owned();
+        let natures: Vec<_> = natures.iter().map(|nature| nature.as_str()).collect();
+        let natures = to_json(&natures)?;
+        self.run(move |t| {
+            // An alert can have another nature since it was in a message.
+            const THEIRS: &str = "destination = ?1 AND (
+                EXISTS (SELECT 1 FROM incidents i WHERE i.id = incident_id
+                            AND i.nature IN (SELECT value FROM json_each(?2)))
+                OR EXISTS (SELECT 1 FROM shared_messages s WHERE s.id = shared_id
+                               AND s.nature IN (SELECT value FROM json_each(?2))))";
+            // So that one that is on its way does not come back.
+            t.prepare_cached(&format!(
+                "INSERT INTO withdrawn (incident_id, destination)
+                 SELECT incident_id, destination FROM deliveries WHERE {THEIRS}
+                 ON CONFLICT DO NOTHING"
+            ))?
+            .execute(params![destination, natures])?;
+            let shared = t
+                .prepare_cached(&format!(
+                    "DELETE FROM deliveries WHERE {THEIRS} RETURNING shared_id"
+                ))?
+                .query_map(params![destination, natures], |row| row.get(0))?
+                .collect::<std::result::Result<Vec<Option<i64>>, _>>()?;
+            shrink(t, &shared.iter().copied().flatten().collect::<Vec<_>>())?;
+            Ok(shared.len() as u64)
+        })
+        .await
     }
 
     async fn rename(&self, known: Known) -> Result<()> {
@@ -591,21 +641,7 @@ impl Store for Sqlite {
                 smaller.extend(shared.into_iter().flatten());
             }
             if removed > 0 {
-                // What comes later is not a change of a message that is about nothing.
-                t.prepare_cached(
-                    "DELETE FROM shared_messages WHERE NOT EXISTS (
-                         SELECT 1 FROM deliveries WHERE shared_id = shared_messages.id)",
-                )?
-                .execute([])?;
-                // The others grow from how many they are, not from how many there were.
-                t.prepare_cached(
-                    "UPDATE shared_messages SET grown = min(grown, (
-                         SELECT count(*) FROM deliveries d JOIN known_incidents i ON i.id = d.incident_id
-                         WHERE d.shared_id = shared_messages.id AND d.status = 'open'
-                           AND i.status = 'open' AND i.silenced_by IS NULL AND NOT d.knows))
-                     WHERE id IN (SELECT value FROM json_each(?1))",
-                )?
-                .execute(params![to_json(&smaller)?])?;
+                shrink(t, &smaller)?;
             }
             Ok(removed as u64)
         })

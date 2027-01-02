@@ -11,6 +11,7 @@ use sha2::Sha256;
 use super::{
     Channel, ChannelError, Given,
     markup::Rules,
+    recipients::{Recipients, of_each},
     standard,
     template::{Dialect, Format, Own, Templates},
 };
@@ -95,8 +96,8 @@ impl Channel for Webhook {
         false
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        Ok(vec![format!("webhook {}", self.url)])
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
+        Ok(of_each(|_| vec![format!("webhook {}", self.url)]))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

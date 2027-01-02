@@ -17,7 +17,7 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 
-use self::template::Templates;
+use self::{recipients::Recipients, template::Templates};
 use crate::{
     incident::{Group, Incident},
     store::StoreError,
@@ -37,11 +37,8 @@ pub trait Channel: Send + Sync {
     /// and nothing for smaller changes.
     fn can_edit(&self) -> bool;
 
-    /// Who it writes to if nothing else is said for a nature, each in the same words while
-    /// it is the same one: not with a password or a token that can change. They can be
-    /// secret. Only those, or one that is left for a nature would hide that the rest is for
-    /// somebody else.
-    async fn recipients(&self) -> Result<Vec<String>, StoreError>;
+    /// Who it writes to. Nobody while it is not known yet.
+    async fn recipients(&self) -> Result<Recipients, StoreError>;
 
     /// Tells an incident and returns what names the message, for `edit`.
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError>;
@@ -103,7 +100,7 @@ impl Channel for Muted {
         self.0.can_edit()
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
         self.0.recipients().await
     }
 

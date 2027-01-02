@@ -34,7 +34,8 @@ decide what goes to each one.
    chat.
 
 Each link works once. To connect a different chat, run `alertfold unlink NAME` to get a
-new link. Alerts received before a chat is connected are delivered once it is.
+new link. What was waiting for the previous chat is forgotten. Alerts received after that,
+and before a chat is connected, are delivered once it is.
 
 The chat is stored under the destination's name. If you rename the destination, you need
 to connect it again.
@@ -267,8 +268,8 @@ source reports it again.
   alert.
 - **Same channel, written differently:** a Slack channel's ID instead of its name, or a new
   address for the same ntfy server, counts as a change.
-- **Settings for a kind of alert:** only the main recipients count, not the channels, topics,
-  tokens or addresses that you set for some kinds of alert.
+- **One kind of alert:** if you only change the channel, topic, token or addresses of some
+  kinds of alert, only what was waiting for those is forgotten.
 - **Not detected:** a Slack channel with the same name in another workspace, or a change made
   in the same restart as the update to the first version that checks this. Give the
   destination a new name.

@@ -15,6 +15,7 @@ use tracing::warn;
 use super::{
     Channel, ChannelError, Given,
     markup::{Node, Rules, WEB, plain},
+    recipients::{Recipients, of_each},
     standard,
     template::{Dialect, Drawn, Format, Templates, Told, Wrong},
 };
@@ -199,8 +200,11 @@ impl Channel for Slack {
         true
     }
 
-    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        Ok(vec![format!("slack {}", self.channel)])
+    async fn recipients(&self) -> Result<Recipients, StoreError> {
+        Ok(of_each(|nature| {
+            let channel = self.channels.get(&nature).unwrap_or(&self.channel);
+            vec![format!("slack {channel}")]
+        }))
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

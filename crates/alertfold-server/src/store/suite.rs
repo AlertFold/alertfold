@@ -53,6 +53,7 @@ macro_rules! store_suite {
             the_most_severe_goes_first,
             a_failure_waits_but_retries_continue_after_a_hundred_attempts,
             removed_destinations_cannot_pass_on_old_deliveries,
+            what_was_for_somebody_else_is_only_told_if_it_is_reported_again,
             what_waits_is_only_for_who_may_hear_of_its_source,
             a_message_that_is_left_without_alerts_gets_no_new_ones,
             a_shared_message_goes_on_only_with_what_is_left,
@@ -1056,6 +1057,59 @@ pub async fn removed_destinations_cannot_pass_on_old_deliveries<S: Store>(
     store.retain_destinations(vec![]).await.unwrap();
     assert!(store.next_attempt("keep").await.unwrap().is_none());
     assert!(store.next_attempt("ops").await.unwrap().is_none());
+}
+
+pub async fn what_was_for_somebody_else_is_only_told_if_it_is_reported_again<S: Store>(
+    new: impl AsyncFn() -> S,
+) {
+    let store = new().await;
+    let task = || {
+        let title = "Backup failed";
+        Event::Firing(Details::new(
+            "backup",
+            Nature::Task,
+            Severity::Warning,
+            title,
+        ))
+    };
+    let outage = || Event::Firing(details("web", Severity::Warning));
+    let to = |event, name: &str| Routed {
+        copy: None,
+        hosts: Default::default(),
+        event,
+        destinations: vec!["ops".into(), name.into()],
+    };
+    let both = vec![to(task(), "keep"), to(outage(), "keep")];
+    store.ingest("test", both, at(0)).await.unwrap();
+    share(&store, "", 0).await;
+    let first = next_group(&store, 0).await.unwrap();
+    // This one is on its way when it is for somebody else.
+    let second = first.clone();
+    assert_eq!(
+        store
+            .hand_over("ops", vec![Nature::Security])
+            .await
+            .unwrap(),
+        0
+    );
+    let all = Nature::ALL.to_vec();
+    assert_eq!(store.hand_over("ops", all.clone()).await.unwrap(), 2);
+    let told = store.group_delivered("ops", second, vec!["old".into()], at(0));
+    told.await.unwrap();
+    assert!(store.next_attempt("ops").await.unwrap().is_none());
+    assert!(store.next_attempt("keep").await.unwrap().is_some());
+
+    send(&store, task(), 1).await;
+    send(&store, outage(), 1).await;
+    share(&store, "", 1).await;
+    let natures = vec![Nature::Task];
+    assert_eq!(store.hand_over("ops", natures).await.unwrap(), 1);
+    let left = next_group(&store, 1).await.unwrap();
+    assert!(left.refs.is_empty());
+    let keys: Vec<_> = left.members.iter().map(|m| &m.incident.title).collect();
+    assert_eq!(keys, ["web is down"]);
+    // The history stays.
+    assert_eq!(self::all(&store).await.len(), 2);
 }
 
 pub async fn only_what_ended_is_pruned<S: Store>(new: impl AsyncFn() -> S) {
