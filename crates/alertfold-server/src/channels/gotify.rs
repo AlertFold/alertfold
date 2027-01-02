@@ -123,9 +123,7 @@ impl Channel for Gotify {
 
     async fn recipients(&self) -> Result<Vec<String>, StoreError> {
         // Only the token says whose application it is.
-        let all = self.tokens.values().chain([&self.token]);
-        let all = all.map(|token| format!("gotify {} {}", self.url, token.expose()));
-        Ok(all.collect())
+        Ok(vec![format!("gotify {} {}", self.url, self.token.expose())])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

@@ -187,10 +187,7 @@ impl Channel for Ntfy {
     }
 
     async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        let all = self.topics.values().chain([&self.topic]);
-        Ok(all
-            .map(|topic| format!("ntfy {}/{topic}", self.url))
-            .collect())
+        Ok(vec![format!("ntfy {}/{}", self.url, self.topic)])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

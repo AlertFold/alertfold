@@ -6,7 +6,7 @@
 mod resend;
 mod smtp;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use alertfold_sdk::Nature;
 use async_trait::async_trait;
@@ -159,6 +159,7 @@ impl Letter {
 
 pub struct Email {
     people: BTreeMap<Nature, People>,
+    recipients: Vec<String>,
     /// The same for all the emails of an incident, also if its nature changes.
     domain: String,
     sender: Box<dyn Sender>,
@@ -173,7 +174,16 @@ impl Email {
             (None, Some(resend)) => Box::new(Resend::new(http, resend)),
             _ => return Err("`email` needs exactly one of `smtp` or `resend`".to_owned()),
         };
+        let main = [&config.to, &config.cc, &config.bcc];
+        let mut recipients: Vec<_> = main
+            .into_iter()
+            .flatten()
+            .map(|person| format!("email {}", person.email.to_string().to_lowercase()))
+            .collect();
+        recipients.sort();
+        recipients.dedup();
         Ok(Self {
+            recipients,
             people: Nature::ALL
                 .iter()
                 .map(|&nature| (nature, config.people(nature)))
@@ -291,12 +301,7 @@ impl Channel for Email {
     }
 
     async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        let all = self.people.values();
-        let all = all.flat_map(|people| people.to.iter().chain(&people.cc).chain(&people.bcc));
-        let all: BTreeSet<_> = all
-            .map(|person| format!("email {}", person.email.to_string().to_lowercase()))
-            .collect();
-        Ok(all.into_iter().collect())
+        Ok(self.recipients.clone())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {
@@ -539,6 +544,7 @@ mod tests {
 
     fn email(people: People, nature: Nature) -> Email {
         Email {
+            recipients: Vec::new(),
             domain: people.from.email.domain().to_owned(),
             people: [(nature, people)].into(),
             sender: Box::new(Nobody),

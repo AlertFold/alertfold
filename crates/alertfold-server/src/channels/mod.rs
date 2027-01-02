@@ -37,8 +37,10 @@ pub trait Channel: Send + Sync {
     /// and nothing for smaller changes.
     fn can_edit(&self) -> bool;
 
-    /// Everybody that it may write to, each in the same words while it is the same one:
-    /// not with a password or a token that can change. They can be secret.
+    /// Who it writes to if nothing else is said for a nature, each in the same words while
+    /// it is the same one: not with a password or a token that can change. They can be
+    /// secret. Only those, or one that is left for a nature would hide that the rest is for
+    /// somebody else.
     async fn recipients(&self) -> Result<Vec<String>, StoreError>;
 
     /// Tells an incident and returns what names the message, for `edit`.

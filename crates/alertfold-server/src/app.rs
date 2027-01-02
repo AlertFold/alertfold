@@ -170,18 +170,22 @@ impl App {
             .collect();
 
         // Only after all configuration checks, before any worker can deliver.
-        let (mut names, mut all) = (Vec::new(), Vec::new());
-        for worker in &workers {
-            let (name, recipients) = (&worker.destination, worker.channel.recipients().await?);
-            if recipients::are_others(&*store, name, &recipients).await? {
+        let mut names = Vec::new();
+        for Worker {
+            destination,
+            channel,
+            ..
+        } in &workers
+        {
+            let recipients = channel.recipients().await?;
+            if recipients::are_others(&*store, destination, &recipients).await? {
                 warn!(
-                    destination = name,
+                    destination,
                     "it writes to somebody else now: what was for the one before is forgotten"
                 );
             } else {
-                names.push(name.clone());
+                names.push(destination.clone());
             }
-            all.push((name, recipients));
         }
         let forgotten = store.retain_destinations(names).await?;
         if forgotten > 0 {
@@ -191,8 +195,10 @@ impl App {
                  or that write to somebody else"
             );
         }
-        for (name, recipients) in all {
-            recipients::remember(&*store, name, &recipients).await?;
+        for worker in &workers {
+            // Asked again: a chat that was linked may be one of the things that are forgotten.
+            let recipients = worker.channel.recipients().await?;
+            recipients::remember(&*store, &worker.destination, &recipients).await?;
         }
 
         let allowed = settings.sources.iter().filter_map(|source| {

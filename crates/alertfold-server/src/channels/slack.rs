@@ -200,8 +200,7 @@ impl Channel for Slack {
     }
 
     async fn recipients(&self) -> Result<Vec<String>, StoreError> {
-        let all = self.channels.values().chain([&self.channel]);
-        Ok(all.map(|channel| format!("slack {channel}")).collect())
+        Ok(vec![format!("slack {}", self.channel)])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

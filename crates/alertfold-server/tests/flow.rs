@@ -1700,3 +1700,68 @@ async fn another_credential_is_not_another_recipient() {
         assert_eq!(one == other, same, "{test}");
     }
 }
+
+/// Starts with this destination and stops. Returns what the store keeps of it under `key`.
+async fn restart(store: &Arc<Sqlite>, destination: &str, key: &str) -> Option<String> {
+    let secret = TempFile::new(&format!("restart-{}", destination.len()), "xoxb-1");
+    let destination =
+        destination.replace("SECRET", &format!("{{ file = '{}' }}", secret.0.display()));
+    let config = Config::parse(&format!(
+        "[web]\nno_password = true\n[[destinations]]\nname = \"ops\"\n{destination}"
+    ));
+    let config = config.unwrap().read_secrets().unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let started = App::start(config.access, config.settings, store.clone(), &stopped).await;
+    let (_app, mut tasks) = started.unwrap();
+    stop.send(true).unwrap();
+    while tasks.join_next().await.is_some() {}
+    store.channel_state("ops", key).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_link_that_was_forgotten_is_not_forgotten_again() {
+    let api = telegram_that_says(403).await;
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let telegram = |chat: &str| {
+        let url = api.uri();
+        format!("telegram = {{ token = SECRET, {chat} api_url = \"{url}\" }}")
+    };
+    restart(&store, &telegram("chat_id = -1,"), "recipients").await;
+    // From before it had a `chat_id`.
+    let chat = store.set_channel_state("ops", "chat", Some("5".into()));
+    chat.await.unwrap();
+    assert_eq!(restart(&store, &telegram(""), "chat").await, None);
+    let canary = store.set_channel_state("ops", "canary", Some("kept".into()));
+    canary.await.unwrap();
+    assert!(restart(&store, &telegram(""), "canary").await.is_some());
+}
+
+#[tokio::test]
+async fn another_main_channel_counts_and_one_more_for_a_nature_does_not() {
+    for (one, another, more) in [
+        (
+            r#"slack = { token = SECRET, channel = "a", channels = { task = "c" } }"#,
+            r#"slack = { token = SECRET, channel = "b", channels = { task = "c" } }"#,
+            r#"slack = { token = SECRET, channel = "a", channels = { outage = "d" } }"#,
+        ),
+        (
+            r#"ntfy = { url = "https://ntfy.example.com", topic = "a", topics = { task = "c" } }"#,
+            r#"ntfy = { url = "https://ntfy.example.com", topic = "b", topics = { task = "c" } }"#,
+            r#"ntfy = { url = "https://ntfy.example.com", topic = "a", topics = { outage = "d" } }"#,
+        ),
+        (
+            r#"email = { from = "a@example.com", to = ["mira@example.com"], natures = { task = { to = ["ana@example.com"] } }, resend = { api_key = SECRET } }"#,
+            r#"email = { from = "a@example.com", to = ["teo@example.com"], natures = { task = { to = ["ana@example.com"] } }, resend = { api_key = SECRET } }"#,
+            r#"email = { from = "a@example.com", to = ["mira@example.com", "teo@example.com"], resend = { api_key = SECRET } }"#,
+        ),
+    ] {
+        for (next, kept) in [(one, true), (more, true), (another, false)] {
+            let store = Arc::new(Sqlite::in_memory().unwrap());
+            restart(&store, one, "recipients").await;
+            let canary = store.set_channel_state("ops", "canary", Some("kept".into()));
+            canary.await.unwrap();
+            let canary = restart(&store, next, "canary").await;
+            assert_eq!(canary.is_some(), kept, "{next}");
+        }
+    }
+}

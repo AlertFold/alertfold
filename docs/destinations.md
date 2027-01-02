@@ -267,6 +267,8 @@ source reports it again.
   alert.
 - **Same channel, written differently:** a Slack channel's ID instead of its name, or a new
   address for the same ntfy server, counts as a change.
+- **Settings for a kind of alert:** only the main recipients count, not the channels, topics,
+  tokens or addresses that you set for some kinds of alert.
 - **Not detected:** a Slack channel with the same name in another workspace, or a change made
   in the same restart as the update to the first version that checks this. Give the
   destination a new name.
