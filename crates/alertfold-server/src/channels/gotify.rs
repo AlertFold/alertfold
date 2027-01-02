@@ -19,6 +19,7 @@ use super::{
 use crate::{
     incident::{Group, Incident, Status},
     settings::{GotifyConfig, Secret, own},
+    store::StoreError,
 };
 
 /// In characters. Gotify has no limits, but a phone has to show it.
@@ -118,6 +119,13 @@ impl Gotify {
 impl Channel for Gotify {
     fn can_edit(&self) -> bool {
         false
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        // Only the token says whose application it is.
+        let all = self.tokens.values().chain([&self.token]);
+        let all = all.map(|token| format!("gotify {} {}", self.url, token.expose()));
+        Ok(all.collect())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

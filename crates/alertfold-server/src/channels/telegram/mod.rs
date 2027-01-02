@@ -16,7 +16,7 @@ use self::api::{Bot, Refusal};
 use super::{
     Channel, ChannelError, Given,
     markup::{Rules, Tag, plain},
-    standard,
+    recipients, standard,
     template::{Dialect, Drawn, Format, Templates, Told, Wrong},
 };
 use crate::{
@@ -130,7 +130,12 @@ impl Telegram {
     }
 
     async fn recall(&self, key: &str) -> Result<Option<i64>, ChannelError> {
-        Ok(self.read(key).await?.and_then(|value| value.parse().ok()))
+        Ok(self.kept(key).await?)
+    }
+
+    async fn kept(&self, key: &str) -> Result<Option<i64>, StoreError> {
+        let kept = self.store.channel_state(&self.destination, key).await?;
+        Ok(kept.and_then(|value| value.parse().ok()))
     }
 
     async fn remember(&self, key: &str, value: Option<i64>) -> Result<(), ChannelError> {
@@ -160,7 +165,13 @@ impl Telegram {
             Some(chat) => chat,
             None => self.recall(CHAT).await?.unwrap_or(from),
         };
-        self.remember(&moved_key(first), Some(to)).await
+        self.remember(&moved_key(first), Some(to)).await?;
+        self.remember_recipients().await
+    }
+
+    async fn remember_recipients(&self) -> Result<(), ChannelError> {
+        let all = self.recipients().await?;
+        Ok(recipients::remember(&*self.store, &self.destination, &all).await?)
     }
 
     /// The topic for a nature. `None` is the general one, which is where
@@ -320,6 +331,20 @@ impl Telegram {
 impl Channel for Telegram {
     fn can_edit(&self) -> bool {
         true
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        let first = match self.chat_id {
+            Some(chat) => Some(chat),
+            None => self.kept(CHAT).await?,
+        };
+        let Some(first) = first else {
+            return Ok(Vec::new());
+        };
+        // Whoever reads that a group has another number may write it in the configuration.
+        let all = [Some(first), self.kept(&moved_key(first)).await?];
+        let all = all.into_iter().flatten();
+        Ok(all.map(|chat| format!("telegram {chat}")).collect())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

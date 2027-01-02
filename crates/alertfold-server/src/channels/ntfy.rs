@@ -21,6 +21,7 @@ use super::{
 use crate::{
     incident::{Group, Incident, Status},
     settings::{NtfyConfig, Secret, own},
+    store::StoreError,
 };
 
 /// In bytes. A longer message arrives as a file, and a longer title is refused.
@@ -183,6 +184,13 @@ impl Ntfy {
 impl Channel for Ntfy {
     fn can_edit(&self) -> bool {
         self.updates
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        let all = self.topics.values().chain([&self.topic]);
+        Ok(all
+            .map(|topic| format!("ntfy {}/{topic}", self.url))
+            .collect())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

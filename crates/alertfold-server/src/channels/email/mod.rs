@@ -6,7 +6,7 @@
 mod resend;
 mod smtp;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use alertfold_sdk::Nature;
 use async_trait::async_trait;
@@ -22,6 +22,7 @@ use super::{
 use crate::{
     incident::{Group, Incident, Status},
     settings::{EmailConfig, People, own},
+    store::StoreError,
     web,
 };
 
@@ -287,6 +288,15 @@ impl Email {
 impl Channel for Email {
     fn can_edit(&self) -> bool {
         false
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        let all = self.people.values();
+        let all = all.flat_map(|people| people.to.iter().chain(&people.cc).chain(&people.bcc));
+        let all: BTreeSet<_> = all
+            .map(|person| format!("email {}", person.email.to_string().to_lowercase()))
+            .collect();
+        Ok(all.into_iter().collect())
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

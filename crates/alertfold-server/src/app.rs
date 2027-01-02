@@ -27,6 +27,7 @@ use crate::{
         gotify::Gotify,
         http_client,
         ntfy::Ntfy,
+        recipients,
         slack::Slack,
         telegram::{
             Telegram,
@@ -169,17 +170,29 @@ impl App {
             .collect();
 
         // Only after all configuration checks, before any worker can deliver.
-        let names = settings
-            .destinations
-            .iter()
-            .map(|d| d.name.clone())
-            .collect();
+        let (mut names, mut all) = (Vec::new(), Vec::new());
+        for worker in &workers {
+            let (name, recipients) = (&worker.destination, worker.channel.recipients().await?);
+            if recipients::are_others(&*store, name, &recipients).await? {
+                warn!(
+                    destination = name,
+                    "it writes to somebody else now: what was for the one before is forgotten"
+                );
+            } else {
+                names.push(name.clone());
+            }
+            all.push((name, recipients));
+        }
         let forgotten = store.retain_destinations(names).await?;
         if forgotten > 0 {
             warn!(
                 forgotten,
-                "removed delivery records for destinations absent from configuration"
+                "removed delivery records for destinations that are not in the configuration, \
+                 or that write to somebody else"
             );
+        }
+        for (name, recipients) in all {
+            recipients::remember(&*store, name, &recipients).await?;
         }
 
         let allowed = settings.sources.iter().filter_map(|source| {

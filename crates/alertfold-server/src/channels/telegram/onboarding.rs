@@ -24,7 +24,7 @@ use tracing::{info, warn};
 
 use super::{CHAT, Telegram, api::Refusal, buttons};
 use crate::{
-    channels::ChannelError,
+    channels::{ChannelError, recipients},
     config::ConfigError,
     store::{Action, Routed, Store, StoreError, Target},
 };
@@ -428,6 +428,7 @@ impl Onboarding {
         telegram.write(CODE, None).await?;
         telegram.write(LINK, None).await?;
         telegram.remember(CHAT, Some(chat.id)).await?;
+        telegram.remember_recipients().await?;
         info!(
             destination = telegram.destination,
             chat = chat.id,
@@ -557,7 +558,7 @@ pub async fn unlink(store: &dyn Store, destination: &str) -> Result<(), StoreErr
     for key in [CHAT, CODE, LINK] {
         store.set_channel_state(destination, key, None).await?;
     }
-    Ok(())
+    recipients::remember(store, destination, &[]).await
 }
 
 fn random_code() -> Result<String, ChannelError> {

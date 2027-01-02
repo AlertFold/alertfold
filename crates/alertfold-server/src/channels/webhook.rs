@@ -17,6 +17,7 @@ use super::{
 use crate::{
     incident::Incident,
     settings::{Secret, WebhookConfig},
+    store::StoreError,
 };
 
 const TIMESTAMP: HeaderName = HeaderName::from_static("x-alertfold-timestamp");
@@ -92,6 +93,10 @@ impl Webhook {
 impl Channel for Webhook {
     fn can_edit(&self) -> bool {
         false
+    }
+
+    async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+        Ok(vec![format!("webhook {}", self.url)])
     }
 
     async fn send(&self, incident: &Incident) -> Result<String, ChannelError> {

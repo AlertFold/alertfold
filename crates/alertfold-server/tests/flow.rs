@@ -14,7 +14,10 @@ use alertfold::{
 use alertfold_sdk::{Client, Details, Event, Nature, Severity};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::watch};
-use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path_regex};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_partial_json, path_regex},
+};
 
 const EVENTS_TOKEN: &str = "events-token-0123456789-0123456789";
 const GATUS_TOKEN: &str = "gatus-token-0123456789-0123456789";
@@ -1528,4 +1531,172 @@ async fn bulk_actions_accept_large_selections_and_reject_overflow_atomically() {
     let response = post(ids).await;
     assert_eq!(response.status(), 200);
     assert_eq!(response.json::<usize>().await.unwrap(), 1);
+}
+
+/// Starts with this chat, lets it tell what it has to, and stops.
+async fn run_with_chat(
+    api: &MockServer,
+    store: &Arc<Sqlite>,
+    test: &str,
+    chat: i64,
+    events: Vec<Event>,
+) {
+    let token = TempFile::new(&format!("{test}-token"), EVENTS_TOKEN);
+    let bot = TempFile::new(&format!("{test}-bot"), "1:bot-token");
+    let config = Config::parse(&format!(
+        r#"
+        [web]
+        no_password = true
+        [[sources]]
+        name = "script"
+        kind = "events"
+        token = {{ file = '{}' }}
+        [[destinations]]
+        name = "ops"
+        telegram = {{ token = {{ file = '{}' }}, chat_id = {chat}, create_topics = false, api_url = "{}" }}
+        "#,
+        token.0.display(),
+        bot.0.display(),
+        api.uri(),
+    ));
+    let config = config.unwrap().read_secrets().unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let started = App::start(config.access, config.settings, store.clone(), &stopped).await;
+    let (app, mut tasks) = started.unwrap();
+    if !events.is_empty() {
+        let source = &app.settings.sources[0];
+        app.ingest_from(source, None, events).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    stop.send(true).unwrap();
+    while tasks.join_next().await.is_some() {}
+}
+
+/// A Telegram that answers with this, and who was written to since it does.
+async fn telegram_that_says(status: u16) -> MockServer {
+    let api = MockServer::start().await;
+    let answer =
+        json!({"ok": status == 200, "description": "Forbidden", "result": {"message_id": 7}});
+    let answer = ResponseTemplate::new(status).set_body_json(answer);
+    Mock::given(path_regex(".*"))
+        .respond_with(answer)
+        .mount(&api)
+        .await;
+    api
+}
+
+async fn chats_told(api: &MockServer) -> Vec<(String, i64)> {
+    let requests = api.received_requests().await.unwrap();
+    let told = requests.iter().filter_map(|request| {
+        let body: Value = request.body_json().ok()?;
+        let call = request.url.path().rsplit('/').next()?.to_owned();
+        Some((call, body["chat_id"].as_i64()?))
+    });
+    told.collect()
+}
+
+#[tokio::test]
+async fn what_waited_for_a_chat_is_not_told_to_another() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (broken, works) = (telegram_that_says(403).await, telegram_that_says(200).await);
+    run_with_chat(&broken, &store, "waited", -1, vec![failure()]).await;
+    assert!(!chats_told(&broken).await.is_empty());
+    store.retry_now("ops").await.unwrap();
+    run_with_chat(&works, &store, "waited", -2, vec![]).await;
+    assert_eq!(chats_told(&works).await, []);
+}
+
+#[tokio::test]
+async fn a_chat_that_was_replaced_hears_no_more() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (before, after) = (telegram_that_says(200).await, telegram_that_says(200).await);
+    run_with_chat(&before, &store, "replaced", -1, vec![failure()]).await;
+    assert_eq!(chats_told(&before).await, [("sendMessage".to_owned(), -1)]);
+    // It is still going on, so the new one hears of it as well.
+    run_with_chat(&after, &store, "replaced", -2, vec![failure()]).await;
+    assert_eq!(chats_told(&after).await, [("sendMessage".to_owned(), -2)]);
+}
+
+#[tokio::test]
+async fn the_same_chat_gets_what_waited_after_a_start() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (broken, works) = (telegram_that_says(403).await, telegram_that_says(200).await);
+    run_with_chat(&broken, &store, "same", -1, vec![failure()]).await;
+    store.retry_now("ops").await.unwrap();
+    run_with_chat(&works, &store, "same", -1, vec![]).await;
+    assert_eq!(chats_told(&works).await, [("sendMessage".to_owned(), -1)]);
+}
+
+/// Telegram gives a group another number when it grows, and the configuration may say the
+/// new one later.
+#[tokio::test]
+async fn a_group_with_another_number_is_the_same_chat() {
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let moved = MockServer::start().await;
+    let answer = |status: u16, body| ResponseTemplate::new(status).set_body_json(body);
+    Mock::given(body_partial_json(json!({"chat_id": -1})))
+        .respond_with(answer(
+            400,
+            json!({"ok": false, "description": "upgraded", "parameters": {"migrate_to_chat_id": -100}}),
+        ))
+        .mount(&moved)
+        .await;
+    Mock::given(body_partial_json(json!({"chat_id": -100})))
+        .respond_with(answer(
+            200,
+            json!({"ok": true, "result": {"message_id": 7}}),
+        ))
+        .mount(&moved)
+        .await;
+    run_with_chat(&moved, &store, "moved", -1, vec![failure()]).await;
+    let after = telegram_that_says(200).await;
+    let over = Event::Resolved {
+        key: "backup".into(),
+    };
+    run_with_chat(&after, &store, "moved", -100, vec![over]).await;
+    // The message that it has changes, as if nothing had happened.
+    assert_eq!(
+        chats_told(&after).await,
+        [("editMessageText".to_owned(), -100)]
+    );
+}
+
+/// What is kept of who each channel writes to, once it starts with this.
+async fn kept_recipients(channel: &str, secret: &str, test: &str) -> String {
+    let secret = TempFile::new(test, secret);
+    let channel = channel.replace("SECRET", &format!("{{ file = '{}' }}", secret.0.display()));
+    let config = Config::parse(&format!(
+        "[web]\nno_password = true\n[[destinations]]\nname = \"ops\"\n{channel}"
+    ));
+    let config = config.unwrap().read_secrets().unwrap();
+    let store = Arc::new(Sqlite::in_memory().unwrap());
+    let (_stop, stopped) = watch::channel(false);
+    let started = App::start(config.access, config.settings, store.clone(), &stopped).await;
+    let (_app, _tasks) = started.unwrap();
+    let kept = store.channel_state("ops", "recipients").await.unwrap();
+    kept.unwrap()
+}
+
+#[tokio::test]
+async fn another_credential_is_not_another_recipient() {
+    let slack = r#"slack = { token = SECRET, channel = "alerts" }"#;
+    let ntfy = r#"ntfy = { url = "https://ntfy.example.com", topic = "alerts", token = SECRET }"#;
+    let email = r#"email = { from = "alerts@example.com", to = ["mira@example.com"], resend = { api_key = SECRET } }"#;
+    let telegram = "telegram = { token = SECRET, chat_id = -1 }";
+    let gotify = r#"gotify = { url = "https://gotify.example.com", token = SECRET }"#;
+    let discord = "discord = { webhook_url = SECRET }";
+    let hook = |id: u8, token: &str| format!("https://discord.com/api/webhooks/{id}/{token}");
+    for (test, channel, one, other, same) in [
+        ("slack", slack, "xoxb-1".into(), "xoxb-2".into(), true),
+        ("ntfy", ntfy, "tk_1".into(), "tk_2".into(), true),
+        ("email", email, "re_1".into(), "re_2".into(), true),
+        ("telegram", telegram, "1:a".into(), "2:b".into(), true),
+        ("gotify", gotify, "A1".into(), "A2".into(), false),
+        ("discord", discord, hook(1, "a"), hook(1, "b"), true),
+        ("discord", discord, hook(1, "a"), hook(2, "b"), false),
+    ] {
+        let one = kept_recipients(channel, &one, &format!("kept-{test}")).await;
+        let other = kept_recipients(channel, &other, &format!("kept-{test}")).await;
+        assert_eq!(one == other, same, "{test}");
+    }
 }

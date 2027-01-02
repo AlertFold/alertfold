@@ -671,6 +671,9 @@ mod tests {
         fn can_edit(&self) -> bool {
             self.can_edit
         }
+        async fn recipients(&self) -> Result<Vec<String>, StoreError> {
+            Ok(Vec::new())
+        }
         async fn send(&self, i: &Incident) -> Result<String, ChannelError> {
             self.act(format!("send {} {}", i.status.as_str(), i.severity))?;
             self.shown.lock().unwrap().push(i.clone());
